@@ -1,0 +1,30 @@
+# Code owners are requested for review automatically.
+# Later lines take precedence over earlier ones. See MAINTAINERS.md.
+
+*                                @andi1984
+
+# Repository process, CI and supply chain
+/.github/                        @andi1984
+/Cargo.toml                      @andi1984
+/Cargo.lock                      @andi1984
+/deny.toml                       @andi1984
+/Dockerfile                      @andi1984
+/deploy/                         @andi1984
+/migrations/                     @andi1984
+
+# Security-sensitive code (see docs/maintainers/pr-review.md)
+/src/federation/signatures.rs    @andi1984
+/src/federation/inbox.rs         @andi1984
+/src/federation/verifier.rs      @andi1984
+/src/federation/remote_actor.rs  @andi1984
+/src/delivery/                   @andi1984
+/src/ratelimit.rs                @andi1984
+/src/domain/text.rs              @andi1984
+/src/api/auth.rs                 @andi1984
+/src/db/accounts.rs              @andi1984
+
+# Governance and security policy
+/SECURITY.md                     @andi1984
+/GOVERNANCE.md                   @andi1984
+/MAINTAINERS.md                  @andi1984
+/CLAUDE.md                       @andi1984

@@ -10,6 +10,7 @@ built, and every acceptance criterion has a test.
 | [`adr/`](adr/) | Architecture Decision Records: context, decision and consequences of each significant choice. |
 | [`terms.example.md`](terms.example.md) | Template for an instance's terms of use (German). |
 | [`images/`](images/) | Screenshots of the demo. |
+| [`maintainers/pr-review.md`](maintainers/pr-review.md) | Maintainer checklist for reviewing pull requests, including security checks for untrusted contributions. |
 
 ## Reading the spec
 
