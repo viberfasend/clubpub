@@ -1785,7 +1785,19 @@ async fn ac16_likes_and_announces_are_counted_once() {
 /// Spec: §5.8 AC-17, §5.10.1
 #[tokio::test]
 async fn ac17_openapi_document_lists_implemented_routes() {
-    let app = common::app().await;
+    // With [legal] terms configured, so GET /api/v1/terms is not a 404.
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::base_config(dir.path());
+    config.legal = Some(clubpub::config::LegalConfig {
+        operator_name: "Musterverein e.V.".to_owned(),
+        operator_address: "Musterstr. 1".to_owned(),
+        operator_email: "admin@vereine.example".to_owned(),
+        operator_representative: String::new(),
+        terms_path: Some("terms.md".into()),
+        declaration_path: None,
+    });
+    std::fs::write(dir.path().join("terms.md"), "# Nutzungsregeln\n").unwrap();
+    let app = common::app_with_config(config).await;
     let response = app.get("/api/v1/openapi.json").await;
     assert_eq!(response.status(), StatusCode::OK);
     let doc = common::body_json(response).await;

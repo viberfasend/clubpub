@@ -42,6 +42,10 @@ pub struct Config {
     /// Optional `[backup]` section (defaults per spec §5.7.2).
     #[serde(default)]
     pub backup: BackupConfig,
+    /// Optional `[legal]` section: operator data and the terms of use
+    /// (§5.13; `terms_path` required unless `debug = true`).
+    #[serde(default)]
+    pub legal: Option<LegalConfig>,
 }
 
 /// `[instance]` section: metadata of the instance. The defaults are neutral
@@ -205,6 +209,31 @@ impl Default for BackupConfig {
     }
 }
 
+/// `[legal]` section: operator data for the imprint and the terms of use
+/// (§5.13). `terms_path` is required unless `debug = true`; both paths are
+/// relative to `data_dir` unless absolute. Versions are the first 12 hex
+/// digits of the SHA-256 of the file.
+///
+/// Spec: §5.7.2 Configuration, §5.13
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LegalConfig {
+    /// Operator name (imprint, §5.13).
+    pub operator_name: String,
+    /// Operator address (imprint).
+    pub operator_address: String,
+    /// Operator email (imprint, complaints).
+    pub operator_email: String,
+    /// Representative of the operator (for associations).
+    pub operator_representative: String,
+    /// Terms of use (Markdown, instance language, §5.13); required unless
+    /// `debug = true`. Served at `GET /api/v1/terms`.
+    pub terms_path: Option<PathBuf>,
+    /// Optional self-declaration text (§5.11.1); the built-in locale text is
+    /// used when absent.
+    pub declaration_path: Option<PathBuf>,
+}
+
 /// SMTP access for outgoing email.
 ///
 /// Spec: §5.7 Operations (optional)
@@ -260,6 +289,15 @@ impl Config {
             "[instance].timezone must be an IANA time zone name: {:?}",
             self.instance.timezone
         );
+        // §5.7.2, §5.13: `[legal] terms_path` is required unless debug = true.
+        if let Some(legal) = &self.legal {
+            if !self.debug {
+                anyhow::ensure!(
+                    legal.terms_path.is_some(),
+                    "[legal].terms_path is required unless debug = true (§5.13)"
+                );
+            }
+        }
         // §5.7.2, §5.14: country is ISO 3166-1 alpha-2 when set.
         if let Some(country) = &self.instance.country {
             anyhow::ensure!(
@@ -397,6 +435,37 @@ impl Config {
         } else {
             self.data_dir.join(&self.backup.dir)
         }
+    }
+
+    /// Absolute path of `[legal] terms_path` (relative to `data_dir`).
+    ///
+    /// Spec: §5.7.2, §5.13
+    pub fn terms_path(&self) -> Option<PathBuf> {
+        self.legal.as_ref().and_then(|legal| {
+            legal.terms_path.as_ref().map(|p| {
+                if p.is_absolute() {
+                    p.clone()
+                } else {
+                    self.data_dir.join(p)
+                }
+            })
+        })
+    }
+
+    /// Absolute path of `[legal] declaration_path` (relative to
+    /// `data_dir`), when set.
+    ///
+    /// Spec: §5.7.2, §5.11.1
+    pub fn declaration_path(&self) -> Option<PathBuf> {
+        self.legal.as_ref().and_then(|legal| {
+            legal.declaration_path.as_ref().map(|p| {
+                if p.is_absolute() {
+                    p.clone()
+                } else {
+                    self.data_dir.join(p)
+                }
+            })
+        })
     }
 
     /// Base URL of the backend (`https://domain`, `http://domain` in debug
@@ -760,5 +829,25 @@ mod tests {
             config.web_club_url("tv-musterdorf"),
             "https://vereine.example/verein/tv-musterdorf"
         );
+    }
+}
+
+#[cfg(test)]
+mod legal_tests {
+    use super::*;
+
+    #[test]
+    fn legal_terms_path_required_unless_debug() {
+        let base = "domain = \"vereine.example\"\nlisten = \"127.0.0.1:8080\"\ndata_dir = \"d\"\nadmin_email = \"a@b\"\n";
+        // [legal] without terms_path, debug = false → error (§5.13).
+        let toml = format!("{base}\n[legal]\noperator_name = \"x\"\noperator_address = \"y\"\noperator_email = \"a@b\"\n");
+        assert!(Config::parse(&toml).is_err());
+        // debug = true → allowed.
+        let toml = format!("{base}debug = true\n[legal]\noperator_name = \"x\"\noperator_address = \"y\"\noperator_email = \"a@b\"\n");
+        assert!(Config::parse(&toml).is_ok());
+        // terms_path set → ok.
+        let toml = format!("{base}\n[legal]\noperator_name = \"x\"\noperator_address = \"y\"\noperator_email = \"a@b\"\nterms_path = \"terms.md\"\n");
+        let config = Config::parse(&toml).unwrap();
+        assert_eq!(config.terms_path(), Some(PathBuf::from("d/terms.md")));
     }
 }

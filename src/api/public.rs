@@ -94,8 +94,8 @@ pub async fn instance(data: FedData) -> ApiResult<Json<InstancePublic>> {
         language: config.locale().tag().to_owned(),
         timezone: config.instance.timezone.clone(),
         smtp_enabled: false,
-        declaration: builtin_declaration(config.locale()),
-        legal: None, // [legal] arrives in phase C (§5.7.2)
+        declaration: crate::api::legal::declaration(config),
+        legal: crate::api::legal::legal_public(config),
     }))
 }
 

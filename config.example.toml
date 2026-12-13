@@ -69,6 +69,18 @@ dir = "backups"        # relative to data_dir
 keep_daily = 14        # newest backup per day kept this many days
 keep_weekly = 8        # newest backup per ISO week kept this many weeks
 
+# [legal] section: operator data for the imprint and the terms of use
+# (spec §5.13). terms_path is required unless debug = true; paths are relative
+# to data_dir. The version of each text is the first 12 hex digits of its
+# SHA-256. Start from docs/terms.example.md.
+[legal]
+operator_name = "Musterverein e.V."
+operator_address = "Musterstraße 1, 66111 Saarbrücken"
+operator_email = "admin@vereine.example"
+operator_representative = "Vorstand"
+terms_path = "terms.md"                 # required unless debug = true (§5.13)
+# declaration_path = "declaration.md"   # optional self-declaration (§5.11.1); built-in locale text if absent
+
 # Optional: SMTP for email (e.g. approval notices). Without this section no email is sent.
 # [smtp]
 # host = "smtp.example.org"

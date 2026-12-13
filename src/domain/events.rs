@@ -744,6 +744,7 @@ mod tests {
             smtp: None,
             limits: Default::default(),
             backup: Default::default(),
+            legal: None,
         };
         // No pattern: 1–16 characters.
         assert!(validate_postal_code(&config, "66123").is_ok());

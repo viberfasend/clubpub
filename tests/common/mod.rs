@@ -52,6 +52,7 @@ pub fn base_config(data_dir: impl Into<std::path::PathBuf>) -> Config {
         smtp: None,
         limits: Default::default(),
         backup: Default::default(),
+        legal: None,
     }
 }
 
@@ -99,6 +100,7 @@ pub fn neutral_config(data_dir: impl Into<std::path::PathBuf>) -> Config {
         smtp: None,
         limits: Default::default(),
         backup: Default::default(),
+        legal: None,
     }
 }
 

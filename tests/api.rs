@@ -237,3 +237,49 @@ async fn events_and_notes_endpoints() {
 // Note: the 64 KiB body limit (413) and the 400 malformed_json /
 // unknown_field mapping need a routed POST endpoint; they are tested with
 // `POST /api/v1/auth/login` in phase B (tests/api.rs is extended there).
+
+/// `GET /api/v1/terms` serves `{version, text}` from `[legal] terms_path`
+/// (version = first 12 hex digits of the SHA-256, §5.13); `/api/v1/instance`
+/// carries the operator data. `404` when no terms are configured.
+///
+/// Spec: §5.10.3, §5.13
+#[tokio::test]
+async fn terms_endpoint_and_instance_legal_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::base_config(dir.path());
+    config.legal = Some(clubpub::config::LegalConfig {
+        operator_name: "Musterverein e.V.".to_owned(),
+        operator_address: "Musterstr. 1, 66111 Saarbrücken".to_owned(),
+        operator_email: "admin@vereine.example".to_owned(),
+        operator_representative: String::new(),
+        terms_path: Some("terms.md".into()),
+        declaration_path: None,
+    });
+    std::fs::write(dir.path().join("terms.md"), "# Nutzungsregeln\nDemo\n").unwrap();
+    let app = common::app_with_config(config).await;
+
+    let r = app.get("/api/v1/terms").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let doc = common::body_json(r).await;
+    assert_eq!(doc["text"], "# Nutzungsregeln\nDemo\n");
+    assert_eq!(doc["version"].as_str().unwrap().len(), 12);
+
+    let inst = common::body_json(app.get("/api/v1/instance").await).await;
+    assert_eq!(inst["legal"]["operator_name"], "Musterverein e.V.");
+    assert_eq!(inst["legal"]["terms_version"], doc["version"]);
+    // No declaration_path → built-in locale text.
+    assert!(inst["declaration"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Verein"));
+}
+
+/// `GET /api/v1/terms` without `[legal]` → `404`.
+///
+/// Spec: §5.10.3, §5.13
+#[tokio::test]
+async fn terms_endpoint_404_without_legal_section() {
+    let app = common::app().await;
+    let r = app.get("/api/v1/terms").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+}

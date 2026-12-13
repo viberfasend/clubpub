@@ -14,6 +14,7 @@
 //! Spec: §5.10.1, §5.10.6, §5.12, ADR 0015
 
 pub mod auth;
+pub mod legal;
 pub mod me;
 pub mod public;
 
@@ -41,8 +42,8 @@ pub const MAX_API_BODY: usize = 64 * 1024;
 #[derive(OpenApi)]
 #[openapi(
     info(title = "ClubPub", version = env!("CARGO_PKG_VERSION"), description = "ActivityPub platform for clubs (spec §5.10)"),
-    paths(public::instance, public::categories, auth::login, auth::logout, auth::me, me::me_club, me::patch_club, me::me_events, me::create_me_event, me::me_event_detail, me::patch_me_event, me::delete_me_event, me::cancel_me_event, me::me_notes, me::create_me_note, me::delete_me_note, me::change_password, me::export, openapi_json),
-    components(schemas(public::InstancePublic, public::CategoryPublic, public::ClubPublic, public::EventPublic, public::NotePublic, public::ClubRef, public::Address, public::Location, public::EventLocation, me::ClubOwn, me::EventOwn, me::NoteOwn, me::NoteInput, me::PasswordChange, auth::Me, auth::MeClub, auth::LoginInput, Page::<serde_json::Value>))
+    paths(public::instance, public::categories, legal::terms, auth::login, auth::logout, auth::me, me::me_club, me::patch_club, me::me_events, me::create_me_event, me::me_event_detail, me::patch_me_event, me::delete_me_event, me::cancel_me_event, me::me_notes, me::create_me_note, me::delete_me_note, me::change_password, me::export, openapi_json),
+    components(schemas(public::InstancePublic, legal::LegalPublic, public::CategoryPublic, public::ClubPublic, public::EventPublic, public::NotePublic, public::ClubRef, public::Address, public::Location, public::EventLocation, me::ClubOwn, me::EventOwn, me::NoteOwn, me::NoteInput, me::PasswordChange, auth::Me, auth::MeClub, auth::LoginInput, Page::<serde_json::Value>))
 )]
 pub struct ApiDoc;
 
@@ -57,6 +58,7 @@ pub fn api_router() -> Router {
     // handlers (axum "overlapping method route").
     let (router, _api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes![public::instance])
+        .routes(routes![legal::terms])
         .routes(routes![public::categories])
         .routes(routes![public::clubs])
         .routes(routes![public::club_detail])

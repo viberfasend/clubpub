@@ -194,6 +194,7 @@ mod tests {
             smtp: None,
             limits: Default::default(),
             backup: Default::default(),
+            legal: None,
         };
         (dir, pool, config)
     }

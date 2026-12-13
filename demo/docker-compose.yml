@@ -23,6 +23,8 @@ services:
     volumes:
       - data:/data
       - ./config/clubpub.toml:/config.toml:ro
+      # Terms of use for [legal] terms_path (§5.13), from the repo template.
+      - ../docs/terms.example.md:/data/terms.md:ro
     depends_on:
       init-data:
         condition: service_completed_successfully

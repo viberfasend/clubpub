@@ -31,3 +31,13 @@ login = "/anmelden"
 forgot_password = "/passwort-vergessen"
 admin_club = "/admin/vereine/{id}"
 admin_reports = "/admin/meldungen"
+
+# Legal texts for the demo (spec §5.13): placeholder operator data; the terms
+# file is mounted into the data volume by docker-compose.yml (debug = true
+# would not require it, but the demo sets it).
+[legal]
+operator_name = "ClubPub Demo"
+operator_address = "localhost"
+operator_email = "admin@localhost"
+operator_representative = ""
+terms_path = "terms.md"

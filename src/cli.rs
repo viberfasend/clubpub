@@ -658,6 +658,7 @@ mod tests {
                 keep_daily: 2,
                 keep_weekly: 1,
             },
+            legal: None,
         };
         // Three backups on two days; keep_daily = 2 → all three (two days).
         for stamp in ["20261210-010000", "20261211-010000", "20261211-020000"] {
