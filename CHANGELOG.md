@@ -33,6 +33,20 @@ Development towards the pilot (spec §4.1).
   `postal_code_pattern`; English `[web]` defaults.
 - Abuse protection: rate limits per IP and verified signing domain, DNS
   resolution that refuses private addresses, security response headers.
+- JSON API under `/api/v1`: OpenAPI 3.1 document (`utoipa` 5 + `utoipa-axum`),
+  public instance/categories/clubs/events/notes endpoints, club login with
+  Argon2id password hashing, server-side sessions (`__Host-session` cookie,
+  SHA-256 stored only), login lockout, CSRF checks on state-changing
+  requests, and the club endpoints `/api/v1/me/*` (profile, events, notes,
+  password, data export).
+- CLI (`clubpub`): `serve`, `healthcheck`, `backup` (VACUUM INTO with
+  0600 files, daily/weekly pruning), `admin create`, `club
+  create|set-password|suspend|unsuspend|delete`, `domain-block
+  add|remove|list`; moderation writes `audit_log` entries.
+- `[legal]` configuration with operator data and terms of use
+  (`GET /api/v1/terms`); `[backup]` configuration.
+- Graceful shutdown on SIGTERM/SIGINT (HTTP drain 10 s, workers 15 s, WAL
+  checkpoint) and a daily retention job (§5.13.2).
 
 ### Changed
 
@@ -44,4 +58,7 @@ Development towards the pilot (spec §4.1).
 
 - `20261212000000_initial`, `20261213000000_revision2_actor`,
   `20261214000000_revision3_receive_pipeline`, `20261215000000_revision4_event`,
-  `20261216000000_revision5_note`, `20261217000000_revision6_legal_form`.
+  `20261216000000_revision5_note`, `20261217000000_revision6_legal_form`,
+  `20261218000000_revision7_accounts`, `20261219000000_revision8_audit_log`.
+- New configuration sections: `[backup]`, `[legal]` (both optional;
+  `[legal] terms_path` required unless `debug = true`).

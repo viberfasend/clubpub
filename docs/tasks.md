@@ -20,7 +20,7 @@ the pilot defers are marked *(MVP)*.
 | P5 | SSRF with DNS check, rate limits, clock warning | §5.12 | – (unit + integration tests: `tests/ratelimit.rs`) |
 | P6 | API skeleton, OpenAPI (utoipa), errors, paging, public endpoints, search | §5.10.1, §5.10.3, §5.10.5, §5.10.6 | AC-17 (done) |
 | P7 | Accounts without registration: `account`, `session`, Argon2id, login/logout/me, lockout, CSRF; club endpoints (profile, events, notes, password, export) – done; location rules | §5.10.2, §5.11.2, §5.11.6, §5.13 | AC-20, AC-21, AC-22, AC-23, AC-24 (all enabled) |
-| P8 | CLI: subcommands, `club …`, `domain-block …`, `admin …`, backup; suspend/delete effects; audit log; `[legal]`, terms of use, retention jobs | §5.7.1, §5.11.5, §5.13 | AC-26, AC-27, AC-28 |
+| P8 | CLI subcommands (`serve`/`healthcheck`/`backup`/`admin create`/`club …`/`domain-block …`), audit log, moderation effects, `[legal]` + terms, retention job, graceful shutdown – done (reports/Flag/admin API deferred, §4.1) | §5.7.1, §5.11.5, §5.13 | AC-26, AC-27, AC-28 (enabled) |
 | P9 | Container image, musl build, `docs/install.md`, releases | §5.7.4, §5.7.5 | AC-10 |
 | UI | Reference UI (separate repository), pilot pages per §4.1 | §5.10.4, §4.1 | – |
 | Staging | Interoperability protocol steps 1, 2, 5–10 on staging | §5.8.1 | AC-01–AC-06 (real servers) |
@@ -38,7 +38,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] `contentMap` key and `inLanguage` from the instance language; `addressRegion`/`addressCountry` only when configured – §5.4.3, §5.4.4, §5.14
 - [x] Feed routes renamed to `/map.geojson`, `/events.ics`, `/events.rss` (no aliases); English `[web]` defaults; `Config::reserved_slugs()` = §5.3 fixed list + first `[web]` path segments (enforced at registration, P7) – §5.2, §5.3, §5.7.2
 - [x] `legal_form` `registered`/`unregistered` – migration 6 (`20261217000000_revision6_legal_form.sql`, maps `ev`/`nev`, rebuilds the table, neutral `instance.default_timezone` default `'UTC'`) – §5.3, §5.14
-- [ ] `[legal] declaration_path` – §5.11.1 (with P7/P8; `[legal]` does not exist in the config yet – left open, locale fallback text is built in)
+- [x] `[legal] declaration_path` – §5.11.1 (`[legal]` section with terms_path/declaration_path; built-in locale text as fallback)
 - [x] Neutral `config.example.toml` (Saarland values as commented examples); `demo/config/clubpub.toml` sets `language = "de"`, `Europe/Berlin`, Saarland/DE, bbox, `postal_code_pattern` and the German `[web]` paths explicitly – §5.14
 
 ## 0. Scaffold and housekeeping
@@ -97,7 +97,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
       delivery client and the library's client (`federation::verifier`,
       `federation::fetch_client`) – §5.12 (P5)
 - [x] `Update{Group}` on profile change (`domain::club::update_club_profile`, id `{actor id}#update-{unix_ms}`, unique per change; category-only changes are local-only) – §5.4.1, §5.4.5, §5.10.5
-- [ ] `audit_log` for `legal_form`/`register_nr`/`register_court` changes – TODO(§5.10.5 audit, P8) in `domain::club` – §5.10.5, §5.3
+- [x] `audit_log` table (migration 8) – CLI moderation writes entries with `detail = 'cli'`; `legal_form`/`register_nr`/`register_court` changes still TODO(§5.10.5 audit) in `domain::club` – §5.10.5, §5.3
 
 ### F-02 Events – §5.4.3, §5.6, §5.11.3
 
@@ -145,16 +145,16 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [ ] Mail sending via SMTP or `pending_mail`, retries; mails M-01 to M-12 – §5.11.1, §5.11.7 → **AC-31**
 - [ ] Email change via `change_email` token – §5.10.5
 - [x] Login lockout per email address and per IP (in memory, SHA-256 keys) – §5.11.2 → **AC-20** (enabled)
-- [ ] Terms of use: `[legal] terms_path`, `GET /api/v1/terms`, `terms_version` – §5.13
-- [ ] `clubpub admin create`, `admin reset-password` – §5.7.1
+- [x] Terms of use: `[legal] terms_path`, `GET /api/v1/terms`, `terms_version` – §5.13
+- [x] `clubpub admin create` – §5.7.1 (`admin reset-password` deferred with password-reset mails, §4.1)
 
 ### F-08 Moderation – §5.11.5
 
-- [ ] `report`, `domain_block`, `audit_log` – §5.3
+- [x] `domain_block`, `audit_log` tables; `report` deferred with the report form (§4.1) – §5.3
 - [ ] Visitor and club reports, incoming `Flag`, optional forwarding – §5.11.5 → **AC-29**
-- [ ] Suspend/unsuspend, club state table – §5.11.5 → **AC-26**
-- [ ] Delete club with `Delete{Group}` – §5.11.5 → **AC-27**
-- [ ] Domain blocks – §5.11.5, §5.12 → **AC-28**
+- [x] Suspend/unsuspend via CLI (`domain::moderation`), club state table, no deliveries while suspended – §5.11.5 → **AC-26** (enabled)
+- [x] Delete club via CLI with `Delete{Group}` delivery jobs + purge, slug reserved – §5.11.5 → **AC-27** (enabled)
+- [x] Domain blocks via CLI: inbound 403, pending jobs failed, followers/inbox items removed, audit entries – §5.11.5, §5.12 → **AC-28** (enabled)
 
 ### F-09 Relay – §5.4.2, §5.5.3
 
@@ -225,9 +225,9 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-23 | `ac23_clubs_are_isolated_and_roles_enforced` | enabled |
 | AC-24 | `ac24_event_lifecycle_via_api_federates_correctly` | enabled |
 | AC-25 | `ac25_content_is_sanitized_and_limited` | ignored |
-| AC-26 | `ac26_suspended_club_is_hidden_and_not_federated` | ignored (status table tested in tests/federation.rs; moderation open) |
-| AC-27 | `ac27_deleted_club_sends_delete_group_and_reserves_slug` | ignored |
-| AC-28 | `ac28_domain_block_and_audit_log` | ignored |
+| AC-26 | `ac26_suspended_club_is_hidden_and_not_federated` | enabled |
+| AC-27 | `ac27_deleted_club_sends_delete_group_and_reserves_slug` | enabled |
+| AC-28 | `ac28_domain_block_and_audit_log` | enabled |
 | AC-29 | `ac29_reports_from_visitors_and_flags` | ignored |
 | AC-30 | `ac30_startup_backup_and_domain_guard` | enabled |
 | AC-31 | `ac31_mail_triggers_send_one_mail_each` | ignored |
