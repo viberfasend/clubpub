@@ -19,7 +19,7 @@ the pilot defers are marked *(MVP)*.
 | P4 | Categories, `/map.geojson`, iCal, RSS | §5.9 | AC-07, AC-08 |
 | P5 | SSRF with DNS check, rate limits, clock warning | §5.12 | – (unit + integration tests: `tests/ratelimit.rs`) |
 | P6 | API skeleton, OpenAPI (utoipa), errors, paging, public endpoints, search | §5.10.1, §5.10.3, §5.10.5, §5.10.6 | AC-17 (done) |
-| P7 | Accounts without registration: `account`, `session`, Argon2id, login/logout/me, lockout, CSRF; club endpoints (profile, events, notes, password, export); location rules | §5.10.2, §5.11.2, §5.11.6, §5.13 | AC-20 (login part), AC-21, AC-22, AC-23, AC-24 |
+| P7 | Accounts without registration: `account`, `session`, Argon2id, login/logout/me, lockout, CSRF; club endpoints (profile, events, notes, password, export) – done; location rules | §5.10.2, §5.11.2, §5.11.6, §5.13 | AC-20, AC-21, AC-22, AC-23, AC-24 (all enabled) |
 | P8 | CLI: subcommands, `club …`, `domain-block …`, `admin …`, backup; suspend/delete effects; audit log; `[legal]`, terms of use, retention jobs | §5.7.1, §5.11.5, §5.13 | AC-26, AC-27, AC-28 |
 | P9 | Container image, musl build, `docs/install.md`, releases | §5.7.4, §5.7.5 | AC-10 |
 | UI | Reference UI (separate repository), pilot pages per §4.1 | §5.10.4, §4.1 | – |
@@ -138,13 +138,13 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 
 ### F-07 Registration and accounts – §5.11.1, §5.11.2
 
-- [ ] `account`, `session`, `token`, `pending_mail` – §5.3
+- [x] `account`, `session` (migration 7); `token`, `pending_mail` – §5.3 (with the MVP features they belong to)
 - [ ] Register, verify email, approve, reject – §5.11.1 → **AC-19**
-- [ ] Argon2id, login, rate limit, logout – §5.11.2 → **AC-20**, **AC-21**
-- [ ] CSRF check for the API – §5.10.2 → **AC-22**
+- [x] Argon2id (m=47104,t=1,p=1), login, lockout, logout – §5.11.2 → **AC-20**, **AC-21** (enabled)
+- [x] CSRF check for the API – §5.10.2 → **AC-22** (enabled)
 - [ ] Mail sending via SMTP or `pending_mail`, retries; mails M-01 to M-12 – §5.11.1, §5.11.7 → **AC-31**
 - [ ] Email change via `change_email` token – §5.10.5
-- [ ] Login lockout per email address (in memory) – §5.11.2 → **AC-20**
+- [x] Login lockout per email address and per IP (in memory, SHA-256 keys) – §5.11.2 → **AC-20** (enabled)
 - [ ] Terms of use: `[legal] terms_path`, `GET /api/v1/terms`, `terms_version` – §5.13
 - [ ] `clubpub admin create`, `admin reset-password` – §5.7.1
 
@@ -168,10 +168,10 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 
 - [x] API skeleton: error format (§5.10.6 JSON), paging, OpenAPI via utoipa 5 + utoipa-axum 0.1.3 (ADR 0015), 64 KiB body limit – `src/api/mod.rs` → **AC-17** (enabled)
 - [x] Public endpoints `/api/v1/instance`, `/categories`, `/clubs…`, `/events…`, `/notes…` with §5.9.1 selection and `q` search – `src/api/public.rs` – §5.10.3, §5.10.5
-- [ ] Club endpoints – §5.10.3 → **AC-23**, **AC-24**
+- [x] Club endpoints `/api/v1/me/*` (club, events incl. cancel, notes, password, export) – `src/api/me.rs` – §5.10.3 → **AC-23**, **AC-24** (enabled)
 - [ ] Admin endpoints – §5.10.3
-- [ ] Payloads and error codes per §5.10.5, §5.10.6; JSON Merge Patch; search `q` – §5.10
-- [ ] Data export `GET /api/v1/me/export` – §5.13
+- [x] Payloads and error codes per §5.10.5, §5.10.6; JSON Merge Patch on `PATCH /me/club`; search `q` – §5.10
+- [x] Data export `GET /api/v1/me/export` (at most once per hour) – §5.13
 
 ## 2. Operations and security – §5.7, §5.12, §5.13
 
@@ -219,11 +219,11 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-17 | `ac17_openapi_document_lists_implemented_routes` | enabled |
 | AC-18 | `ac18_browser_requests_to_v_slug_are_redirected_to_web_ui` and `ac18_browser_requests_to_e_and_n_are_redirected_to_web_ui` | enabled (both tests) |
 | AC-19 | `ac19_registration_and_approval_flow` | ignored |
-| AC-20 | `ac20_passwords_and_login_rate_limit` | ignored |
-| AC-21 | `ac21_session_cookie_lifecycle` | ignored |
-| AC-22 | `ac22_csrf_protection_on_state_changing_requests` | ignored |
-| AC-23 | `ac23_clubs_are_isolated_and_roles_enforced` | ignored |
-| AC-24 | `ac24_event_lifecycle_via_api_federates_correctly` | ignored |
+| AC-20 | `ac20_passwords_and_login_rate_limit` | enabled |
+| AC-21 | `ac21_session_cookie_lifecycle` | enabled |
+| AC-22 | `ac22_csrf_protection_on_state_changing_requests` | enabled |
+| AC-23 | `ac23_clubs_are_isolated_and_roles_enforced` | enabled |
+| AC-24 | `ac24_event_lifecycle_via_api_federates_correctly` | enabled |
 | AC-25 | `ac25_content_is_sanitized_and_limited` | ignored |
 | AC-26 | `ac26_suspended_club_is_hidden_and_not_federated` | ignored (status table tested in tests/federation.rs; moderation open) |
 | AC-27 | `ac27_deleted_club_sends_delete_group_and_reserves_slug` | ignored |
