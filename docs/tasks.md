@@ -49,6 +49,8 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] First schema: `instance`, `actor`, `event`, `follower`, `delivery_job` – §5.3
 - [x] WebFinger: resolve `acct:slug@domain` to active actors [Conv] – §5.2
 - [x] Automate dependency licence check (`cargo deny`, `deny.toml`, CI job) – §2.2, ADR 0003
+- [x] Harden CI for pull requests from forks: SHA-pinned actions, least-privilege tokens, workflow lint (actionlint, zizmor), hidden-character check (`scripts/check-hidden-chars.py`), dependency review, CodeQL, OpenSSF Scorecard – §2.2, ADR 0003; CONTRIBUTING.md
+- [ ] Declare an MSRV (`rust-version` in `Cargo.toml`) and add a cheap MSRV CI check – §2.2
 - [ ] Re-check RUSTSEC-2023-0071 (rsa, Marvin attack) when rsa 0.10 is stable – `deny.toml`
 - [ ] Evaluate replacing `chrono`/`chrono-tz` (flagged unmaintained) with `jiff` – `deny.toml`
 - [ ] Q-02 trademark search; Q-05 UI stack; Q-06 operator; Q-07 categories; Q-08 interop test environment – §0.3
