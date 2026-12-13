@@ -3,6 +3,9 @@ contact_links:
   - name: Report a security vulnerability
     url: https://github.com/viberfasend/clubpub/security/advisories/new
     about: Please report security problems privately, not in a public issue.
+  - name: Where to ask questions
+    url: https://github.com/viberfasend/clubpub/blob/main/SUPPORT.md
+    about: Questions, discussion and how to contribute (claim an issue before you start).
   - name: Read the specification
     url: https://github.com/viberfasend/clubpub/blob/main/docs/spec.md
     about: Most questions about behaviour are answered in docs/spec.md.
