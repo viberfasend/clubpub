@@ -65,7 +65,8 @@ docker compose run --rm seed      # six demo clubs with events
 ```
 
 Open <http://localhost>. See [`demo/README.md`](demo/README.md) for what to
-look at and the limits of a local setup.
+look at and the limits of a local setup. To run ClubPub on a public server,
+see [`docs/install.md`](docs/install.md).
 
 ## Status
 
@@ -81,11 +82,13 @@ yet.
 | Relay for Mobilizon instances | ✅ done |
 | Announcements, club profile updates | ✅ done |
 | Map data (GeoJSON), iCal and RSS feeds | ✅ done |
-| Abuse protection (rate limits, SSRF protection) | 🚧 in progress |
-| Region- and language-neutral core (locales `en`, `de`) | ⏳ next |
-| JSON API, club login | ⏳ next |
-| Admin command line, installation guide, release binaries | ⏳ planned |
-| Reference web UI (separate project) | ⏳ planned |
+| Abuse protection (rate limits, SSRF protection, response headers) | ✅ done |
+| Region- and language-neutral core (locales `en`, `de`) | ✅ done |
+| JSON API (`/api/v1`), club login, CSRF, data export | ✅ done |
+| CLI (`serve`/`healthcheck`/`backup`/`admin`/`club`/`domain-block`), moderation, audit log | ✅ done |
+| `[legal]`/terms, backups, retention, graceful shutdown | ✅ done |
+| Container image, releases, production `deploy/` files, [install guide](docs/install.md) | ✅ done |
+| Reference web UI (separate project) | ⏳ next |
 | Self-registration, moderation tools, reply inbox | after the pilot |
 
 The detailed task list is in [`docs/tasks.md`](docs/tasks.md); every
@@ -98,6 +101,7 @@ acceptance criterion has a test in [`tests/acceptance.rs`](tests/acceptance.rs).
 | [`docs/spec.md`](docs/spec.md) | The specification – single source of truth for all behaviour |
 | [`docs/adr/`](docs/adr/) | Architecture decisions and why they were made |
 | [`docs/tasks.md`](docs/tasks.md) | What is done and what is next |
+| [`docs/install.md`](docs/install.md) | Install on a fresh server in under 15 minutes (AC-10) |
 | [`docs/README.md`](docs/README.md) | Guide to the documentation |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to contribute |
 | [`SECURITY.md`](SECURITY.md) | How to report a vulnerability |

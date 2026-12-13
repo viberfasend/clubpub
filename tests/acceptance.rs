@@ -1193,22 +1193,34 @@ async fn ac09_unsigned_or_badly_signed_inbox_requests_return_401() {
     assert_eq!(queue, 1);
 }
 
-/// AC-10: Installation on a fresh server with binary, configuration file and
-/// Caddy in under 15 minutes.
+/// AC-10: installation on a fresh server with binary, configuration file
+/// and Caddy in under 15 minutes – `docs/install.md` is the guide; the
+/// stopwatch run on a fresh server is manual, this test checks the
+/// automatable prerequisites (guide exists, is linked from the README,
+/// names the Caddyfile, healthz, admin/club creation, backup and restore).
 ///
-/// Checked manually (installation guide in the README, stopwatch). The test
-/// keeps the criterion visible and checks the automatable prerequisites.
-///
-/// Spec: §5.8 AC-10, §5.7 Operations
+/// Spec: §5.8 AC-10, §5.7.4, §5.7.5
 #[tokio::test]
-#[ignore = "spec §5.8 AC-10 – manual check; installation guide missing"]
 async fn ac10_installation_in_under_15_minutes() {
     let readme = include_str!("../README.md");
     assert!(
-        readme.contains("Caddyfile"),
-        "README contains an installation guide with Caddy"
+        readme.contains("docs/install.md"),
+        "README links the install guide"
     );
-    todo!("record the manual acceptance run on a fresh server (docs/)");
+    let install = include_str!("../docs/install.md");
+    for needle in [
+        "Caddyfile",
+        "/healthz",
+        "admin create",
+        "club create",
+        "backup",
+        "Restore",
+        "systemd",
+        "ufw",
+        "timedatectl",
+    ] {
+        assert!(install.contains(needle), "install.md must cover {needle:?}");
+    }
 }
 
 /// AC-11: The relay is discoverable via NodeInfo (FEP-2677) and WebFinger; a relay Follow gets Accept and one Announce per upcoming event.

@@ -47,6 +47,10 @@ Development towards the pilot (spec §4.1).
   (`GET /api/v1/terms`); `[backup]` configuration.
 - Graceful shutdown on SIGTERM/SIGINT (HTTP drain 10 s, workers 15 s, WAL
   checkpoint) and a daily retention job (§5.13.2).
+- Operations: container image with `HEALTHCHECK` via `clubpub healthcheck`,
+  release workflow (musl binaries x86_64/aarch64 + checksums, GHCR
+  multi-arch image), production files in `deploy/` (compose, Caddyfile,
+  config example, backup timer) and the install guide `docs/install.md`.
 
 ### Changed
 

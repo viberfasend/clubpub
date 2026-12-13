@@ -1,0 +1,133 @@
+# Installing ClubPub on a fresh server (AC-10, spec §5.7.4, §5.7.5)
+
+Target: under 15 minutes on a fresh Debian 12+ or Ubuntu 22.04+ server with a
+public host name. You need: a DNS A/AAAA record pointing at the server, ports
+22/80/443 open in the firewall, and root access.
+
+## 1. DNS, firewall, time sync (2 min)
+
+```sh
+# DNS: A/AAAA record for your domain, e.g. vereine.example → this server.
+# Firewall:
+sudo ufw allow 22/tcp && sudo ufw allow 80/tcp && sudo ufw allow 443/tcp && sudo ufw enable
+# Time sync is required – HTTP signatures are checked against a ±1 h window
+# (the server logs a warning at startup when NTP is off, §5.12):
+sudo timedatectl set-ntp true
+```
+
+## 2. Docker (3 min)
+
+```sh
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker "$USER"   # then log out and back in
+```
+
+## 3. Deploy files (4 min)
+
+```sh
+sudo mkdir -p /opt/clubpub && sudo chown "$USER" /opt/clubpub
+cd /opt/clubpub
+git clone https://github.com/viberfasend/clubpub.git .
+cd deploy
+cp .env.example .env
+# set CLUBPUB_DOMAIN=vereine.example in .env
+cp config.example.toml config.toml
+# edit config.toml: domain, admin_email, data_dir = "/data" (already), and the
+# [legal] operator data; copy the terms template into the data volume:
+cp ../docs/terms.example.md terms.md   # review/adapt it (legal review, Q-06)
+```
+
+## 4. Web UI (1 min)
+
+The backend serves no HTML (ADR 0009). Put your static web UI into
+`deploy/web/` (the reference UI ships separately; any static site that talks
+to `/api/v1` and serves the `[web]` paths works, §5.10.4). For a quick start
+you can leave `deploy/web/` empty – the API and feeds still work.
+
+## 5. Start (2 min)
+
+```sh
+cd /opt/clubpub/deploy
+docker compose up -d
+curl https://"$CLUBPUB_DOMAIN"/healthz    # → ok
+```
+
+Caddy gets the TLS certificate automatically on the first request.
+
+## 6. First admin and club (2 min)
+
+```sh
+cd /opt/clubpub/deploy
+docker compose exec backend /clubpub admin create admin@vereine.example
+# prompts for a password (no echo)
+docker compose exec backend /clubpub club create tv-musterdorf \
+    --name "TV Musterdorf 1890 e.V." --email vorstand@musterdorf.example \
+    --category sports --legal-form registered
+# prompts for the club account password; the club is active immediately
+```
+
+## 7. Backups
+
+`clubpub backup` writes a consistent snapshot (`VACUUM INTO`, mode 0600 in
+`data/backups/`, pruned by `[backup] keep_daily`/`keep_weekly`). Schedule it
+daily and copy the backups off-site, encrypted (they contain the private
+keys, §5.7.5):
+
+```sh
+sudo cp deploy/clubpub-backup.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now clubpub-backup.timer
+# Optional off-site copy (restic, encrypted): set RESTIC_REPOSITORY and
+# RESTIC_PASSWORD in /opt/clubpub/deploy/.env and see deploy/backup.sh.
+```
+
+**Restore** (§5.7.5): stop the service, move `clubpub.sqlite`, `-wal`, `-shm`
+aside, copy the backup to `clubpub.sqlite`, start with the same or a newer
+binary. Deliveries and inbox items after the backup are lost; remote servers
+re-send failed ones.
+
+## 8. Upgrades
+
+Migrations are forward-only. Pull the new image and restart – if migrations
+are pending, the backend first writes `backups/pre-migrate-{last}-{timestamp}.sqlite`
+(§5.7.5):
+
+```sh
+cd /opt/clubpub && git pull && cd deploy
+docker compose pull && docker compose up -d
+```
+
+Downgrades are not supported; rolling back means restoring the pre-migration
+backup with the old binary.
+
+## Alternative: without Docker
+
+Download the static musl binary from the GitHub release (x86_64/aarch64) and
+the SHA-256 checksums, verify with `sha256sum -c`, install to `/opt/clubpub/clubpub`,
+create a `clubpub` user with `/var/lib/clubpub` as home, copy
+`deploy/config.example.toml` to `/etc/clubpub/config.toml` (set `data_dir =
+"/var/lib/clubpub"`) and `docs/terms.example.md` to `/var/lib/clubpub/terms.md`.
+
+systemd unit (`/etc/systemd/system/clubpub.service`, §5.7.4):
+
+```ini
+[Unit]
+Description=ClubPub
+After=network.target
+
+[Service]
+User=clubpub
+ExecStart=/opt/clubpub/clubpub serve /etc/clubpub/config.toml
+Restart=on-failure
+TimeoutStopSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/clubpub
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then `systemctl enable --now clubpub caddy` with the `Caddyfile` from §5.7.4
+and `curl https://DOMAIN/healthz`.
