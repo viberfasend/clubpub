@@ -4,6 +4,9 @@ All notable changes are listed here. The format follows [Keep a
 Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic
 Versioning](https://semver.org/) once released. Each release names database
 migrations, configuration changes and API changes (spec §5.7.5).
+From 0.1.0 on, release sections are generated from the Conventional Commit
+PR titles by release-plz and completed by hand in the release PR (ADR 0018);
+do not add entries under Unreleased in feature PRs.
 
 ## [Unreleased]
 
@@ -51,6 +54,9 @@ Development towards the pilot (spec §4.1).
   release workflow (musl binaries x86_64/aarch64 + checksums, GHCR
   multi-arch image), production files in `deploy/` (compose, Caddyfile,
   config example, backup timer) and the install guide `docs/install.md`.
+- Release process: Conventional Commit PR titles (checked in CI), release
+  PRs and `v*` tags by release-plz, release notes from the tag's
+  `CHANGELOG.md` section (ADR 0018).
 
 ### Changed
 

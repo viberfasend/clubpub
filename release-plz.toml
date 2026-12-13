@@ -1,0 +1,57 @@
+# release-plz configuration (spec §5.7.5, ADR 0018).
+# Reference: https://release-plz.dev/docs/config
+#
+# Flow: every push to `main` updates one release PR ("chore: release vX.Y.Z")
+# with the next version in Cargo.toml/Cargo.lock and a new CHANGELOG.md
+# section, both derived from the Conventional Commit titles since the last
+# tag. Merging that PR makes `release-plz release` create the tag `vX.Y.Z`,
+# which starts `.github/workflows/release.yml` (binaries, GitHub Release,
+# container image).
+
+[workspace]
+# Versions come from git tags `v*`, not from a cargo registry. Nothing is
+# published to crates.io: `cargo publish` is skipped in this mode, and
+# Cargo.toml keeps `publish = false`. Publishing is a separate owner decision
+# (ADR 0018); it needs `git_only = false`, `publish = true` here and
+# `publish = false` removed from Cargo.toml.
+git_only = true
+git_tag_name = "v{{ version }}"
+# release.yml creates the GitHub Release with the binaries; release-plz only
+# creates the tag.
+git_release_enable = false
+# Release only when the release PR is merged, never on an ordinary push.
+release_always = false
+# Pre-1.0 rule of Cargo SemVer, kept on purpose: a breaking change (`!`)
+# bumps 0.x to 0.(x+1).0, everything else bumps the patch version.
+features_always_increment_minor = false
+# Only workspace packages; dependency updates stay with Dependabot.
+dependencies_update = false
+pr_labels = ["release"]
+
+[changelog]
+# Keep a Changelog sections, like the hand-written entries before 0.1.0.
+# Only commits that matter to operators and users are listed; docs, tests,
+# CI, build and chores are skipped unless they are breaking.
+protect_breaking_commits = true
+sort_commits = "oldest"
+commit_parsers = [
+  { message = "^chore: release", skip = true },
+  { message = "^[a-z]+(\\(.+\\))?!:", group = "Changed" },
+  { message = "^feat", group = "Added" },
+  { message = "^fix", group = "Fixed" },
+  { message = "^perf", group = "Changed" },
+  { message = "^refactor", group = "Changed" },
+  { message = "^revert", group = "Changed" },
+  { message = "^(docs|test|build|ci|chore|style)", skip = true },
+]
+# trim = false and no newline after the last endfor: exactly one blank line
+# between "## [Unreleased]", the new section and the previous release.
+trim = false
+body = """
+## [{{ version }}]{%- if release_link -%}({{ release_link }}){% endif %} - {{ timestamp | date(format="%Y-%m-%d") }}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | upper_first }}
+{% for commit in commits %}
+- {% if commit.scope %}*({{ commit.scope }})* {% endif %}{% if commit.breaking %}**Breaking:** {% endif %}{{ commit.message | upper_first }}
+{%- endfor %}
+{% endfor %}"""

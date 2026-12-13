@@ -15,4 +15,5 @@ Closes #
 - [ ] `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`, `cargo test` pass
 - [ ] No changes to `.github/`, `build.rs` or dependencies – or the reason is explained above
 - [ ] New dependencies have an AGPL-compatible licence (`cargo deny check`)
-- [ ] `CHANGELOG.md` updated if users or operators notice the change
+- [ ] The PR title is a Conventional Commit (`feat(api): …`, `fix: …`, `!` for breaking – CONTRIBUTING.md, "Commit messages and PR titles"); it becomes the commit on `main` and decides the next version
+- [ ] If operators must act (migration, configuration change, breaking API change), it is described above – the `CHANGELOG.md` release section is generated from PR titles and completed in the release PR

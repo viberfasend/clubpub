@@ -67,6 +67,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-13 | §5.9.1, §5.9.3, §5.9.4 | Clarified after slice P4: `limit` above the maximum is clamped; `from` alone means 90 days; `upcoming_event_count` excludes cancelled events; source of `X-WR-CALDESC`. |
 | 2026-12-13 | all, §5.14 | **Revision 4: region- and language-neutral core** (ADR 0017). Locales `en` and `de` bundled, selected by `[instance] language` (default `en`); neutral defaults (timezone `UTC`, no region, country, bounding box or postal-code rule); feed routes in English (`/map.geojson`, `/events.ics`, `/events.rss`); `[web]` defaults in English; `legal_form` `registered`/`unregistered`; self-declaration from a file; German law moved to §5.13.1 as an example jurisdiction. The Saarland pilot keeps German via configuration. |
 | 2026-12-13 | §5.3, §5.4.3 | Postponed events keep `previous_start_time` and emit `previousStartTime` [FEP-8a8e]; the date line names the old date. |
+| 2026-12-13 | §5.7.5 | Release process (ADR 0018): Conventional Commit PR titles, release PR and tag by release-plz, release notes from the tag's `CHANGELOG.md` section; tags no longer required to be signed (created by the release App); no crates.io publishing for now. |
 
 ### 0.3 Open questions
 
@@ -1034,7 +1035,18 @@ Minimal systemd unit: `User=clubpub`, `ExecStart=/opt/clubpub/clubpub serve
   independent of the binary version. Every release has a `CHANGELOG.md` entry
   that names migrations, configuration changes and breaking API changes.
 - **Release artefacts:** static musl binaries for `x86_64` and `aarch64`, a
-  container image, and SHA-256 checksums; built by CI from a signed tag.
+  container image, and SHA-256 checksums; built by CI from a release tag
+  `vX.Y.Z`. The release notes are the tag's `CHANGELOG.md` section.
+- **Release process (ADR 0018):** commit titles on `main` are Conventional
+  Commits (squash merge: the PR title is the commit). The release automation
+  (release-plz) keeps a release PR up to date with the next version and a
+  generated `CHANGELOG.md` section; maintainers complete that section
+  (migrations, configuration, breaking API changes) in the release PR.
+  Merging it creates the tag through a GitHub App that may bypass the
+  tag protection; maintainers may also tag by hand (the first release,
+  `v0.1.0`, is tagged by hand). Below 1.0, a breaking change bumps the minor
+  version and everything else the patch version (Cargo SemVer). The crate is
+  not published to a cargo registry (`publish = false`).
 - **Upgrade:** stop the service, replace the binary, start it. Migrations are
   forward-only. If migrations are pending, the backend first writes
   `backups/pre-migrate-{last_migration}-{timestamp}.sqlite` (`{last_migration}` = version of the newest applied migration, `{timestamp}` = `YYYYMMDD-HHMMSS` UTC; file mode `0600` in directory `backups/` with mode `0700`) with `VACUUM INTO`,
