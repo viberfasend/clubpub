@@ -1,0 +1,348 @@
+//! JSON API under `/api/v1` (ADR 0009, ADR 0015): the contract between the
+//! headless backend and any web UI.
+//!
+//! - OpenAPI 3.1 document generated from the handlers with `utoipa` 5 +
+//!   `utoipa-axum` 0.1, served at `GET /api/v1/openapi.json` (AC-17). The
+//!   router and the document are built from the same `routes!` registry, so
+//!   they cannot drift.
+//! - Errors are JSON `{"error", "message", "fields"}` with exactly the codes
+//!   of §5.10.6.
+//! - Request bodies max 64 KiB (§5.12); unknown body fields → `400
+//!   unknown_field` (§5.10.1); lists use `page`/`per_page` (default 20, max
+//!   100) → `{"items", "page", "per_page", "total"}`.
+//!
+//! Spec: §5.10.1, §5.10.6, §5.12, ADR 0015
+
+pub mod public;
+
+use axum::body::Body;
+use axum::extract::DefaultBodyLimit;
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use utoipa::OpenApi;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+/// Maximum API request body: 64 KiB (§5.12; the reverse proxy caps all
+/// bodies at 1 MB).
+///
+/// Spec: §5.12
+pub const MAX_API_BODY: usize = 64 * 1024;
+
+/// The OpenAPI document of the API; paths are registered with
+/// `utoipa_axum::routes!` in [`api_router`].
+///
+/// Spec: §5.10.1, ADR 0015
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "ClubPub", version = env!("CARGO_PKG_VERSION"), description = "ActivityPub platform for clubs (spec §5.10)"),
+    paths(public::instance, public::categories, openapi_json),
+    components(schemas(public::InstancePublic, public::CategoryPublic, public::ClubPublic, public::EventPublic, public::NotePublic, public::ClubRef, Page::<serde_json::Value>))
+)]
+pub struct ApiDoc;
+
+/// Builds the `/api/v1` router and its OpenAPI document from one registry
+/// (ADR 0015: route and documentation cannot be added separately). The 64 KiB
+/// body limit of §5.12 applies to the API routes.
+///
+/// Spec: §5.10.1, §5.12
+pub fn api_router() -> Router {
+    // One `routes!` call per handler: utoipa-axum 0.1 folds a multi-handler
+    // `routes!` into a single MethodRouter, which panics on two same-method
+    // handlers (axum "overlapping method route").
+    let (router, _api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .routes(routes![public::instance])
+        .routes(routes![public::categories])
+        .routes(routes![public::clubs])
+        .routes(routes![public::club_detail])
+        .routes(routes![public::club_events])
+        .routes(routes![public::club_notes])
+        .routes(routes![public::events])
+        .routes(routes![public::event_detail])
+        .routes(routes![public::note_detail])
+        .routes(routes![openapi_json])
+        .split_for_parts();
+    router.layer(DefaultBodyLimit::max(MAX_API_BODY))
+}
+
+/// `GET /api/v1/openapi.json` – the OpenAPI 3.1 document (AC-17).
+///
+/// Spec: §5.10.1, §5.8 AC-17
+#[utoipa::path(
+    get,
+    path = "/api/v1/openapi.json",
+    responses((status = 200, description = "OpenAPI 3.1 document", body = serde_json::Value))
+)]
+pub async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
+    Json(ApiDoc::openapi())
+}
+
+/// Adds `Cache-Control: no-store` to API responses (§5.10.2: responses that
+/// depend on the session must not be cached). Applied to the session
+/// routes (`/api/v1/auth/*`, `/api/v1/me/*`) in phase B.
+///
+/// Spec: §5.10.2
+pub async fn no_store(req: axum::http::Request<Body>, next: axum::middleware::Next) -> Response {
+    let mut response = next.run(req).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Paged list response (§5.10.1): `{"items", "page", "per_page", "total"}`.
+///
+/// Spec: §5.10.1
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct Page<T: utoipa::ToSchema> {
+    pub items: Vec<T>,
+    pub page: u32,
+    pub per_page: u32,
+    pub total: u64,
+}
+
+/// Parses the paging parameters `page` (from 1) and `per_page` (default 20,
+/// max 100, §5.10.1); errors → `400 invalid_parameter`.
+///
+/// Spec: §5.10.1
+pub fn parse_paging(query: Option<&str>) -> Result<(u32, u32), ApiError> {
+    let mut page = 1u32;
+    let mut per_page = 20u32;
+    if let Some(query) = query {
+        for (key, value) in crate::feeds::parse_query_pairs(Some(query)) {
+            match key.as_str() {
+                "page" => {
+                    page = value
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|p| *p >= 1)
+                        .ok_or_else(|| {
+                            ApiError::invalid_parameter("page", "must be an integer ≥ 1")
+                        })?
+                }
+                "per_page" => {
+                    per_page = value
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|p| *p >= 1)
+                        .ok_or_else(|| {
+                            ApiError::invalid_parameter("per_page", "must be an integer ≥ 1")
+                        })?
+                        .min(100)
+                }
+                _ => {} // unknown parameters are ignored (§5.9.1)
+            }
+        }
+    }
+    Ok((page, per_page))
+}
+
+/// API error: JSON body `{"error", "message", "fields"}` with exactly the
+/// codes of §5.10.6. `500 internal` carries no details.
+///
+/// Spec: §5.10.6
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    #[error("malformed_json")]
+    MalformedJson,
+    #[error("unknown_field: {0}")]
+    UnknownField(String),
+    #[error("invalid_parameter: {0}: {1}")]
+    InvalidParameter(String, String),
+    #[error("unauthenticated")]
+    Unauthenticated,
+    #[error("invalid_credentials")]
+    InvalidCredentials,
+    #[error("forbidden")]
+    Forbidden,
+    #[error("csrf_failed")]
+    CsrfFailed,
+    #[error("registration_closed")]
+    RegistrationClosed,
+    #[error("club_suspended")]
+    ClubSuspended,
+    #[error("email_not_verified")]
+    EmailNotVerified,
+    #[error("not_found")]
+    NotFound,
+    #[error("invalid_state")]
+    InvalidState,
+    #[error("gone")]
+    Gone,
+    #[error("payload_too_large")]
+    PayloadTooLarge,
+    #[error("validation_failed")]
+    ValidationFailed(BTreeMap<String, String>),
+    #[error("invalid_token")]
+    InvalidToken,
+    #[error("token_expired")]
+    TokenExpired,
+    #[error("rate_limited")]
+    RateLimited(Option<u64>),
+    #[error("internal")]
+    Internal,
+}
+
+impl ApiError {
+    /// `400 invalid_parameter` for one parameter (§5.10.6).
+    ///
+    /// Spec: §5.10.6
+    pub fn invalid_parameter(field: &str, code: &str) -> Self {
+        ApiError::InvalidParameter(field.to_owned(), code.to_owned())
+    }
+
+    /// `422 validation_failed` with field codes (§5.10.6).
+    ///
+    /// Spec: §5.10.6
+    pub fn validation(field: &str, code: &'static str) -> Self {
+        let mut fields = BTreeMap::new();
+        fields.insert(field.to_owned(), code.to_owned());
+        ApiError::ValidationFailed(fields)
+    }
+
+    fn status(&self) -> StatusCode {
+        match self {
+            ApiError::MalformedJson
+            | ApiError::UnknownField(_)
+            | ApiError::InvalidParameter(..) => StatusCode::BAD_REQUEST,
+            ApiError::Unauthenticated | ApiError::InvalidCredentials => StatusCode::UNAUTHORIZED,
+            ApiError::Forbidden
+            | ApiError::CsrfFailed
+            | ApiError::RegistrationClosed
+            | ApiError::ClubSuspended
+            | ApiError::EmailNotVerified => StatusCode::FORBIDDEN,
+            ApiError::NotFound => StatusCode::NOT_FOUND,
+            ApiError::InvalidState => StatusCode::CONFLICT,
+            ApiError::Gone => StatusCode::GONE,
+            ApiError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            ApiError::ValidationFailed(_) | ApiError::InvalidToken | ApiError::TokenExpired => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            ApiError::RateLimited(_) => StatusCode::TOO_MANY_REQUESTS,
+            ApiError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    fn code(&self) -> &'static str {
+        match self {
+            ApiError::MalformedJson => "malformed_json",
+            ApiError::UnknownField(_) => "unknown_field",
+            ApiError::InvalidParameter(..) => "invalid_parameter",
+            ApiError::Unauthenticated => "unauthenticated",
+            ApiError::InvalidCredentials => "invalid_credentials",
+            ApiError::Forbidden => "forbidden",
+            ApiError::CsrfFailed => "csrf_failed",
+            ApiError::RegistrationClosed => "registration_closed",
+            ApiError::ClubSuspended => "club_suspended",
+            ApiError::EmailNotVerified => "email_not_verified",
+            ApiError::NotFound => "not_found",
+            ApiError::InvalidState => "invalid_state",
+            ApiError::Gone => "gone",
+            ApiError::PayloadTooLarge => "payload_too_large",
+            ApiError::ValidationFailed(_) => "validation_failed",
+            ApiError::InvalidToken => "invalid_token",
+            ApiError::TokenExpired => "token_expired",
+            ApiError::RateLimited(_) => "rate_limited",
+            ApiError::Internal => "internal",
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = self.status();
+        if status == StatusCode::INTERNAL_SERVER_ERROR {
+            tracing::error!(error = %self, "internal API error");
+        }
+        let fields = match &self {
+            ApiError::ValidationFailed(fields) => fields.clone(),
+            ApiError::UnknownField(field) => {
+                let mut fields = BTreeMap::new();
+                fields.insert(field.clone(), "unknown_field".to_owned());
+                fields
+            }
+            ApiError::InvalidParameter(field, code) => {
+                let mut fields = BTreeMap::new();
+                fields.insert(field.clone(), code.clone());
+                fields
+            }
+            _ => BTreeMap::new(),
+        };
+        #[derive(Serialize)]
+        struct Body {
+            error: &'static str,
+            message: String,
+            #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+            fields: BTreeMap<String, String>,
+        }
+        let body = Body {
+            error: self.code(),
+            message: if status == StatusCode::INTERNAL_SERVER_ERROR {
+                "internal error".to_owned() // no details (§5.10.6)
+            } else {
+                self.to_string()
+            },
+            fields,
+        };
+        let mut response = (status, Json(body)).into_response();
+        if let ApiError::RateLimited(Some(secs)) = &self {
+            if let Ok(value) = HeaderValue::from_str(&secs.to_string()) {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+        }
+        response
+    }
+}
+
+/// Maps the application error to the API error (`500 internal`, no
+/// details, §5.10.6).
+///
+/// Spec: §5.10.6
+impl From<crate::error::Error> for ApiError {
+    fn from(err: crate::error::Error) -> Self {
+        match err {
+            crate::error::Error::NotFound => ApiError::NotFound,
+            crate::error::Error::BadRequest(msg) => {
+                ApiError::InvalidParameter("body".to_owned(), msg)
+            }
+            crate::error::Error::Unauthorized => ApiError::Unauthenticated,
+            crate::error::Error::Forbidden => ApiError::Forbidden,
+            _ => ApiError::Internal,
+        }
+    }
+}
+
+/// Convenience result type for API handlers.
+///
+/// Spec: §5.10.6
+pub type ApiResult<T> = std::result::Result<T, ApiError>;
+
+/// Reads a JSON request body within the API limit (the router already caps it
+/// at 64 KiB, §5.12) and maps parse errors to `400 malformed_json` /
+/// `400 unknown_field` (§5.10.1, §5.10.6).
+///
+/// Spec: §5.10.1, §5.10.6, §5.12
+pub async fn parse_json<T: serde::de::DeserializeOwned>(
+    req: axum::http::Request<Body>,
+) -> ApiResult<T> {
+    let bytes = axum::body::to_bytes(req.into_body(), MAX_API_BODY)
+        .await
+        .map_err(|_| ApiError::PayloadTooLarge)?;
+    serde_json::from_slice(&bytes).map_err(|err| {
+        if err.to_string().contains("unknown field") {
+            let field = err
+                .to_string()
+                .rsplit("unknown field `")
+                .next()
+                .and_then(|rest| rest.split('`').next())
+                .unwrap_or("body")
+                .to_owned();
+            ApiError::UnknownField(field)
+        } else {
+            ApiError::MalformedJson
+        }
+    })
+}

@@ -1,0 +1,239 @@
+//! Integration tests for the public API endpoints of spec §5.10.3
+//! (`/api/v1/instance`, `/categories`, `/clubs…`, `/events…`, `/notes…`),
+//! the §5.10.6 error JSON and the §5.10.1 paging.
+
+mod common;
+
+use axum::http::StatusCode;
+use common::DOMAIN;
+
+/// `GET /api/v1/instance` – metadata incl. language, declaration from the
+/// locale, `registration_open: false` in the pilot (§4.1).
+///
+/// Spec: §5.10.3, §5.10.5, §4.1
+#[tokio::test]
+async fn instance_endpoint() {
+    let app = common::app().await;
+    let response = app.get("/api/v1/instance").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let doc = common::body_json(response).await;
+    assert_eq!(doc["name"], "Vereine im Saarland"); // explicit test config
+    assert_eq!(doc["domain"], DOMAIN);
+    assert_eq!(doc["language"], "de");
+    assert_eq!(doc["timezone"], "Europe/Berlin");
+    assert_eq!(doc["region"], "Saarland");
+    assert_eq!(doc["bbox"][0], 6.35);
+    assert_eq!(
+        doc["registration_open"], false,
+        "pilot forces closed (§4.1)"
+    );
+    assert_eq!(doc["smtp_enabled"], false);
+    assert!(doc["declaration"]["version"].as_str().unwrap().len() == 12);
+    assert!(doc["declaration"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Verein"));
+}
+
+/// Neutral config: language en, no region/bbox, UTC.
+///
+/// Spec: §5.14, §5.10.3
+#[tokio::test]
+async fn instance_endpoint_neutral_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = common::app_with_config(common::neutral_config(dir.path())).await;
+    let doc = common::body_json(app.get("/api/v1/instance").await).await;
+    assert_eq!(doc["name"], "ClubPub");
+    assert_eq!(doc["language"], "en");
+    assert_eq!(doc["timezone"], "UTC");
+    assert!(doc.get("region").is_none());
+    assert!(doc.get("bbox").is_none());
+    assert!(doc["declaration"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("club"));
+}
+
+/// `GET /api/v1/categories` – the §5.9.6 rows with labels in the instance
+/// language.
+///
+/// Spec: §5.10.3, §5.9.6
+#[tokio::test]
+async fn categories_endpoint_labels_in_instance_language() {
+    let app = common::app().await;
+    let doc = common::body_json(app.get("/api/v1/categories").await).await;
+    let cats = doc.as_array().unwrap();
+    assert_eq!(cats.len(), 13);
+    let sports = cats.iter().find(|c| c["slug"] == "sports").unwrap();
+    assert_eq!(sports["label"], "Sport", "de label (test config)");
+    assert_eq!(sports["mobilizon_id"], "SPORTS");
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = common::app_with_config(common::neutral_config(dir.path())).await;
+    let doc = common::body_json(app.get("/api/v1/categories").await).await;
+    let sports = doc
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["slug"] == "sports")
+        .unwrap();
+    assert_eq!(sports["label"], "Sports", "en label (neutral config)");
+}
+
+/// `GET /api/v1/clubs` and `/clubs/{slug}` – only active clubs, paging,
+/// filters; `ClubPublic` payload.
+///
+/// Spec: §5.10.3, §5.10.5, §5.9.1, §5.9.2
+#[tokio::test]
+async fn clubs_endpoints() {
+    let app = common::app().await;
+    app.insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    app.insert_club("chor", "Chor Example", "active").await;
+    app.insert_club("pending-club", "Pending", "pending").await;
+
+    // List: only active clubs, paged.
+    let doc = common::body_json(app.get("/api/v1/clubs?per_page=1&page=2").await).await;
+    assert_eq!(doc["total"], 2);
+    assert_eq!(doc["page"], 2);
+    assert_eq!(doc["per_page"], 1);
+    assert_eq!(doc["items"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["items"][0]["slug"], "tv-musterdorf", "ordered by slug");
+
+    // q search on the name (Unicode lower-casing in code, §5.10.1).
+    let doc = common::body_json(app.get("/api/v1/clubs?q=CHOR").await).await;
+    assert_eq!(doc["total"], 1);
+    assert_eq!(doc["items"][0]["slug"], "chor");
+    // q too short → 400 invalid_parameter.
+    let response = app.get("/api/v1/clubs?q=x").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let err = common::body_json(response).await;
+    assert_eq!(err["error"], "invalid_parameter");
+    assert_eq!(err["fields"]["q"], "invalid_format");
+
+    // Detail.
+    let doc = common::body_json(app.get("/api/v1/clubs/tv-musterdorf").await).await;
+    assert_eq!(doc["slug"], "tv-musterdorf");
+    assert_eq!(doc["handle"], "@tv-musterdorf@vereine.example");
+    assert_eq!(doc["ap_id"], format!("https://{DOMAIN}/v/tv-musterdorf"));
+    assert_eq!(doc["url"], format!("https://{DOMAIN}/verein/tv-musterdorf"));
+    assert_eq!(doc["category"], "sports");
+    assert_eq!(doc["location"]["lat"], 49.23);
+    assert_eq!(doc["follower_count"], 0);
+    // Pending and unknown clubs are invisible (§5.9.2).
+    assert_eq!(
+        app.get("/api/v1/clubs/pending-club").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let response = app.get("/api/v1/clubs/nope").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let err = common::body_json(response).await;
+    assert_eq!(err["error"], "not_found");
+}
+
+/// `GET /api/v1/events`, `/events/{uuid}`, `/clubs/{slug}/events`, notes –
+/// selection, payloads, 404/410.
+///
+/// Spec: §5.10.3, §5.9.1, §5.9.2
+#[tokio::test]
+async fn events_and_notes_endpoints() {
+    let app = common::app().await;
+    let club = app
+        .insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    app.insert_event(
+        club,
+        "6f1d2c3e-0000-4000-8000-000000000001",
+        "Kinderturnen",
+        "2027-01-15T16:00:00Z",
+    )
+    .await;
+    sqlx::query("INSERT INTO note (uuid, actor_id, content) VALUES ('8a2b3c4d-0000-4000-8000-000000000002', ?, 'Hallo & <b>Welt</b>')")
+        .bind(club)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+    // Global event list: default window today..+90d (§5.9.1) covers the
+    // 2027-01 event; an explicit far window excludes it.
+    let doc = common::body_json(app.get("/api/v1/events").await).await;
+    assert_eq!(doc["total"], 1, "default window today..+90d");
+    let doc = common::body_json(
+        app.get("/api/v1/events?from=2028-01-01&to=2028-02-01")
+            .await,
+    )
+    .await;
+    assert_eq!(doc["total"], 0, "explicit window excludes the event");
+    let doc = common::body_json(
+        app.get("/api/v1/events?from=2027-01-01&to=2027-02-01&q=kinder")
+            .await,
+    )
+    .await;
+    assert_eq!(doc["total"], 1);
+    let event = &doc["items"][0];
+    assert_eq!(event["uuid"], "6f1d2c3e-0000-4000-8000-000000000001");
+    assert_eq!(event["name"], "Kinderturnen");
+    assert_eq!(event["club"]["slug"], "tv-musterdorf");
+    assert_eq!(event["category"], "sports", "effective category (club's)");
+    assert_eq!(event["start"], "2027-01-15T16:00:00Z");
+    assert_eq!(
+        event["start_local"], "2027-01-15T17:00",
+        "Europe/Berlin (test config)"
+    );
+    assert_eq!(event["timezone"], "Europe/Berlin");
+    assert_eq!(event["status"], "scheduled");
+    assert_eq!(event["location"]["address_source"], "event");
+    assert_eq!(event["location"]["coordinates_source"], "event");
+    assert_eq!(
+        event["ap_id"],
+        format!("https://{DOMAIN}/e/6f1d2c3e-0000-4000-8000-000000000001")
+    );
+
+    // Detail and club list.
+    let response = app
+        .get("/api/v1/events/6f1d2c3e-0000-4000-8000-000000000001")
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        app.get("/api/v1/events/nope").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let doc = common::body_json(
+        app.get("/api/v1/clubs/tv-musterdorf/events?from=2027-01-01&to=2027-02-01")
+            .await,
+    )
+    .await;
+    assert_eq!(doc["total"], 1);
+
+    // Notes: list per club and detail; HTML is generated from plain text.
+    let doc = common::body_json(app.get("/api/v1/clubs/tv-musterdorf/notes").await).await;
+    assert_eq!(doc["total"], 1);
+    assert_eq!(
+        doc["items"][0]["content_html"], "<p>Hallo &amp; &lt;b&gt;Welt&lt;/b&gt;</p>",
+        "escaped (§5.11.4)"
+    );
+    let response = app
+        .get("/api/v1/notes/8a2b3c4d-0000-4000-8000-000000000002")
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        app.get("/api/v1/notes/nope").await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // Deleted note → 410 gone (§5.10.3).
+    sqlx::query("UPDATE note SET deleted = '2027-01-01T00:00:00Z' WHERE uuid = '8a2b3c4d-0000-4000-8000-000000000002'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let response = app
+        .get("/api/v1/notes/8a2b3c4d-0000-4000-8000-000000000002")
+        .await;
+    assert_eq!(response.status(), StatusCode::GONE);
+    let err = common::body_json(response).await;
+    assert_eq!(err["error"], "gone");
+}
+
+// Note: the 64 KiB body limit (413) and the 400 malformed_json /
+// unknown_field mapping need a routed POST endpoint; they are tested with
+// `POST /api/v1/auth/login` in phase B (tests/api.rs is extended there).

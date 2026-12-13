@@ -54,6 +54,9 @@ pub fn router(federation: FederationConfig<AppState>) -> Router {
         .route("/events.ics", get(feeds_ical))
         .route("/events.rss", get(feeds_rss))
         .route("/map.geojson", get(crate::feeds::geojson::map_geojson))
+        // JSON API (ADR 0009, ADR 0015): /api/v1 with its own OpenAPI doc
+        // and the 64 KiB body limit (§5.12).
+        .merge(crate::api::api_router())
         .layer(FederationMiddleware::new(federation))
         .layer(TraceLayer::new_for_http())
         // §5.12: security headers on every backend response. Added last, so

@@ -7,6 +7,7 @@
 //! Markers in the code: **[Spec]** = W3C ActivityPub/AS2,
 //! **[Conv]** = Mastodon or Mobilizon convention (spec §0.1, ADR 0007).
 
+pub mod api;
 pub mod clock;
 pub mod config;
 pub mod db;

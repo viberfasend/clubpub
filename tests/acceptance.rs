@@ -1777,13 +1777,48 @@ async fn ac16_likes_and_announces_are_counted_once() {
     todo!("write together with the feature (spec §5.5.1)");
 }
 
-/// AC-17: /api/v1/openapi.json is valid OpenAPI 3.1 and lists exactly the implemented routes.
+/// AC-17: /api/v1/openapi.json is valid OpenAPI 3.1 and lists exactly the
+/// implemented routes: every documented path answers (not 404) and an
+/// undocumented /api/v1 path answers 404. The document is generated from the
+/// same utoipa-axum registry as the router (ADR 0015).
 ///
 /// Spec: §5.8 AC-17, §5.10.1
 #[tokio::test]
-#[ignore = "spec §5.8 AC-17 – F-10 API not built yet"]
 async fn ac17_openapi_document_lists_implemented_routes() {
-    todo!("write together with the feature (spec §5.10.1)");
+    let app = common::app().await;
+    let response = app.get("/api/v1/openapi.json").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let doc = common::body_json(response).await;
+    assert_eq!(doc["openapi"], "3.1.0", "OpenAPI 3.1 (§5.10.1)");
+    let paths = doc["paths"].as_object().expect("paths object");
+    assert!(!paths.is_empty(), "the document lists the routes");
+    for (path, item) in paths {
+        assert!(path.starts_with("/api/v1/"), "{path}");
+        for method in ["get", "post", "put", "patch", "delete"] {
+            if item.get(method).is_some() {
+                let response = app
+                    .request(
+                        Request::builder()
+                            .method(
+                                axum::http::Method::from_bytes(method.to_uppercase().as_bytes())
+                                    .unwrap(),
+                            )
+                            .uri(path)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await;
+                assert_ne!(
+                    response.status(),
+                    StatusCode::NOT_FOUND,
+                    "{method} {path} is documented but not routed"
+                );
+            }
+        }
+    }
+    // An undocumented /api/v1 path is not routed.
+    let response = app.get("/api/v1/definitely-not-routed").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 /// AC-18: A browser request (no AS2 `Accept`) to `/v/{slug}` gets
