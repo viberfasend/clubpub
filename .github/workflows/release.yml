@@ -66,8 +66,20 @@ jobs:
           pattern: clubpub-*
           merge-multiple: true
       - name: CHANGELOG section for this tag
-        # The Unreleased section becomes this release's notes (§5.7.5).
-        run: sed -n '/^## \[Unreleased\]/,/^## \[/{/^## \[/d; p}' CHANGELOG.md > release-notes.md
+        # The section `## [X.Y.Z]` of tag vX.Y.Z becomes this release's notes
+        # (§5.7.5); the release PR writes it (release-plz.toml, ADR 0018).
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          awk -v want="## [${TAG#v}]" '
+            index($0, want) == 1 { found = 1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::CHANGELOG.md has no section '## [${TAG#v}]'"
+            exit 1
+          fi
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
