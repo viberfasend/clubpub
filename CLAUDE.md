@@ -31,6 +31,10 @@
   is the commit on `main` and drives the version and CHANGELOG (release-plz,
   ADR 0018). Do not bump the version or edit CHANGELOG release sections by
   hand (CONTRIBUTING.md, "Commit messages and PR titles").
+- History stays linear: never create merge commits (no `git merge main` into a
+  branch, no merge-style "Update branch"). Update branches with
+  `git rebase origin/main` and `git push --force-with-lease`; pull requests are
+  squash-merged.
 - Every change goes through a branch and a pull request; never push to `main`
   directly (it is protected). Do not merge your own PRs. Commits are signed off
   (`git commit -s`, DCO, see CONTRIBUTING.md).

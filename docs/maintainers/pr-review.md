@@ -17,6 +17,8 @@ for contributors are in [`CONTRIBUTING.md`](../../CONTRIBUTING.md).
       `git rebase --signoff upstream/main && git push --force-with-lease`.
 - [ ] "Allow edits by maintainers" is on (the API field is
       `maintainerCanModify`); ask for it if a rebase may be needed.
+- [ ] No merge commits in the branch (`gh pr view N --json commits`); when
+      updating a branch use "Update with rebase", never the merge button.
 - [ ] Conflicts with `main`? Ask the author to rebase (commands in
       CONTRIBUTING.md), or rebase it yourself if edits are allowed.
 

@@ -176,6 +176,22 @@ key, a breaking API change (spec §5.7.5) – say so in the PR description; the
 maintainer adds it to the release PR.
 Details for maintainers: [`docs/maintainers/releasing.md`](docs/maintainers/releasing.md).
 
+## Clean, linear history
+
+The history of `main` stays linear: one commit per pull request, no merge
+commits anywhere.
+
+- `main` accepts **squash merges only**. Merge commits and rebase merges are
+  disabled in the repository settings, and a ruleset requires linear history.
+- Update a branch by **rebasing** onto `main` (commands below), never with
+  `git merge main` and never with GitHub's "Update branch" merge button – use
+  **"Update with rebase"** instead.
+- Recommended once: `git config pull.rebase true`, so `git pull` rebases too.
+- After a rebase push with `git push --force-with-lease` (never plain
+  `--force`); this only touches your own PR branch.
+
+Maintainers and AI coding agents follow the same rules.
+
 ## Keeping your branch up to date and resolving conflicts
 
 Update your branch only when needed: GitHub shows a conflict, CI on `main`
