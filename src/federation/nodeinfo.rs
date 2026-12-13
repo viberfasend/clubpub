@@ -113,7 +113,9 @@ pub async fn nodeinfo(data: FedData) -> Result<Response> {
             inbound: vec![],
             outbound: vec![],
         },
-        open_registrations: data.config.instance.registration_open,
+        // Pilot (§4.1): registration is closed; `auth/register` is not
+        // routed. Forced to false regardless of `[instance] registration_open`.
+        open_registrations: false,
         usage: Usage {
             users: Users { total },
         },

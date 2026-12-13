@@ -12,6 +12,7 @@ pub mod models;
 pub mod notes;
 pub mod outbox;
 pub mod queue;
+pub mod retention;
 pub mod startup;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};

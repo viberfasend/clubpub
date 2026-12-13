@@ -168,25 +168,42 @@ pub fn parse_retry_after(value: &str) -> Option<Duration> {
 ///
 /// Spec: §5.6 Delivery, ADR 0004
 pub async fn run(federation: FederationConfig<AppState>) {
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    run_with_shutdown(federation, rx).await
+}
+
+/// Same as [`run`], but stops when `shutdown` becomes `true` (graceful
+/// shutdown, §5.7.1/§5.6: stop claiming, wait up to 15 s for requests in
+/// flight).
+///
+/// Spec: §5.6 Delivery, §5.7.1, ADR 0004
+pub async fn run_with_shutdown(
+    federation: FederationConfig<AppState>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
     let mut last_cleanup = Instant::now();
     loop {
         let ms = federation.delivery_poll_ms.load(Ordering::Relaxed);
-        tokio::time::sleep(Duration::from_millis(ms)).await;
-        let data = federation.to_request_data();
-        // Coalesced event updates first (§5.11.3): enqueue Update{Event} for
-        // due events, then deliver everything that is due.
-        if let Err(err) = crate::domain::events::process_due_federation(&data).await {
-            tracing::warn!(%err, "federation coalescing run failed");
-        }
-        match process_due_jobs(&data).await {
-            Ok(0) => {}
-            Ok(sent) => tracing::debug!(sent, "deliveries processed"),
-            Err(err) => tracing::warn!(%err, "delivery run failed"),
-        }
-        if last_cleanup.elapsed() >= CLEANUP_INTERVAL {
-            last_cleanup = Instant::now();
-            if let Err(err) = cleanup(&data).await {
-                tracing::warn!(%err, "delivery cleanup failed");
+        tokio::select! {
+            _ = shutdown.changed() => break,
+            _ = tokio::time::sleep(Duration::from_millis(ms)) => {
+                let data = federation.to_request_data();
+                // Coalesced event updates first (§5.11.3): enqueue Update{Event} for
+                // due events, then deliver everything that is due.
+                if let Err(err) = crate::domain::events::process_due_federation(&data).await {
+                    tracing::warn!(%err, "federation coalescing run failed");
+                }
+                match process_due_jobs(&data).await {
+                    Ok(0) => {}
+                    Ok(sent) => tracing::debug!(sent, "deliveries processed"),
+                    Err(err) => tracing::warn!(%err, "delivery run failed"),
+                }
+                if last_cleanup.elapsed() >= CLEANUP_INTERVAL {
+                    last_cleanup = Instant::now();
+                    if let Err(err) = cleanup(&data).await {
+                        tracing::warn!(%err, "delivery cleanup failed");
+                    }
+                }
             }
         }
     }

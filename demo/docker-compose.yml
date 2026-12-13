@@ -28,8 +28,8 @@ services:
     depends_on:
       init-data:
         condition: service_completed_successfully
-    # The binary shuts down gracefully on SIGINT (SIGTERM handling is a P8 task).
-    stop_signal: SIGINT
+    # The binary shuts down gracefully on SIGTERM and SIGINT (§5.7.1).
+    stop_signal: SIGTERM
     restart: unless-stopped
 
   caddy:

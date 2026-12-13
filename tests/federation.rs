@@ -707,19 +707,20 @@ async fn nodeinfo_2_1_document_shape() {
     assert_eq!(doc["software"]["name"], "clubpub");
     assert_eq!(doc["software"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(doc["protocols"], serde_json::json!(["activitypub"]));
-    // registration_open defaults to true (§5.7.2).
-    assert_eq!(doc["openRegistrations"], true);
+    // Pilot (§4.1): registration is forced closed, even though the config
+    // default of registration_open is true.
+    assert_eq!(doc["openRegistrations"], false);
     // Only the active club counts.
     assert_eq!(doc["usage"]["users"]["total"], 1);
 }
 
-/// Spec: §5.2, §5.7.2 – `openRegistrations` follows `[instance]
-/// registration_open.
+/// Spec: §5.2, §4.1 – `openRegistrations` is forced to `false` in the pilot
+/// even when `[instance] registration_open = true`.
 #[tokio::test]
-async fn nodeinfo_open_registrations_follows_config() {
+async fn nodeinfo_open_registrations_forced_false_in_pilot() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut config = common::base_config(dir.path());
-    config.instance.registration_open = false;
+    config.instance.registration_open = true; // forced to false in the pilot (§4.1)
     let app = common::app_with_config(config).await;
 
     let response = app.get("/nodeinfo/2.1").await;

@@ -28,8 +28,8 @@ use crate::federation::remote_actor::{
 use crate::federation::FedData;
 use crate::state::AppState;
 use activitypub_federation::config::FederationConfig;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 /// How many queue entries one worker run processes at most.
 ///
@@ -41,14 +41,31 @@ pub const BATCH_LIMIT: i64 = 100;
 ///
 /// Spec: §5.5.4 step 8, ADR 0010
 pub async fn run(federation: FederationConfig<AppState>) {
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    run_with_shutdown(federation, rx).await
+}
+
+/// Same as [`run`], but stops when `shutdown` becomes `true` (graceful
+/// shutdown, §5.7.1: the worker stops claiming and exits after the current
+/// pass).
+///
+/// Spec: §5.5.4 step 8, §5.7.1, ADR 0010
+pub async fn run_with_shutdown(
+    federation: FederationConfig<AppState>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
     loop {
         let ms = federation.inbox_poll_ms.load(Ordering::Relaxed);
-        tokio::time::sleep(Duration::from_millis(ms)).await;
-        let data = federation.to_request_data();
-        match process_pending(&data).await {
-            Ok(0) => {}
-            Ok(n) => tracing::debug!(n, "inbox entries processed"),
-            Err(err) => tracing::warn!(%err, "inbound worker run failed"),
+        tokio::select! {
+            _ = shutdown.changed() => break,
+            _ = tokio::time::sleep(Duration::from_millis(ms)) => {
+                let data = federation.to_request_data();
+                match process_pending(&data).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::debug!(n, "inbox entries processed"),
+                    Err(err) => tracing::warn!(%err, "inbound worker run failed"),
+                }
+            }
         }
     }
 }
@@ -191,17 +208,19 @@ async fn handle_follow(
     )
     .await?;
     // Idempotency: a crash between enqueue and "done" must not send a second
-    // Accept for the same Follow.
+    // Accept for the same Follow. The Accept id is derived from the Follow
+    // id, so the check is a lookup on the stored `activity_id` column – no
+    // LIKE on the payload.
+    let accept_id = accept_id(&local.ap_id, activity_id);
     let already_sent = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM delivery_job WHERE actor_id = ? AND inbox_url = ? AND payload LIKE ?",
+        "SELECT COUNT(*) FROM delivery_job WHERE actor_id = ? AND inbox_url = ? AND activity_id = ?",
     )
     .bind(local.id)
     .bind(&remote.inbox)
-    .bind(format!("%\"id\":\"{activity_id}\"%"))
+    .bind(&accept_id)
     .fetch_one(&data.db)
     .await?;
     if already_sent == 0 {
-        let accept_id = accept_id(&local.ap_id);
         let accept = accept_follow(&local, activity);
         let payload = serde_json::to_string(&accept)
             .map_err(|err| Error::Internal(anyhow::anyhow!("serialize Accept: {err}")))?;
@@ -289,13 +308,19 @@ async fn handle_delete(activity: &serde_json::Value, actor: &str, data: &FedData
 }
 
 /// Creates `Accept{Follow}` answering a `Follow`, with the Follow embedded as
-/// `object` and the id `{actor id}#accept-{random}` (§5.4.5) [Spec 7.5].
+/// `object` and the id `{actor id}#accept-{hash of the Follow id}` (§5.4.5)
+/// [Spec 7.5]. The id is deterministic per Follow, so the idempotency check
+/// in `handle_follow` can look it up in `delivery_job.activity_id`.
 ///
 /// Spec: §5.5 Follow → Accept, §5.4.5 Activity ids
 pub fn accept_follow(local: &Actor, follow: &serde_json::Value) -> serde_json::Value {
+    let follow_id = follow
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
     serde_json::json!({
         "@context": "https://www.w3.org/ns/activitystreams",
-        "id": accept_id(&local.ap_id),
+        "id": accept_id(&local.ap_id, follow_id),
         "type": "Accept",
         "actor": local.ap_id,
         "object": follow,
@@ -303,17 +328,13 @@ pub fn accept_follow(local: &Actor, follow: &serde_json::Value) -> serde_json::V
     })
 }
 
-/// The `Accept` activity id: `{actor id}#accept-{random}` (§5.4.5).
+/// The `Accept` activity id: `{actor id}#accept-{first 16 hex of the
+/// SHA-256 of the Follow activity id}` (§5.4.5) – unique per Follow.
 ///
 /// Spec: §5.4.5 Activity ids
-pub fn accept_id(actor_ap_id: &str) -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{actor_ap_id}#accept-{nanos:x}{counter:x}")
+pub fn accept_id(actor_ap_id: &str, follow_activity_id: &str) -> String {
+    let hash = crate::db::accounts::hex_sha256(follow_activity_id.as_bytes());
+    format!("{actor_ap_id}#accept-{}", &hash[..16])
 }
 
 // ---------------------------------------------------------------------------
@@ -533,10 +554,26 @@ mod tests {
     }
 
     #[test]
-    fn accept_id_is_actor_hash_accept_random() {
-        let id = accept_id("https://vereine.example/v/tv-musterdorf");
+    fn accept_id_is_deterministic_per_follow() {
+        let id = accept_id(
+            "https://vereine.example/v/tv-musterdorf",
+            "https://m/follows/1",
+        );
         assert!(id.starts_with("https://vereine.example/v/tv-musterdorf#accept-"));
-        assert_ne!(id, accept_id("https://vereine.example/v/tv-musterdorf"));
+        assert_eq!(
+            id,
+            accept_id(
+                "https://vereine.example/v/tv-musterdorf",
+                "https://m/follows/1"
+            )
+        );
+        assert_ne!(
+            id,
+            accept_id(
+                "https://vereine.example/v/tv-musterdorf",
+                "https://m/follows/2"
+            )
+        );
     }
 
     #[test]

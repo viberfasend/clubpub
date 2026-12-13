@@ -265,27 +265,51 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     let listen = config.listen;
     let app = crate::build(config).await?;
     crate::clock::warn_if_unsynchronized().await;
-    let inbox_worker = tokio::spawn(crate::federation::activities::run(app.federation.clone()));
-    let delivery_worker = tokio::spawn(crate::delivery::worker::run(app.federation.clone()));
+    let pool = app.federation.to_request_data().app_data().db.clone();
+    // §5.7.1: graceful shutdown on SIGTERM/SIGINT – stop accepting, drain
+    // HTTP (10 s) and the workers (15 s, §5.6) in parallel, then checkpoint
+    // the WAL. One watch channel signals all background tasks.
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let inbox_worker = tokio::spawn(crate::federation::activities::run_with_shutdown(
+        app.federation.clone(),
+        shutdown_rx.clone(),
+    ));
+    let delivery_worker = tokio::spawn(crate::delivery::worker::run_with_shutdown(
+        app.federation.clone(),
+        shutdown_rx.clone(),
+    ));
+    let retention_worker = tokio::spawn(crate::db::retention::run(pool.clone(), shutdown_rx));
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("bind to {listen}"))?;
     tracing::info!(%listen, "ClubPub started");
     // §5.12: ConnectInfo gives the handlers the peer address for the rate
     // limits (X-Forwarded-For is honoured only from trusted proxies).
-    axum::serve(
+    let server = axum::serve(
         listener,
         app.router
             .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
-    inbox_worker.abort();
-    delivery_worker.abort();
+    .with_graceful_shutdown(shutdown_signal());
+    // HTTP drain: stop accepting, finish requests, at most 10 s (§5.7.1).
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), server).await;
+    // Workers: stop claiming, drain in parallel, at most 15 s (§5.7.1, §5.6).
+    drop(shutdown_tx);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        let _ = inbox_worker.await;
+        let _ = delivery_worker.await;
+        let _ = retention_worker.await;
+    })
+    .await;
+    // Checkpoint the WAL so the data dir is consistent on disk (§5.7.1).
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&pool)
+        .await?;
+    tracing::info!("shutdown complete");
     Ok(())
 }
 
-/// SIGTERM or SIGINT (§5.7.1 graceful shutdown; drain handled in C4).
+/// SIGTERM or SIGINT (§5.7.1 graceful shutdown).
 ///
 /// Spec: §5.7.1
 async fn shutdown_signal() {
