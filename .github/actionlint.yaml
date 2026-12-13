@@ -1,0 +1,6 @@
+# actionlint configuration: runner labels that are not GitHub-hosted.
+self-hosted-runner:
+  labels:
+    # Blacksmith (https://docs.blacksmith.sh/blacksmith-runners/overview),
+    # used only for pushes to main and release tags.
+    - blacksmith-*

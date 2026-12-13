@@ -9,6 +9,9 @@
 # Hardening: write permissions only on the jobs that need them, no build
 # caches (a release must not consume caches other workflows can write),
 # actions pinned to commit SHAs.
+# Runners: the musl binary builds run on Blacksmith (tags are pushed only by
+# maintainers); the release and the QEMU multi-arch image job stay on
+# GitHub-hosted runners.
 name: Release
 
 on:
@@ -27,7 +30,7 @@ env:
 jobs:
   binaries:
     name: musl binary ${{ matrix.arch }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 60
     permissions:
       contents: read
