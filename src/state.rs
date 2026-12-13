@@ -44,6 +44,9 @@ pub struct AppState {
     /// In-memory failed-login lockout per normalised email (SHA-256 key) and
     /// per IP (§5.11.2); no addresses in the database or logs (§5.7.3).
     pub login_lockout: Arc<crate::api::auth::LoginLockout>,
+    /// Last data-export time per account (in memory; `GET /me/export` at
+    /// most once per hour, §5.10.3/§5.13.2).
+    pub export_times: Arc<std::sync::Mutex<std::collections::HashMap<i64, std::time::Instant>>>,
 }
 
 impl AppState {
@@ -64,6 +67,7 @@ impl AppState {
             delivery_client,
             rate_limiter: Arc::new(crate::ratelimit::RateLimiter::new(inbox_per_minute)),
             login_lockout: Arc::new(crate::api::auth::LoginLockout::new()),
+            export_times: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 }

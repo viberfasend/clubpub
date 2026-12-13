@@ -1,0 +1,883 @@
+//! Club endpoints under `/api/v1/me/*` (§5.10.3): profile `GET`/`PATCH`,
+//! events `GET`/`POST`/`PATCH`/`DELETE`/`cancel`, announcements, password
+//! change and the data export. They call the domain functions of P2/P3 – the
+//! API does not duplicate their logic. Objects of other clubs answer `404`;
+//! a suspended club is read-only (`403 club_suspended` on writes,
+//! §5.10.3/§5.11.5); pending/rejected clubs cannot create (`403 forbidden`).
+//!
+//! Spec: §5.10.1, §5.10.3, §5.10.5, §5.10.6, §5.11.2, §5.11.3, §5.13.2
+
+use crate::api::auth::{club_of_session, Session};
+use crate::api::public::{
+    club_public, event_public, note_public, Address, ClubRef, EventLocation, Location,
+};
+use crate::api::{parse_json, parse_paging, ApiError, ApiResult, Page};
+use crate::db::accounts::{hash_password, set_password, validate_password, verify_password};
+use crate::db::actors::count_followers;
+use crate::db::events::find_event_by_uuid;
+use crate::db::models::{Actor, Event, Note};
+use crate::domain::club::{update_club_profile, AddressPatch, ClubPatch, LocationPatch};
+use crate::domain::error::DomainError;
+use crate::domain::events::{cancel_event, create_event, delete_event, update_event, EventInput};
+use crate::domain::notes::{create_note, delete_note};
+use crate::federation::FedData;
+use axum::body::Body;
+use axum::extract::{Path, Query};
+use axum::http::{header, Request, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+/// Minimum interval between two data exports of one account: 1 h
+/// (§5.10.3: at most once per hour).
+///
+/// Spec: §5.10.3, §5.13.2
+const EXPORT_INTERVAL: Duration = Duration::from_secs(3600);
+
+/// Maps a domain error to the §5.10.6 API error; `Forbidden` becomes
+/// `club_suspended` when the own club is suspended (§5.10.3, §5.11.5).
+///
+/// Spec: §5.10.6, §5.11.3, §5.11.5
+fn map_domain(err: DomainError, club: &Actor) -> ApiError {
+    match err {
+        DomainError::Validation { field, code } => ApiError::ValidationFailed({
+            let mut fields = BTreeMap::new();
+            fields.insert(field.to_owned(), code.to_owned());
+            fields
+        }),
+        DomainError::InvalidState => ApiError::InvalidState,
+        DomainError::NotFound => ApiError::NotFound,
+        DomainError::Gone => ApiError::Gone,
+        DomainError::Forbidden => {
+            if club.status == "suspended" {
+                ApiError::ClubSuspended
+            } else {
+                ApiError::Forbidden
+            }
+        }
+        DomainError::Internal(_) => ApiError::Internal,
+    }
+}
+
+/// `ClubOwn` (§5.10.5) = `ClubPublic` plus `summary` (plain-text source),
+/// `status`, `status_reason?`, `discoverable`, `approved_at?`.
+///
+/// Spec: §5.10.5
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct ClubOwn {
+    pub slug: String,
+    pub handle: String,
+    pub name: String,
+    pub ap_id: String,
+    pub url: String,
+    pub summary: String,
+    pub summary_html: String,
+    pub category: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legal_form: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub register_nr: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub register_court: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub website: Option<String>,
+    pub address: Address,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
+    pub follower_count: i64,
+    pub upcoming_event_count: i64,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_reason: Option<String>,
+    pub discoverable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved_at: Option<String>,
+    pub created_at: String,
+}
+
+/// Builds `ClubOwn` from the row (§5.10.5).
+///
+/// Spec: §5.10.5
+pub async fn club_own(data: &FedData, club: &Actor) -> ApiResult<ClubOwn> {
+    let followers = count_followers(&data.db, club.id)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    let now = crate::feeds::rfc3339_now()
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let upcoming_map = crate::db::feeds::count_upcoming_events_by_club(&data.db, &now)
+        .await
+        .map_err(|_| ApiError::Internal)?
+        .into_iter()
+        .collect::<std::collections::HashMap<i64, i64>>();
+    let upcoming = *upcoming_map.get(&club.id).unwrap_or(&0);
+    let public = club_public(club, &data.config, followers, upcoming);
+    Ok(ClubOwn {
+        slug: public.slug,
+        handle: public.handle,
+        name: public.name,
+        ap_id: public.ap_id,
+        url: public.url,
+        summary: club.summary.clone(),
+        summary_html: public.summary_html,
+        category: public.category,
+        legal_form: public.legal_form,
+        register_nr: public.register_nr,
+        register_court: public.register_court,
+        website: public.website,
+        address: public.address,
+        location: public.location,
+        follower_count: public.follower_count,
+        upcoming_event_count: public.upcoming_event_count,
+        status: club.status.clone(),
+        status_reason: club.status_reason.clone(),
+        discoverable: club.discoverable,
+        approved_at: club.approved_at.clone(),
+        created_at: public.created_at,
+    })
+}
+
+/// `EventOwn` (§5.10.5) = `EventPublic` plus `description` (plain text),
+/// `sequence`, `deleted?`.
+///
+/// Spec: §5.10.5
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct EventOwn {
+    pub uuid: String,
+    pub ap_id: String,
+    pub url: String,
+    pub club: ClubRef,
+    pub name: String,
+    pub description: String,
+    pub description_html: String,
+    pub category: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_own: Option<String>,
+    pub all_day: bool,
+    pub start: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end: Option<String>,
+    pub start_local: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_local: Option<String>,
+    pub timezone: String,
+    pub status: String,
+    pub location: EventLocation,
+    pub published: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated: Option<String>,
+    pub sequence: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<String>,
+    pub likes_count: i64,
+    pub announces_count: i64,
+}
+
+/// Builds `EventOwn` from the row (§5.10.5).
+///
+/// Spec: §5.10.5
+pub fn event_own(event: &Event, club: &Actor, data: &FedData) -> ApiResult<EventOwn> {
+    let public = event_public(event, club, &data.config)?;
+    Ok(EventOwn {
+        uuid: public.uuid,
+        ap_id: public.ap_id,
+        url: public.url,
+        club: public.club,
+        name: public.name,
+        description: event.content.clone(),
+        description_html: public.description_html,
+        category: public.category,
+        category_own: public.category_own,
+        all_day: public.all_day,
+        start: public.start,
+        end: public.end,
+        start_local: public.start_local,
+        end_local: public.end_local,
+        timezone: public.timezone,
+        status: public.status,
+        location: public.location,
+        published: public.published,
+        updated: public.updated,
+        sequence: event.sequence,
+        deleted: event.deleted.clone(),
+        likes_count: public.likes_count,
+        announces_count: public.announces_count,
+    })
+}
+
+/// `NoteOwn` (§5.10.5) = `NotePublic` plus `content` (plain text).
+///
+/// Spec: §5.10.5
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct NoteOwn {
+    pub uuid: String,
+    pub ap_id: String,
+    pub url: String,
+    pub club: ClubRef,
+    pub content: String,
+    pub content_html: String,
+    pub published: String,
+    pub likes_count: i64,
+    pub announces_count: i64,
+}
+
+/// Builds `NoteOwn` (§5.10.5).
+///
+/// Spec: §5.10.5
+pub fn note_own(note: &Note, club: &Actor, data: &FedData) -> NoteOwn {
+    let public = note_public(note, club, &data.config);
+    NoteOwn {
+        uuid: public.uuid,
+        ap_id: public.ap_id,
+        url: public.url,
+        club: public.club,
+        content: note.content.clone(),
+        content_html: public.content_html,
+        published: public.published,
+        likes_count: public.likes_count,
+        announces_count: public.announces_count,
+    }
+}
+
+/// Loads the own club of the session; admins get `403` on club endpoints
+/// (handled by [`club_of_session`]).
+///
+/// Spec: §5.10.3
+async fn own_club(data: &FedData, session: &Session) -> ApiResult<Actor> {
+    club_of_session(data, session).await
+}
+
+/// `GET /api/v1/me/club` – the own club profile (§5.10.3).
+///
+/// Spec: §5.10.3, §5.10.5
+#[utoipa::path(
+    get,
+    path = "/api/v1/me/club",
+    responses((status = 200, body = ClubOwn), (status = 401, description = "unauthenticated", body = serde_json::Value), (status = 403, description = "admin or no club", body = serde_json::Value))
+)]
+pub async fn me_club(session: Session, data: FedData) -> ApiResult<Json<ClubOwn>> {
+    let club = own_club(&data, &session).await?;
+    Ok(Json(club_own(&data, &club).await?))
+}
+
+/// The `address` object of a `ClubPatch` (JSON Merge Patch, §5.10.5).
+///
+/// Spec: §5.10.5
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddressJson {
+    street: Option<String>,
+    postal_code: Option<String>,
+    locality: Option<String>,
+}
+
+/// The `location` object of a `ClubPatch` (§5.10.5); `null` clears.
+///
+/// Spec: §5.10.5, §5.11.6
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocationJson {
+    lat: Option<f64>,
+    lon: Option<f64>,
+}
+
+/// `PATCH /api/v1/me/club` body (JSON Merge Patch, §5.10.5 `ClubPatch`);
+/// `slug` is immutable → `400 unknown_field`. Text fields are raw JSON
+/// values so that `null` can clear them (RFC 7386 → `Some("")`, §5.10.5).
+///
+/// Spec: §5.10.5
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClubPatchJson {
+    name: Option<serde_json::Value>,
+    summary: Option<serde_json::Value>,
+    category: Option<serde_json::Value>,
+    legal_form: Option<serde_json::Value>,
+    register_nr: Option<serde_json::Value>,
+    register_court: Option<serde_json::Value>,
+    website: Option<serde_json::Value>,
+    address: Option<AddressJson>,
+    location: Option<LocationJson>,
+    discoverable: Option<bool>,
+}
+
+/// JSON Merge Patch: `null` clears a text field (`Some("")`, §5.10.5), a
+/// string sets it; anything else is a type error.
+///
+/// Spec: §5.10.5
+fn text_field(value: Option<serde_json::Value>) -> ApiResult<Option<String>> {
+    value
+        .map(|v| match v {
+            serde_json::Value::Null => Ok(String::new()),
+            serde_json::Value::String(s) => Ok(s),
+            _ => Err(ApiError::MalformedJson),
+        })
+        .transpose()
+}
+
+/// `PATCH /api/v1/me/club` – applies the patch via the domain function
+/// (§5.10.5; `Update{Group}` when a Group field changed).
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.3
+#[utoipa::path(
+    patch,
+    path = "/api/v1/me/club",
+    request_body = serde_json::Value,
+    responses((status = 200, body = ClubOwn), (status = 400, description = "unknown field", body = serde_json::Value), (status = 422, description = "validation", body = serde_json::Value))
+)]
+pub async fn patch_club(
+    session: Session,
+    data: FedData,
+    req: Request<Body>,
+) -> ApiResult<Json<ClubOwn>> {
+    let club = own_club(&data, &session).await?;
+    let value: serde_json::Value = parse_json(req).await?;
+    if value.get("slug").is_some() {
+        // `slug` is immutable (§5.10.5).
+        return Err(ApiError::UnknownField("slug".to_owned()));
+    }
+    let json: ClubPatchJson = serde_json::from_value(value).map_err(|err| {
+        if err.to_string().contains("unknown field") {
+            let field = err
+                .to_string()
+                .rsplit("unknown field `")
+                .next()
+                .and_then(|rest| rest.split('`').next())
+                .unwrap_or("body")
+                .to_owned();
+            ApiError::UnknownField(field)
+        } else {
+            ApiError::MalformedJson
+        }
+    })?;
+    let patch = ClubPatch {
+        name: text_field(json.name)?,
+        summary: text_field(json.summary)?,
+        category: text_field(json.category)?,
+        legal_form: text_field(json.legal_form)?,
+        register_nr: text_field(json.register_nr)?,
+        register_court: text_field(json.register_court)?,
+        website: text_field(json.website)?,
+        address: json.address.map(|a| AddressPatch {
+            street: a.street,
+            postal_code: a.postal_code,
+            locality: a.locality,
+        }),
+        location: json.location.map(|l| LocationPatch {
+            lat: l.lat,
+            lon: l.lon,
+        }),
+        discoverable: json.discoverable,
+    };
+    let updated = update_club_profile(&data, &club, &patch)
+        .await
+        .map_err(|err| map_domain(err, &club))?;
+    Ok(Json(club_own(&data, &updated).await?))
+}
+
+/// The `address` object of `EventInput` (§5.10.5).
+///
+/// Spec: §5.10.5
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventAddressJson {
+    street: Option<String>,
+    postal_code: Option<String>,
+    locality: Option<String>,
+}
+
+/// The `location` object of `EventInput` (§5.10.5).
+///
+/// Spec: §5.10.5, §5.11.6
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventLocationJson {
+    lat: Option<f64>,
+    lon: Option<f64>,
+}
+
+/// `EventInput` JSON (§5.10.5); all fields optional on `PATCH`.
+///
+/// Spec: §5.10.5
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventInputJson {
+    name: Option<String>,
+    description: Option<String>,
+    category: Option<String>,
+    all_day: Option<bool>,
+    start_local: Option<String>,
+    end_local: Option<String>,
+    timezone: Option<String>,
+    location_name: Option<String>,
+    address: Option<EventAddressJson>,
+    location: Option<EventLocationJson>,
+    status: Option<String>,
+}
+
+impl EventInputJson {
+    fn into_domain(self) -> EventInput {
+        EventInput {
+            name: self.name,
+            description: self.description,
+            category: self.category,
+            all_day: self.all_day,
+            start_local: self.start_local,
+            end_local: self.end_local,
+            timezone: self.timezone,
+            location_name: self.location_name,
+            street: self.address.as_ref().and_then(|a| a.street.clone()),
+            postal_code: self.address.as_ref().and_then(|a| a.postal_code.clone()),
+            locality: self.address.as_ref().and_then(|a| a.locality.clone()),
+            lat: self.location.as_ref().and_then(|l| l.lat),
+            lon: self.location.as_ref().and_then(|l| l.lon),
+            status: self.status,
+        }
+    }
+}
+
+/// Loads an own live event: other clubs' or unknown objects → `404`,
+/// deleted → `410` (§5.10.3).
+///
+/// Spec: §5.10.3, §5.11.3
+async fn own_event(data: &FedData, club: &Actor, uuid: &str) -> ApiResult<Event> {
+    let event = find_event_by_uuid(&data.db, uuid)
+        .await
+        .map_err(|_| ApiError::Internal)?
+        .ok_or(ApiError::NotFound)?;
+    if event.actor_id != club.id {
+        return Err(ApiError::NotFound);
+    }
+    if event.deleted.is_some() {
+        return Err(ApiError::Gone);
+    }
+    Ok(event)
+}
+
+/// `GET /api/v1/me/events?when=upcoming|past|all` – own events, also past
+/// ones (§5.10.3), newest `start` first, paging.
+///
+/// Spec: §5.10.3, §5.10.1
+#[utoipa::path(
+    get,
+    path = "/api/v1/me/events",
+    params(("when" = Option<String>, Query, description = "upcoming (default), past, all"), ("page" = Option<u32>, Query), ("per_page" = Option<u32>, Query)),
+    responses((status = 200, body = Page<EventOwn>), (status = 401, description = "unauthenticated", body = serde_json::Value))
+)]
+pub async fn me_events(
+    session: Session,
+    data: FedData,
+    Query(uri_query): Query<Vec<(String, String)>>,
+) -> ApiResult<Json<Page<EventOwn>>> {
+    let club = own_club(&data, &session).await?;
+    let raw = uri_query
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let raw = if raw.is_empty() {
+        None
+    } else {
+        Some(raw.as_str())
+    };
+    let (page, per_page) = parse_paging(raw)?;
+    let when = uri_query
+        .iter()
+        .find(|(k, _)| k == "when")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(|| "upcoming".to_owned());
+    if !matches!(when.as_str(), "upcoming" | "past" | "all") {
+        return Err(ApiError::invalid_parameter("when", "invalid_choice"));
+    }
+    let now = crate::feeds::rfc3339_now()
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let events: Vec<Event> = sqlx::query_as(
+        "SELECT * FROM event WHERE actor_id = ?
+         ORDER BY start_time DESC, uuid ASC",
+    )
+    .bind(club.id)
+    .fetch_all(&data.db)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let events: Vec<Event> = events
+        .into_iter()
+        .filter(|e| {
+            let end_or_start = e.end_time.as_deref().unwrap_or(&e.start_time);
+            match when.as_str() {
+                "past" => e.deleted.is_none() && end_or_start < now.as_str(),
+                "all" => true,
+                _ => e.deleted.is_none() && end_or_start >= now.as_str(),
+            }
+        })
+        .collect();
+    let total = events.len() as u64;
+    let start = ((page - 1) * per_page) as usize;
+    let items = events
+        .into_iter()
+        .skip(start)
+        .take(per_page as usize)
+        .map(|e| event_own(&e, &club, &data))
+        .collect::<ApiResult<Vec<_>>>()?;
+    Ok(Json(Page {
+        items,
+        page,
+        per_page,
+        total,
+    }))
+}
+
+/// `POST /api/v1/me/events` – creates an event (§5.10.3): `201` with
+/// `EventOwn` and a `Location` header (§5.10.5).
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.3
+#[utoipa::path(
+    post,
+    path = "/api/v1/me/events",
+    request_body = serde_json::Value,
+    responses((status = 201, body = EventOwn), (status = 401, description = "unauthenticated", body = serde_json::Value), (status = 403, description = "forbidden / club_suspended", body = serde_json::Value), (status = 422, description = "validation", body = serde_json::Value))
+)]
+pub async fn create_me_event(
+    session: Session,
+    data: FedData,
+    req: Request<Body>,
+) -> ApiResult<Response> {
+    let club = own_club(&data, &session).await?;
+    let input: EventInputJson = parse_json(req).await?;
+    let event = create_event(&data, &club, &input.into_domain())
+        .await
+        .map_err(|err| map_domain(err, &club))?;
+    let body = event_own(&event, &club, &data)?;
+    let mut response = (StatusCode::CREATED, Json(body)).into_response();
+    let location = format!("/api/v1/me/events/{}", event.uuid);
+    if let Ok(value) = axum::http::HeaderValue::from_str(&location) {
+        response.headers_mut().insert(header::LOCATION, value);
+    }
+    Ok(response)
+}
+
+/// `GET /api/v1/me/events/{uuid}` – own event; other clubs' → `404`,
+/// deleted → `410` (§5.10.3).
+///
+/// Spec: §5.10.3
+#[utoipa::path(
+    get,
+    path = "/api/v1/me/events/{uuid}",
+    params(("uuid" = String, Path)),
+    responses((status = 200, body = EventOwn), (status = 404, description = "not found", body = serde_json::Value), (status = 410, description = "gone", body = serde_json::Value))
+)]
+pub async fn me_event_detail(
+    session: Session,
+    data: FedData,
+    Path(uuid): Path<String>,
+) -> ApiResult<Json<EventOwn>> {
+    let club = own_club(&data, &session).await?;
+    let event = own_event(&data, &club, &uuid).await?;
+    Ok(Json(event_own(&event, &club, &data)?))
+}
+
+/// `PATCH /api/v1/me/events/{uuid}` – merge of the changed fields
+/// (§5.10.5; `409 invalid_state` on cancelled/deleted, §5.11.3).
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.3
+#[utoipa::path(
+    patch,
+    path = "/api/v1/me/events/{uuid}",
+    params(("uuid" = String, Path)),
+    request_body = serde_json::Value,
+    responses((status = 200, body = EventOwn), (status = 404, description = "not found", body = serde_json::Value), (status = 409, description = "invalid state", body = serde_json::Value), (status = 422, description = "validation", body = serde_json::Value))
+)]
+pub async fn patch_me_event(
+    session: Session,
+    data: FedData,
+    Path(uuid): Path<String>,
+    req: Request<Body>,
+) -> ApiResult<Json<EventOwn>> {
+    let club = own_club(&data, &session).await?;
+    let input: EventInputJson = parse_json(req).await?;
+    let event = update_event(&data, &club, &uuid, &input.into_domain())
+        .await
+        .map_err(|err| map_domain(err, &club))?;
+    Ok(Json(event_own(&event, &club, &data)?))
+}
+
+/// `DELETE /api/v1/me/events/{uuid}` – `204`; the `Delete` activity goes out
+/// via the delivery worker (§5.11.3).
+///
+/// Spec: §5.10.3, §5.11.3
+#[utoipa::path(
+    delete,
+    path = "/api/v1/me/events/{uuid}",
+    params(("uuid" = String, Path)),
+    responses((status = 204, description = "deleted"), (status = 404, description = "not found", body = serde_json::Value), (status = 410, description = "gone", body = serde_json::Value))
+)]
+pub async fn delete_me_event(
+    session: Session,
+    data: FedData,
+    Path(uuid): Path<String>,
+) -> ApiResult<StatusCode> {
+    let club = own_club(&data, &session).await?;
+    delete_event(&data, &club, &uuid)
+        .await
+        .map_err(|err| map_domain(err, &club))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/v1/me/events/{uuid}/cancel` – `200` with the cancelled
+/// `EventOwn` (§5.10.3).
+///
+/// Spec: §5.10.3, §5.11.3
+#[utoipa::path(
+    post,
+    path = "/api/v1/me/events/{uuid}/cancel",
+    params(("uuid" = String, Path)),
+    responses((status = 200, body = EventOwn), (status = 404, description = "not found", body = serde_json::Value), (status = 409, description = "invalid state", body = serde_json::Value))
+)]
+pub async fn cancel_me_event(
+    session: Session,
+    data: FedData,
+    Path(uuid): Path<String>,
+) -> ApiResult<Json<EventOwn>> {
+    let club = own_club(&data, &session).await?;
+    let event = cancel_event(&data, &club, &uuid)
+        .await
+        .map_err(|err| map_domain(err, &club))?;
+    Ok(Json(event_own(&event, &club, &data)?))
+}
+
+/// `GET /api/v1/me/notes` – own announcements, newest `published` first,
+/// deleted excluded, paging (§5.10.3).
+///
+/// Spec: §5.10.3, §5.10.1
+#[utoipa::path(
+    get,
+    path = "/api/v1/me/notes",
+    params(("page" = Option<u32>, Query), ("per_page" = Option<u32>, Query)),
+    responses((status = 200, body = Page<NoteOwn>), (status = 401, description = "unauthenticated", body = serde_json::Value))
+)]
+pub async fn me_notes(
+    session: Session,
+    data: FedData,
+    Query(uri_query): Query<Vec<(String, String)>>,
+) -> ApiResult<Json<Page<NoteOwn>>> {
+    let club = own_club(&data, &session).await?;
+    let raw = uri_query
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let raw = if raw.is_empty() {
+        None
+    } else {
+        Some(raw.as_str())
+    };
+    let (page, per_page) = parse_paging(raw)?;
+    let notes: Vec<Note> = sqlx::query_as(
+        "SELECT * FROM note WHERE actor_id = ? AND deleted IS NULL ORDER BY published DESC, uuid ASC",
+    )
+    .bind(club.id)
+    .fetch_all(&data.db)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let total = notes.len() as u64;
+    let start = ((page - 1) * per_page) as usize;
+    let items = notes
+        .into_iter()
+        .skip(start)
+        .take(per_page as usize)
+        .map(|n| note_own(&n, &club, &data))
+        .collect();
+    Ok(Json(Page {
+        items,
+        page,
+        per_page,
+        total,
+    }))
+}
+
+/// `NoteInput` (§5.10.5): `content`, 1–500 characters.
+///
+/// Spec: §5.10.5
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoteInput {
+    pub content: String,
+}
+
+/// `POST /api/v1/me/notes` – `201` with `NoteOwn` and a `Location` header.
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.3
+#[utoipa::path(
+    post,
+    path = "/api/v1/me/notes",
+    request_body = NoteInput,
+    responses((status = 201, body = NoteOwn), (status = 422, description = "validation", body = serde_json::Value))
+)]
+pub async fn create_me_note(
+    session: Session,
+    data: FedData,
+    req: Request<Body>,
+) -> ApiResult<Response> {
+    let club = own_club(&data, &session).await?;
+    let input: NoteInput = parse_json(req).await?;
+    let note = create_note(&data, &club, &input.content)
+        .await
+        .map_err(|err| map_domain(err, &club))?;
+    let body = note_own(&note, &club, &data);
+    let mut response = (StatusCode::CREATED, Json(body)).into_response();
+    let location = format!("/api/v1/me/notes/{}", note.uuid);
+    if let Ok(value) = axum::http::HeaderValue::from_str(&location) {
+        response.headers_mut().insert(header::LOCATION, value);
+    }
+    Ok(response)
+}
+
+/// `DELETE /api/v1/me/notes/{uuid}` – `204` (§5.10.3).
+///
+/// Spec: §5.10.3, §5.11.3
+#[utoipa::path(
+    delete,
+    path = "/api/v1/me/notes/{uuid}",
+    params(("uuid" = String, Path)),
+    responses((status = 204, description = "deleted"), (status = 404, description = "not found", body = serde_json::Value), (status = 410, description = "gone", body = serde_json::Value))
+)]
+pub async fn delete_me_note(
+    session: Session,
+    data: FedData,
+    Path(uuid): Path<String>,
+) -> ApiResult<StatusCode> {
+    let club = own_club(&data, &session).await?;
+    delete_note(&data, &club, &uuid)
+        .await
+        .map_err(|err| map_domain(err, &club))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /api/v1/me/password` body (§5.10.5): `current`, `new`.
+///
+/// Spec: §5.10.5, §5.11.2
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordChange {
+    pub current: String,
+    pub new: String,
+}
+
+/// `PUT /api/v1/me/password` – verifies the current password, applies the
+/// password policy to the new one (§5.11.2) and revokes all other sessions;
+/// `204`.
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.2
+#[utoipa::path(
+    put,
+    path = "/api/v1/me/password",
+    request_body = PasswordChange,
+    responses((status = 204, description = "changed"), (status = 401, description = "wrong current password", body = serde_json::Value), (status = 422, description = "policy", body = serde_json::Value))
+)]
+pub async fn change_password(
+    session: Session,
+    data: FedData,
+    req: Request<Body>,
+) -> ApiResult<StatusCode> {
+    let input: PasswordChange = parse_json(req).await?;
+    let account = &session.account;
+    if !verify_password(&input.current, &account.pw_hash).await {
+        return Err(ApiError::InvalidCredentials);
+    }
+    let club = club_of_session(&data, &session).await.ok();
+    let (club_name, slug, email) = match &club {
+        Some(c) => (
+            Some(c.name.as_str()),
+            Some(c.slug.as_str()),
+            Some(account.email.as_str()),
+        ),
+        None => (None, None, Some(account.email.as_str())),
+    };
+    if let Err(code) = validate_password(&input.new, club_name, slug, email) {
+        return Err(ApiError::validation("new", code));
+    }
+    let hash = hash_password(&input.new)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    set_password(&data.db, account.id, &hash, Some(&session.id_hash))
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/me/export` – one JSON document with the account, the club
+/// profile, all events and notes (plain-text source and generated HTML) and
+/// the follower count; follower URIs are not exported (third-party data,
+/// §5.13.2). At most once per hour per account → else `429`.
+///
+/// Spec: §5.10.3, §5.13.2
+#[utoipa::path(
+    get,
+    path = "/api/v1/me/export",
+    responses((status = 200, description = "export document", body = serde_json::Value), (status = 429, description = "at most once per hour", body = serde_json::Value))
+)]
+pub async fn export(session: Session, data: FedData) -> ApiResult<Json<serde_json::Value>> {
+    {
+        let mut times = data.export_times.lock().map_err(|_| ApiError::Internal)?;
+        if let Some(last) = times.get(&session.account.id) {
+            let elapsed = last.elapsed();
+            if elapsed < EXPORT_INTERVAL {
+                return Err(ApiError::RateLimited(Some(
+                    (EXPORT_INTERVAL - elapsed).as_secs(),
+                )));
+            }
+        }
+        times.insert(session.account.id, Instant::now());
+    }
+    let club = own_club(&data, &session).await?;
+    let account = &session.account;
+    let club_json = club_own(&data, &club).await?;
+    let events: Vec<Event> = sqlx::query_as(
+        "SELECT * FROM event WHERE actor_id = ? AND deleted IS NULL ORDER BY start_time DESC",
+    )
+    .bind(club.id)
+    .fetch_all(&data.db)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let notes: Vec<Note> = sqlx::query_as(
+        "SELECT * FROM note WHERE actor_id = ? AND deleted IS NULL ORDER BY published DESC",
+    )
+    .bind(club.id)
+    .fetch_all(&data.db)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let mut events_json = Vec::new();
+    for e in &events {
+        events_json.push(
+            serde_json::to_value(event_own(e, &club, &data).map_err(|_| ApiError::Internal)?)
+                .map_err(|_| ApiError::Internal)?,
+        );
+    }
+    let mut notes_json = Vec::new();
+    for n in &notes {
+        notes_json
+            .push(serde_json::to_value(note_own(n, &club, &data)).map_err(|_| ApiError::Internal)?);
+    }
+    let followers = count_followers(&data.db, club.id)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    Ok(Json(serde_json::json!({
+        "account": {
+            "email": account.email,
+            "email_verified_at": account.email_verified_at,
+            "is_admin": account.is_admin,
+            "declaration": account.declaration,
+            "declaration_version": account.declaration_version,
+            "terms_version": account.terms_version,
+            "declared_at": account.declared_at,
+            "created_at": account.created_at,
+            "last_login_at": account.last_login_at,
+        },
+        "club": club_json,
+        "events": events_json,
+        "notes": notes_json,
+        "follower_count": followers,
+    })))
+}

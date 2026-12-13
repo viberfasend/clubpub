@@ -308,6 +308,44 @@ impl TestApp {
         )
         .await
     }
+
+    /// Runs a request with the session cookie and a same-origin `Origin`
+    /// header (§5.10.2 CSRF check).
+    pub async fn authed(&self, request: Request<Body>, cookie_value: &str) -> Response<Body> {
+        let (mut parts, body) = request.into_parts();
+        parts.headers.insert(
+            header::COOKIE,
+            axum::http::HeaderValue::from_str(&format!("__Host-session={cookie_value}")).unwrap(),
+        );
+        parts.headers.insert(
+            header::ORIGIN,
+            axum::http::HeaderValue::from_str(&self.state.config.web_base_url()).unwrap(),
+        );
+        self.request(Request::from_parts(parts, body)).await
+    }
+
+    /// Authenticated `GET`.
+    pub async fn authed_get(&self, uri: &str, cookie_value: &str) -> Response<Body> {
+        self.authed(Request::get(uri).body(Body::empty()).unwrap(), cookie_value)
+            .await
+    }
+
+    /// Authenticated `POST`/`PATCH`/`PUT`/`DELETE` with a JSON body.
+    pub async fn authed_json(
+        &self,
+        method: axum::http::Method,
+        uri: &str,
+        cookie_value: &str,
+        body: serde_json::Value,
+    ) -> Response<Body> {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        self.authed(req, cookie_value).await
+    }
 }
 
 /// A ready-made `actor` row (active club with address, coordinates and

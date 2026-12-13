@@ -2216,22 +2216,330 @@ async fn ac22_csrf_protection_on_state_changing_requests() {
     assert_eq!(r.status(), StatusCode::OK);
 }
 
-/// AC-23: Clubs cannot access other clubs' objects (404); club on admin 403; anonymous 401.
+/// AC-23: clubs cannot access other clubs' objects (`404`); admin on
+/// club endpoints `403`; anonymous `401`; a suspended club is read-only
+/// (`403 club_suspended` on writes).
 ///
-/// Spec: §5.8 AC-23, §5.10.3
+/// Spec: §5.8 AC-23, §5.10.3, §5.11.5
 #[tokio::test]
-#[ignore = "spec §5.8 AC-23 – F-10 authorization not built yet"]
 async fn ac23_clubs_are_isolated_and_roles_enforced() {
-    todo!("write together with the feature (spec §5.10.3)");
+    let app = common::app().await;
+    let club_a = app.insert_club("tv-a", "TV A", "active").await;
+    let club_b = app.insert_club("tv-b", "TV B", "active").await;
+    let club_c = app.insert_club("tv-c", "TV C", "suspended").await;
+    app.insert_account(Some(club_a), "a@example.org", "s3cure!Enough#2027", false)
+        .await;
+    app.insert_account(Some(club_b), "b@example.org", "s3cure!Enough#2027", false)
+        .await;
+    app.insert_account(Some(club_c), "c@example.org", "s3cure!Enough#2027", false)
+        .await;
+    app.insert_account(None, "admin@example.org", "s3cure!Enough#2027", true)
+        .await;
+    app.insert_event(club_b, "uuid-b-1", "Fest B", "2027-06-12T15:00:00Z")
+        .await;
+
+    // Anonymous → 401.
+    let r = app.get("/api/v1/me/club").await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(common::body_json(r).await["error"], "unauthenticated");
+
+    // Login as club A.
+    let login = app.login("a@example.org", "s3cure!Enough#2027").await;
+    let cookie_a = common::TestApp::session_cookie(&login).unwrap();
+
+    // Club B's event is invisible to club A: 404 on read, write, delete.
+    let r = app
+        .authed_get("/api/v1/me/events/uuid-b-1", &cookie_a)
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            "/api/v1/me/events/uuid-b-1",
+            &cookie_a,
+            serde_json::json!({"name": "Gehackt 2027!!"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = app
+        .authed_json(
+            axum::http::Method::DELETE,
+            "/api/v1/me/events/uuid-b-1",
+            &cookie_a,
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    // And still there for club B.
+    let login_b = app.login("b@example.org", "s3cure!Enough#2027").await;
+    let cookie_b = common::TestApp::session_cookie(&login_b).unwrap();
+    let r = app
+        .authed_get("/api/v1/me/events/uuid-b-1", &cookie_b)
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // Admin account on club endpoints → 403.
+    let login_admin = app.login("admin@example.org", "s3cure!Enough#2027").await;
+    let cookie_admin = common::TestApp::session_cookie(&login_admin).unwrap();
+    let r = app.authed_get("/api/v1/me/club", &cookie_admin).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    // Suspended club: reads work, writes → 403 club_suspended.
+    let login_c = app.login("c@example.org", "s3cure!Enough#2027").await;
+    let cookie_c = common::TestApp::session_cookie(&login_c).unwrap();
+    let r = app.authed_get("/api/v1/me/club", &cookie_c).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(common::body_json(r).await["status"], "suspended");
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/events",
+            &cookie_c,
+            serde_json::json!({"name": "Fest C 2027", "start_local": "2027-06-12T15:00"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(common::body_json(r).await["error"], "club_suspended");
 }
 
-/// AC-24: Create, edit, cancel, delete via the API produce the activities of §5.11.3.
+/// AC-24: create, edit, cancel, delete via the API produce the activities
+/// of §5.11.3 (`delivery_job` rows for the followers) and the state/error
+/// codes of §5.10.6.
 ///
-/// Spec: §5.8 AC-24, §5.11.3
+/// Spec: §5.8 AC-24, §5.10.3, §5.10.6, §5.11.3
 #[tokio::test]
-#[ignore = "spec §5.8 AC-24 – F-02 lifecycle not built yet"]
 async fn ac24_event_lifecycle_via_api_federates_correctly() {
-    todo!("write together with the feature (spec §5.11.3)");
+    let app = common::app().await;
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.insert_account(
+        Some(club_id),
+        "vorstand@musterdorf.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+    // One follower, so the lifecycle activities land in `delivery_job`.
+    sqlx::query(
+        "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, shared_inbox, follow_activity_id)
+         VALUES (?, 'https://mastodon.example/users/alice', 'https://mastodon.example/users/alice/inbox', NULL, 'https://mastodon.example/follows/1')",
+    )
+    .bind(club_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+
+    let login = app
+        .login("vorstand@musterdorf.example", "s3cure!Enough#2027")
+        .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let cookie = common::TestApp::session_cookie(&login).unwrap();
+
+    async fn job_count(app: &common::TestApp, club_id: i64) -> i64 {
+        let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM delivery_job WHERE actor_id = ?")
+            .bind(club_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        n
+    }
+
+    // Create → 201 + Location; a Create{Event} delivery job exists.
+    let create_body = serde_json::json!({
+        "name": "Sommerfest 2027",
+        "description": "Kaffee, Kuchen, Kinderturnen.",
+        "start_local": "2027-06-12T15:00",
+        "timezone": "Europe/Berlin",
+        "location_name": "Festplatz Musterdorf"
+    });
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/events",
+            &cookie,
+            create_body,
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let location = r
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .to_owned();
+    let created = common::body_json(r).await;
+    let uuid = created["uuid"].as_str().unwrap().to_owned();
+    assert_eq!(location, format!("/api/v1/me/events/{uuid}"));
+    assert_eq!(created["name"], "Sommerfest 2027");
+    assert_eq!(created["sequence"], 0);
+    assert_eq!(
+        job_count(&app, club_id).await,
+        1,
+        "Create{{Event}} enqueued"
+    );
+    let (payload,): (String,) =
+        sqlx::query_as("SELECT payload FROM delivery_job WHERE actor_id = ?")
+            .bind(club_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert!(payload.contains("\"Create\""), "{payload}");
+    assert!(payload.contains(&uuid), "{payload}");
+
+    // Validation error → 422 with field code.
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/events",
+            &cookie,
+            serde_json::json!({"name": "x", "start_local": "2027-06-12T15:00"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = common::body_json(r).await;
+    assert_eq!(body["error"], "validation_failed");
+    assert!(body["fields"]["name"].is_string(), "{body}");
+
+    // Edit → 200, sequence 1, federate_after set (Update coalesced, §5.11.3).
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            &format!("/api/v1/me/events/{uuid}"),
+            &cookie,
+            serde_json::json!({"name": "Sommerfest 2027 (verlegt)"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = common::body_json(r).await;
+    assert_eq!(body["name"], "Sommerfest 2027 (verlegt)");
+    assert_eq!(body["sequence"], 1);
+    assert!(body["updated"].is_string());
+
+    // Cancel → 200, status cancelled.
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/me/events/{uuid}/cancel"),
+            &cookie,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(common::body_json(r).await["status"], "cancelled");
+
+    // PATCH on a cancelled event → 409 invalid_state (§5.11.3).
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            &format!("/api/v1/me/events/{uuid}"),
+            &cookie,
+            serde_json::json!({"name": "Nochmal anders 2027"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(common::body_json(r).await["error"], "invalid_state");
+
+    // Delete → 204, then 410; a Delete job was enqueued.
+    let r = app
+        .authed_json(
+            axum::http::Method::DELETE,
+            &format!("/api/v1/me/events/{uuid}"),
+            &cookie,
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = app
+        .authed_get(&format!("/api/v1/me/events/{uuid}"), &cookie)
+        .await;
+    assert_eq!(r.status(), StatusCode::GONE);
+    let (payload,): (String,) = sqlx::query_as(
+        "SELECT payload FROM delivery_job WHERE actor_id = ? ORDER BY id DESC LIMIT 1",
+    )
+    .bind(club_id)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert!(payload.contains("\"Delete\""), "{payload}");
+    assert!(payload.contains("Tombstone"), "{payload}");
+
+    // Announcement: create → 201, delete → 204.
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/notes",
+            &cookie,
+            serde_json::json!({"content": "Heute geöffnet von 18 bis 20 Uhr!"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let note = common::body_json(r).await;
+    let note_uuid = note["uuid"].as_str().unwrap().to_owned();
+    assert_eq!(note["content"], "Heute geöffnet von 18 bis 20 Uhr!");
+    let r = app
+        .authed_json(
+            axum::http::Method::DELETE,
+            &format!("/api/v1/me/notes/{note_uuid}"),
+            &cookie,
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+
+    // Profile PATCH: name change → 200; `slug` → 400 unknown_field.
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            "/api/v1/me/club",
+            &cookie,
+            serde_json::json!({"name": "TV Musterdorf 1890"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(common::body_json(r).await["name"], "TV Musterdorf 1890");
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            "/api/v1/me/club",
+            &cookie,
+            serde_json::json!({"slug": "tv-neu"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(common::body_json(r).await["error"], "unknown_field");
+
+    // Password change revokes other sessions (AC-21 part): open a second
+    // session, change the password, the old cookie is invalid.
+    let login2 = app
+        .login("vorstand@musterdorf.example", "s3cure!Enough#2027")
+        .await;
+    let cookie2 = common::TestApp::session_cookie(&login2).unwrap();
+    let r = app
+        .authed_json(
+            axum::http::Method::PUT,
+            "/api/v1/me/password",
+            &cookie,
+            serde_json::json!({"current": "s3cure!Enough#2027", "new": "neu3s!Passwort#2027"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = app.me_with(&cookie2).await;
+    assert_eq!(
+        r.status(),
+        StatusCode::UNAUTHORIZED,
+        "other sessions revoked"
+    );
+    // Wrong current password → 401.
+    let r = app
+        .authed_json(
+            axum::http::Method::PUT,
+            "/api/v1/me/password",
+            &cookie,
+            serde_json::json!({"current": "wrong-password", "new": "neu3s!Passwort#2027"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }
 
 /// AC-25: Scripts and handlers are removed from club, event, note and inbox content; limits enforced.
