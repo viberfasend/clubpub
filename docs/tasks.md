@@ -21,7 +21,7 @@ the pilot defers are marked *(MVP)*.
 | P6 | API skeleton, OpenAPI (utoipa), errors, paging, public endpoints, search | §5.10.1, §5.10.3, §5.10.5, §5.10.6 | AC-17 (done) |
 | P7 | Accounts without registration: `account`, `session`, Argon2id, login/logout/me, lockout, CSRF; club endpoints (profile, events, notes, password, export) – done; location rules | §5.10.2, §5.11.2, §5.11.6, §5.13 | AC-20, AC-21, AC-22, AC-23, AC-24 (all enabled) |
 | P8 | CLI subcommands (`serve`/`healthcheck`/`backup`/`admin create`/`club …`/`domain-block …`), audit log, moderation effects, `[legal]` + terms, retention job, graceful shutdown – done (reports/Flag/admin API deferred, §4.1) | §5.7.1, §5.11.5, §5.13 | AC-26, AC-27, AC-28 (enabled) |
-| P9 | Container image, musl build, `docs/install.md`, releases | §5.7.4, §5.7.5 | AC-10 |
+| P9 | Container image (HEALTHCHECK, non-root), release workflow (musl x86_64/aarch64, GHCR multi-arch), `deploy/` files, `docs/install.md` – done | §5.7.4, §5.7.5 | AC-10 (enabled; stopwatch run manual) |
 | UI | Reference UI (separate repository), pilot pages per §4.1 | §5.10.4, §4.1 | – |
 | Staging | Interoperability protocol steps 1, 2, 5–10 on staging | §5.8.1 | AC-01–AC-06 (real servers) |
 
@@ -189,7 +189,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
       (`ratelimit.rs`, tests in `tests/ratelimit.rs`) – §5.12 (P5)
 - [x] SSRF-safe HTTP client for fetches and deliveries – §5.12 (P5)
 - [ ] Retention jobs (§5.13 table)
-- [ ] `docs/install.md` with Caddyfile and systemd unit – §5.7.4 → **AC-10**
+- [x] `docs/install.md` with Caddyfile and systemd unit (Docker and no-Docker paths) – §5.7.4 → **AC-10** (enabled)
 - [x] Clock check at startup (warning) – §5.12 (P5)
 - [x] Response headers `X-Content-Type-Options: nosniff`,
       `Referrer-Policy: no-referrer` on all backend responses – §5.12 (P5)
@@ -209,7 +209,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-07 | `ac07_map_shows_active_clubs_and_upcoming_events_filterable` | enabled |
 | AC-08 | `ac08_ical_feed_can_be_subscribed` | enabled |
 | AC-09 | `ac09_unsigned_or_badly_signed_inbox_requests_return_401` | enabled |
-| AC-10 | `ac10_installation_in_under_15_minutes` | ignored (manual check) |
+| AC-10 | `ac10_installation_in_under_15_minutes` | enabled (guide checks automated; stopwatch run manual) |
 | AC-11 | `ac11_relay_is_discoverable_and_backfills_on_follow` | enabled |
 | AC-12 | `ac12_outgoing_event_matches_mobilizon_and_mastodon_rules` | enabled |
 | AC-13 | `ac13_deleted_event_is_tombstoned_and_answers_410` | enabled |
