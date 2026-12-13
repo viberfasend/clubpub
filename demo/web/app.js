@@ -320,6 +320,7 @@ function realMap(clubs) {
 
 async function homeView() {
   setTitle("Start");
+  const instance = await getJson("/api/v1/instance").catch(() => ({}));
   const geo = await getJson("/map.geojson", "application/geo+json");
   const clubFeatures = geo.features.filter((f) => f.properties.type === "club");
   const eventFeatures = geo.features.filter((f) => f.properties.type === "event");
@@ -355,6 +356,7 @@ async function homeView() {
       "section",
       { class: "hero" },
       el("h1", {}, "Vereine im Fediverse – Termine im Saarland"),
+      instance.description ? el("p", { class: "instance-note" }, instance.description) : null,
       el(
         "p",
         {},

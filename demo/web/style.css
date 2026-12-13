@@ -207,3 +207,5 @@ h2.section { font-size: 1.4rem; margin: 0 0 1rem; }
 /* Test-instance banner (demo) */
 .demo-banner { background: #fff4d6; color: #5c4400; border-block-end: 1px solid #e8cf86; text-align: center; padding: 0.5rem 1rem; font-size: 0.92rem; }
 .demo-banner a { color: inherit; font-weight: 650; }
+
+.instance-note { font-weight: 600; color: var(--accent) !important; margin-block: 0 0.75rem !important; }
