@@ -562,6 +562,29 @@ async function noteView(uuid) {
   );
 }
 
+// Impressum from the operator data of the backend configuration ([legal],
+// GET /api/v1/instance, spec §5.13).
+async function impressumView() {
+  const instance = await getJson("/api/v1/instance");
+  const legal = instance.legal ?? {};
+  setTitle("Impressum");
+  render(
+    el("section", { class: "page-head" }, el("h1", {}, "Impressum")),
+    el(
+      "div",
+      { class: "panel prose" },
+      el("p", {}, el("strong", {}, "Testinstanz: "), "Dieses Angebot dient nur zum Ausprobieren der Software ClubPub. Alle Vereine, Termine und Mitteilungen sind fiktiv."),
+      el("h2", {}, "Angaben gemäß § 5 DDG"),
+      el("p", {}, legal.operator_name ?? "–", el("br"), ...(legal.operator_address ?? "").split(",").flatMap((part, i) => (i ? [el("br"), part.trim()] : [part.trim()]))),
+      legal.operator_representative ? el("p", {}, `Vertreten durch: ${legal.operator_representative}`) : null,
+      el("h2", {}, "Kontakt"),
+      legal.operator_email ? el("p", {}, "E-Mail: ", el("a", { href: `mailto:${legal.operator_email}` }, legal.operator_email)) : null,
+      el("h2", {}, "Software"),
+      el("p", {}, "ClubPub ist freie Software (AGPL-3.0): ", el("a", { href: "https://github.com/viberfasend/clubpub" }, "github.com/viberfasend/clubpub")),
+    ),
+  );
+}
+
 function staticView(title, ...text) {
   setTitle(title);
   render(el("section", { class: "page-head" }, el("h1", {}, title)), el("div", { class: "panel" }, ...text.map((t) => el("p", {}, t))));
@@ -588,7 +611,7 @@ const routes = [
   [/^\/verein\/([a-z0-9-]+)$/, (m) => clubView(m[1])],
   [/^\/termin\/([0-9a-f-]{36})$/, (m) => eventView(m[1])],
   [/^\/mitteilung\/([0-9a-f-]{36})$/, (m) => noteView(m[1])],
-  [/^\/impressum$/, () => staticView("Impressum", "Lokale Testinstanz – kein öffentliches Angebot.", "Im echten Betrieb kommen die Angaben aus [legal] der Backend-Konfiguration (Spec §5.13).")],
+  [/^\/impressum$/, () => impressumView()],
   [/^\/datenschutz$/, () => staticView("Datenschutz", "Diese Instanz setzt keine Cookies für Besucher.", "Demo-Hinweis: Die Karte lädt Kacheln von OpenStreetMap (tile.openstreetmap.org) und die Bibliothek Leaflet von unpkg.com; dabei sieht der jeweilige Server Ihre IP-Adresse. Der produktive Betrieb nutzt eine selbst gehostete Karte ohne externe Anfragen.")],
 ];
 

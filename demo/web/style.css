@@ -203,3 +203,7 @@ h2.section { font-size: 1.4rem; margin: 0 0 1rem; }
 .leaflet-tooltip.pin-label::before { display: none; }
 .leaflet-popup-content { margin: 0.75rem 1rem; }
 .leaflet-popup-content a { font-weight: 650; }
+
+/* Test-instance banner (demo) */
+.demo-banner { background: #fff4d6; color: #5c4400; border-block-end: 1px solid #e8cf86; text-align: center; padding: 0.5rem 1rem; font-size: 0.92rem; }
+.demo-banner a { color: inherit; font-weight: 650; }
