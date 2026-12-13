@@ -115,6 +115,67 @@ safety default, not a judgement of your PR.
   `docs:`, `test:`, `build:`).
 - **No unwrap/expect** outside tests; errors go through `src/error.rs`.
 
+## Commit messages and PR titles
+
+ClubPub uses [Conventional Commits 1.0](https://www.conventionalcommits.org/en/v1.0.0/).
+Pull requests are **squash-merged**, and the squash commit on `main` takes
+the **PR title** as its message. So the PR title is what counts: the
+`pr title` check fails until it has the form
+
+```text
+type(scope)!: description
+```
+
+- **type** – one of:
+
+  | Type | For | Release effect |
+  |---|---|---|
+  | `feat` | new behaviour for users, operators or API clients | CHANGELOG "Added" |
+  | `fix` | a bug fix | CHANGELOG "Fixed" |
+  | `perf`, `refactor`, `revert` | performance work, restructuring, reverting an earlier change | CHANGELOG "Changed" |
+  | `docs`, `test`, `build`, `ci`, `chore` | documentation, tests, build and dependencies, CI, everything else | not listed |
+
+- **scope** (optional) – a lowercase area in parentheses, e.g. `(api)`,
+  `(federation)`, `(demo)`, `(deps)`.
+- **`!`** before the colon marks a **breaking change**: removed or renamed
+  API fields or routes, configuration keys without a default, anything an
+  operator or API client has to act on. Explain it in the PR description; a
+  `BREAKING CHANGE:` footer in the description is welcome but the `!` in the
+  title is what the tooling reads.
+- **description** – imperative, lowercase start, no full stop, ideally under
+  72 characters. A spec section or task in parentheses is fine.
+
+Examples:
+
+```text
+feat(api): add club search to /api/v1/clubs
+fix(federation): retry deliveries on 429 without Retry-After
+feat(config)!: require [legal] terms_path in production
+docs: explain the restore procedure (§5.7.5)
+build(deps): bump tokio from 1.54.2 to 1.55.0
+revert: feat(api): add club search
+```
+
+GitHub's *Revert* button proposes `Revert "…"`; rename it to `revert: …`.
+Commits inside your branch should follow the same style, but they are not
+checked – only the PR title ends up on `main`.
+
+**How versions are derived.** Releases are prepared by
+[release-plz](https://release-plz.dev/) ([ADR 0018](docs/adr/0018-release-automation-and-registry.md)).
+After each merge it updates a release PR `chore: release vX.Y.Z` that bumps
+the version in `Cargo.toml` and adds a `CHANGELOG.md` section built from the
+PR titles since the last tag. While ClubPub is below 1.0, a breaking change
+(`!`) bumps `0.x.y` to `0.(x+1).0` and everything else bumps the patch
+version; from 1.0 on, `feat` bumps the minor and `!` the major version
+([Cargo's SemVer rules](https://doc.rust-lang.org/cargo/reference/semver.html)).
+A maintainer merges the release PR when a release is due; that creates the
+tag `vX.Y.Z`, which builds the binaries and the container image. So you do
+**not** change the version or `CHANGELOG.md` in your PR. If operators have to
+act on your change – a database migration, a new or changed configuration
+key, a breaking API change (spec §5.7.5) – say so in the PR description; the
+maintainer adds it to the release PR.
+Details for maintainers: [`docs/maintainers/releasing.md`](docs/maintainers/releasing.md).
+
 ## Keeping your branch up to date and resolving conflicts
 
 Update your branch only when needed: GitHub shows a conflict, CI on `main`
