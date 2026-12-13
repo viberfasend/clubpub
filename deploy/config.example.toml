@@ -1,0 +1,68 @@
+# ClubPub production configuration (spec §5.7.2) – copy to config.toml and set
+# at least `domain`, `data_dir`, `admin_email` and the [legal] section.
+# Neutral defaults; the Saarland/German pilot values are shown commented
+# (spec §5.14, ADR 0017 – the core has no region built in).
+
+domain = "vereine.example"       # plain lowercase host name, no scheme/port
+listen = "0.0.0.0:8080"            # Caddy proxies to this (deploy/Caddyfile)
+data_dir = "/data"                 # clubpub.sqlite, backups/, terms.md
+admin_email = "admin@vereine.example"
+debug = false                      # never true in production (http/localhost, no SSRF check)
+
+[instance]
+name = "ClubPub"
+description = ""
+language = "en"                    # "en" or "de" (§5.14)
+timezone = "UTC"                   # default event time zone (IANA)
+registration_open = false          # pilot (§4.1): self-registration is off
+# --- Saarland pilot example (commented) ---
+# language = "de"
+# timezone = "Europe/Berlin"
+# region = "Saarland"
+# country = "DE"
+# bbox = [6.35, 49.1, 7.41, 49.64]     # [min_lon, min_lat, max_lon, max_lat] (§5.11.6)
+# postal_code_pattern = "^[0-9]{5}$"
+
+[web]                              # URLs of the web UI (ADR 0009)
+base_url = ""                      # empty = {base_url} = https://{domain}
+club = "/clubs/{slug}"
+event = "/events/{uuid}"
+note = "/notes/{uuid}"
+verify_email = "/verify-email?token={token}"
+reset_password = "/reset-password?token={token}"
+login = "/login"
+forgot_password = "/forgot-password"
+admin_club = "/admin/clubs/{id}"
+admin_reports = "/admin/reports"
+# --- German pilot UI example (commented) ---
+# base_url = ""                      # must equal https://{domain} exactly
+# club = "/verein/{slug}"
+# event = "/termin/{uuid}"
+# note = "/mitteilung/{uuid}"
+
+[legal]                            # required (terms_path) unless debug = true (§5.13)
+operator_name = "Musterverein e.V."
+operator_address = "Musterstraße 1, 66111 Saarbrücken"
+operator_email = "admin@vereine.example"
+operator_representative = "Vorstand"
+terms_path = "terms.md"            # relative to data_dir; start from docs/terms.example.md
+# declaration_path = "declaration.md"   # optional self-declaration (§5.11.1)
+
+[limits]                           # defaults shown (§5.7.2)
+delivery_concurrency = 16
+delivery_per_host = 2
+inbox_per_minute_per_ip = 60
+trusted_proxies = ["127.0.0.1", "::1"]   # Caddy runs on the same host
+
+[backup]                           # defaults shown (§5.7.2)
+dir = "backups"                    # relative to data_dir, mode 0700; files 0600
+keep_daily = 14
+keep_weekly = 8
+
+# [smtp] is optional; without it no mails are sent (§4.1 pilot: no mails).
+# [smtp]
+# host = "smtp.example.org"
+# port = 587
+# username = "clubpub@vereine.example"
+# password = "secret"
+# from = "ClubPub <clubpub@vereine.example>"

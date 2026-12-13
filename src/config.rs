@@ -851,3 +851,20 @@ mod legal_tests {
         assert_eq!(config.terms_path(), Some(PathBuf::from("d/terms.md")));
     }
 }
+
+#[cfg(test)]
+mod deploy_config_tests {
+    use super::*;
+
+    /// The production example in `deploy/` must parse and validate (§5.7.2).
+    #[test]
+    fn deploy_example_config_is_valid() {
+        let config = Config::parse(include_str!("../deploy/config.example.toml")).unwrap();
+        assert_eq!(config.domain, "vereine.example");
+        assert!(!config.debug);
+        assert!(config.legal.is_some());
+        assert!(config.legal.as_ref().unwrap().terms_path.is_some());
+        assert_eq!(config.backup.keep_daily, 14);
+        assert_eq!(config.limits.inbox_per_minute_per_ip, 60);
+    }
+}

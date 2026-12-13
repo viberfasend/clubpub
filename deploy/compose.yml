@@ -1,0 +1,72 @@
+# Production deployment of ClubPub (spec §5.7.4, docs/install.md).
+# Values come from .env (see .env.example) – no secrets in this repository.
+#
+#   cp .env.example .env        # set CLUBPUB_DOMAIN
+#   cp config.example.toml config.toml   # set domain, data_dir, [legal] …
+#   docker compose up -d
+#
+name: clubpub
+
+services:
+  backend:
+    image: ghcr.io/viberfasend/clubpub:latest
+    command: ["/clubpub", "serve", "/config.toml"]
+    environment:
+      RUST_LOG: "info,clubpub=debug"
+    volumes:
+      - ./config.toml:/config.toml:ro
+      - ./terms.md:/data/terms.md:ro
+      - data:/data
+    restart: unless-stopped
+    # The image has its own HEALTHCHECK (`clubpub healthcheck`, §5.7.1) and
+    # runs as non-root (65534); the data volume is made writable below.
+    healthcheck:
+      test: ["CMD", "/clubpub", "healthcheck", "/config.toml"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      init-data:
+        condition: service_completed_successfully
+
+  init-data:
+    image: busybox:1.36
+    command: ["sh", "-c", "chown -R 65534:65534 /data"]
+    volumes:
+      - data:/data
+
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      CLUBPUB_DOMAIN: ${CLUBPUB_DOMAIN:?set CLUBPUB_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./web:/srv/web:ro          # static web UI (reference UI or your own)
+      - caddy_data:/data
+      - caddy_config:/config
+      - caddy_logs:/var/log/caddy
+    depends_on:
+      backend:
+        condition: service_started
+    restart: unless-stopped
+
+  # Optional off-site backups (restic, encrypted; §5.7.5 – backups contain
+  # private keys). Enable with: docker compose --profile backup run backup-restic
+  backup-restic:
+    image: restic/restic:latest
+    profiles: ["backup"]
+    volumes:
+      - data:/data:ro
+    environment:
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-}
+      RESTIC_PASSWORD: ${RESTIC_PASSWORD:-}
+
+volumes:
+  data:
+  caddy_data:
+  caddy_config:
+  caddy_logs:

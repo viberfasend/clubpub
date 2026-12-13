@@ -1,0 +1,10 @@
+# Daily at 03:30 local time.
+[Unit]
+Description=Run ClubPub backup daily
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

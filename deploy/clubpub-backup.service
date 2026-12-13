@@ -1,0 +1,10 @@
+# systemd unit for the daily ClubPub backup (spec §5.7.3).
+# Install: cp clubpub-backup.{service,timer} /etc/systemd/system/
+#          systemctl daemon-reload && systemctl enable --now clubpub-backup.timer
+[Unit]
+Description=Daily ClubPub backup (clubpub backup, VACUUM INTO)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/clubpub/deploy
+ExecStart=/opt/clubpub/deploy/backup.sh

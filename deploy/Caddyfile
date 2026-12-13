@@ -1,0 +1,30 @@
+# Production Caddyfile for ClubPub (spec §5.7.4). The backend serves no HTML
+# (ADR 0009): everything under @backend goes to ClubPub, the rest is the
+# static web UI from the web root. TLS is automatic for ${CLUBPUB_DOMAIN}.
+#
+# Access log: rotated, kept 7 days (§5.7.3 – the reverse proxy holds the only
+# IP logs).
+${CLUBPUB_DOMAIN} {
+	encode zstd gzip
+	request_body {
+		max_size 1MB
+	}
+	log {
+		output file /var/log/caddy/clubpub.log {
+			roll_size 50MiB
+			roll_keep 7
+			roll_keep_for 168h
+		}
+	}
+
+	@backend path /healthz /.well-known/* /nodeinfo/* /api/* /inbox /relay /relay/* /v/* /e/* /n/* /map.geojson /events.ics /events.rss
+	handle @backend {
+		reverse_proxy backend:8080
+	}
+
+	handle {
+		root * /srv/web
+		try_files {path} {path}.html /index.html
+		file_server
+	}
+}
