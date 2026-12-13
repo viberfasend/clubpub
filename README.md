@@ -103,7 +103,9 @@ acceptance criterion has a test in [`tests/acceptance.rs`](tests/acceptance.rs).
 | [`docs/tasks.md`](docs/tasks.md) | What is done and what is next |
 | [`docs/install.md`](docs/install.md) | Install on a fresh server in under 15 minutes (AC-10) |
 | [`docs/README.md`](docs/README.md) | Guide to the documentation |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to contribute |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to contribute: claim an issue, pull requests, DCO |
+| [`SUPPORT.md`](SUPPORT.md) | Where to ask questions |
+| [`GOVERNANCE.md`](GOVERNANCE.md), [`MAINTAINERS.md`](MAINTAINERS.md) | Who decides and how |
 | [`SECURITY.md`](SECURITY.md) | How to report a vulnerability |
 
 ## Technology

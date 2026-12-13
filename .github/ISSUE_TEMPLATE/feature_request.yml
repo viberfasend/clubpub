@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        ClubPub is developed **spec first** (docs/spec.md). Describe the need; the spec change follows from the discussion.
+        ClubPub is developed **spec first** (docs/spec.md). Describe the need; the spec change follows from the discussion. Want to build it yourself? Say so below and wait to be assigned (see CONTRIBUTING.md).
   - type: textarea
     id: problem
     attributes:
@@ -27,3 +27,9 @@ body:
         - Pilot (spec §4.1)
         - MVP
         - Later (Phase 2/3)
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to work on this myself (a maintainer assigns the issue before you start)
