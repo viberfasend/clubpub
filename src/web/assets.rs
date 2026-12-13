@@ -43,9 +43,8 @@ pub async fn tiles(data: FedData, request: Request<Body>) -> Result<Response> {
     if !path.is_file() {
         return Err(Error::NotFound);
     }
-    let response = ServeFile::new(path)
-        .oneshot(request)
-        .await
-        .map_err(|err| Error::Internal(err.into()))?;
+    // ServeFile never fails (its error type is `Infallible`); I/O errors
+    // become HTTP status codes in the response.
+    let Ok(response) = ServeFile::new(path).oneshot(request).await;
     Ok(response.into_response())
 }
