@@ -1,7 +1,9 @@
 # Contributing to ClubPub
 
 Thanks for your interest! ClubPub is at an early stage, so feedback on the
-[specification](docs/spec.md) is as valuable as code.
+[specification](docs/spec.md) is as valuable as code. Questions go where
+[`SUPPORT.md`](SUPPORT.md) says; how decisions are made is in
+[`GOVERNANCE.md`](GOVERNANCE.md).
 
 ## Ways to help
 
@@ -10,10 +12,32 @@ Thanks for your interest! ClubPub is at an early stage, so feedback on the
   Fediverse server and can test against a ClubPub instance, use the
   *Interoperability report* issue template.
 - **Spec review:** open an issue that names the section (e.g. `§5.4.3`).
-- **Code:** pick an open item from [`docs/tasks.md`](docs/tasks.md) – please
-  comment on an issue first so work is not duplicated.
+- **Code and docs:** pick an open issue (see [`docs/tasks.md`](docs/tasks.md))
+  and claim it first – see below. Issues labelled `good first issue` are meant
+  for newcomers.
 - **Clubs in the Saarland** interested in the pilot: open an issue or get in
   touch with the maintainers.
+
+## Issue first: claim before you code
+
+Every pull request belongs to an issue. This keeps two people from doing the
+same work.
+
+1. **Find or open an issue.** For anything bigger than a typo, open an issue
+   first and wait for a maintainer to confirm the direction – especially if it
+   changes behaviour (which means changing the spec, see below).
+2. **Claim it.** Comment "I'd like to work on this" on the issue. Do not start
+   on an issue that is already assigned to someone else.
+3. **A maintainer assigns you.** The assignee is the claim. Until you are
+   assigned, someone else may be picked.
+4. **Show progress.** Open a **draft pull request** within **7 days** of being
+   assigned, even if it is not finished. A claim without a draft PR expires
+   after 7 days: the maintainer unassigns you and the issue is free again. If
+   you need longer, say so in the issue – that is fine.
+5. **Let go openly.** If you cannot continue, comment so; your work in progress
+   is still welcome as a starting point for someone else.
+
+One claimed issue per new contributor at a time, please.
 
 ## The workflow: spec → test → code
 
@@ -31,7 +55,45 @@ Thanks for your interest! ClubPub is at an early stage, so feedback on the
 
 Architecture decisions go into [`docs/adr/`](docs/adr/) as numbered ADRs.
 
-## Before you open a pull request
+## Branches and pull requests
+
+`main` is protected: **nobody pushes to it directly**, maintainers included.
+Every change – code, docs, CI – goes through a branch and a pull request with
+passing CI and a review.
+
+```sh
+# once: fork on GitHub, then
+git clone git@github.com:<you>/clubpub.git
+cd clubpub
+git remote add upstream https://github.com/viberfasend/clubpub.git
+
+# for each change: a fresh branch from the current upstream main
+git fetch upstream
+git switch -c fix/short-description upstream/main
+# … work, commit with sign-off (see below) …
+git push -u origin fix/short-description
+```
+
+Then open the pull request against `main`:
+
+- Put `Closes #N` in the description so the issue closes on merge.
+- Keep **"Allow edits and access to secrets by maintainers"** (shown as
+  "Allow edits by maintainers" on some forks) enabled. It is on by default and
+  can be changed in the PR sidebar. With it, maintainers can resolve merge
+  conflicts, rebase onto `main` or make small fixes directly on your PR branch
+  instead of waiting for a round trip. Forks owned by an **organization**
+  cannot grant this: fork into your personal account if you can; otherwise a
+  maintainer may take your commits into their own PR and credit you with
+  `Co-authored-by:`.
+- **Keep it small.** One issue, one concern. A focused PR of a few hundred
+  lines gets reviewed in days; a large one may wait weeks or be asked to be
+  split. Refactorings, formatting and dependency bumps go in separate PRs.
+- **Do not touch unrelated files.** Changes to `.github/workflows/`,
+  `build.rs`, `Cargo.toml`/`Cargo.lock`, `deny.toml`, `Dockerfile` or
+  `deploy/` need a reason stated in the issue and get extra review (see
+  [`docs/maintainers/pr-review.md`](docs/maintainers/pr-review.md)).
+
+### Before you open a pull request
 
 ```sh
 cargo fmt --all
@@ -41,7 +103,9 @@ cargo test
 
 CI runs the same checks plus a licence and advisory check
 ([`cargo deny`](deny.toml)). New dependencies must have a licence compatible
-with AGPL-3.0 ([ADR 0003](docs/adr/0003-license-agpl.md)).
+with AGPL-3.0 ([ADR 0003](docs/adr/0003-license-agpl.md)). For first-time
+contributors a maintainer has to approve the CI run first – that is a GitHub
+safety default, not a judgement of your PR.
 
 - **Language:** English for code, comments, docs and commit messages;
   user-facing text in the web interface is German
@@ -51,13 +115,79 @@ with AGPL-3.0 ([ADR 0003](docs/adr/0003-license-agpl.md)).
   `docs:`, `test:`, `build:`).
 - **No unwrap/expect** outside tests; errors go through `src/error.rs`.
 
+## Keeping your branch up to date and resolving conflicts
+
+Update your branch only when needed: GitHub shows a conflict, CI on `main`
+changed under you, or a maintainer asks. **Rebase, do not merge `main` into
+your branch** – merge commits from `main` make the history hard to review.
+
+```sh
+git fetch upstream
+git switch fix/short-description
+git rebase upstream/main
+# on conflicts: git status lists the files; edit them, remove the
+# <<<<<<< ======= >>>>>>> markers, then for each file:
+git add path/to/file
+git rebase --continue          # repeat until done; git rebase --abort starts over
+cargo fmt --all && cargo clippy --all-targets -- -D warnings && cargo test
+git push --force-with-lease    # never plain --force
+```
+
+If you get stuck, say so in the PR. With maintainer edits allowed (see above),
+a maintainer can do the rebase for you. Pull requests are **squash-merged**, so
+you do not need to tidy your commits; the PR title becomes the commit message.
+
+## Competing pull requests
+
+Sometimes two pull requests solve the same issue anyway. Then:
+
+1. The PR that is **ready first** (not draft), has **passing CI** and **matches
+   the spec** is taken. The assigned claim counts: a PR from someone who
+   skipped the claim does not win just by being faster.
+2. If both have good parts, a maintainer may **combine** them and credit both
+   authors with `Co-authored-by:` lines in the squash commit.
+3. The other PR is closed with thanks and a link. It is never personal – this
+   is why we ask you to claim first.
+
+## Reviews and response times
+
+- A maintainer aims to give a **first response within 7 days** (issues and
+  PRs). ClubPub is run by volunteers; a friendly ping after a week is welcome.
+- Reviews ask for changes in comments. Push new commits to the same branch;
+  do not open a new PR. Mark conversations resolved only after addressing them.
+- **Stale PRs:** if a PR waits for its author for **30 days**, we ask once
+  whether you are still on it. After another **14 days** without reply it is
+  closed (you can reopen it any time) or a maintainer takes it over, keeping
+  your authorship.
+- Who reviews what is in [`.github/CODEOWNERS`](.github/CODEOWNERS); how we
+  review is in [`docs/maintainers/pr-review.md`](docs/maintainers/pr-review.md).
+
+## Sign your commits off (DCO)
+
+ClubPub uses the [Developer Certificate of Origin](https://developercertificate.org/)
+(DCO) instead of a contributor licence agreement. By adding a `Signed-off-by:`
+line to each commit you certify that you wrote the change or otherwise have
+the right to submit it under the project licence. There is nothing to sign
+elsewhere and no rights are transferred: your contribution stays yours,
+licensed under AGPL-3.0-only like the rest of the project.
+
+```sh
+git commit -s -m "fix: …"               # adds Signed-off-by: Your Name <email>
+git rebase --signoff upstream/main      # sign off commits you already made
+git push --force-with-lease
+```
+
+Use your real name (or the name you are known by) and an email address you
+can be reached at; a GitHub no-reply address is fine.
+
 ## AI-assisted development
 
 Much of this code is written with AI coding assistants, guided by the spec and
 reviewed by a human. [`CLAUDE.md`](CLAUDE.md) holds the working rules given to
 them; they apply to human contributors just the same. Contributions made with
 AI tools are welcome under the same rules: you are responsible for what you
-submit, and it must pass review, tests and the licence check.
+submit, and it must pass review, tests and the licence check. Your sign-off
+covers AI-assisted changes too, so read and understand what you submit.
 
 ## Licence
 
