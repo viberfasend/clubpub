@@ -41,6 +41,9 @@ pub struct AppState {
     /// In-memory rate limits of the inboxes (§5.12); no IPs in the
     /// database or logs (§5.7.3, §5.13).
     pub rate_limiter: Arc<crate::ratelimit::RateLimiter>,
+    /// In-memory failed-login lockout per normalised email (SHA-256 key) and
+    /// per IP (§5.11.2); no addresses in the database or logs (§5.7.3).
+    pub login_lockout: Arc<crate::api::auth::LoginLockout>,
 }
 
 impl AppState {
@@ -60,6 +63,7 @@ impl AppState {
             )),
             delivery_client,
             rate_limiter: Arc::new(crate::ratelimit::RateLimiter::new(inbox_per_minute)),
+            login_lockout: Arc::new(crate::api::auth::LoginLockout::new()),
         }
     }
 }

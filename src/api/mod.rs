@@ -13,6 +13,7 @@
 //!
 //! Spec: §5.10.1, §5.10.6, §5.12, ADR 0015
 
+pub mod auth;
 pub mod public;
 
 use axum::body::Body;
@@ -39,8 +40,8 @@ pub const MAX_API_BODY: usize = 64 * 1024;
 #[derive(OpenApi)]
 #[openapi(
     info(title = "ClubPub", version = env!("CARGO_PKG_VERSION"), description = "ActivityPub platform for clubs (spec §5.10)"),
-    paths(public::instance, public::categories, openapi_json),
-    components(schemas(public::InstancePublic, public::CategoryPublic, public::ClubPublic, public::EventPublic, public::NotePublic, public::ClubRef, Page::<serde_json::Value>))
+    paths(public::instance, public::categories, auth::login, auth::logout, auth::me, openapi_json),
+    components(schemas(public::InstancePublic, public::CategoryPublic, public::ClubPublic, public::EventPublic, public::NotePublic, public::ClubRef, auth::Me, auth::MeClub, auth::LoginInput, Page::<serde_json::Value>))
 )]
 pub struct ApiDoc;
 
@@ -63,9 +64,16 @@ pub fn api_router() -> Router {
         .routes(routes![public::events])
         .routes(routes![public::event_detail])
         .routes(routes![public::note_detail])
+        .routes(routes![auth::login])
+        .routes(routes![auth::logout])
+        .routes(routes![auth::me])
         .routes(routes![openapi_json])
         .split_for_parts();
-    router.layer(DefaultBodyLimit::max(MAX_API_BODY))
+    router
+        .layer(DefaultBodyLimit::max(MAX_API_BODY))
+        // §5.10.2: session-dependent responses are not cached (applied to
+        // all of /api/v1; the public lists simply stay uncached too).
+        .layer(axum::middleware::from_fn(no_store))
 }
 
 /// `GET /api/v1/openapi.json` – the OpenAPI 3.1 document (AC-17).

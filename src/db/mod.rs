@@ -2,6 +2,7 @@
 //!
 //! Spec: §5.3 Data model, ADR 0005
 
+pub mod accounts;
 pub mod actors;
 pub mod blocks;
 pub mod events;
@@ -73,6 +74,7 @@ mod tests {
         assert_eq!(
             tables,
             [
+                "account",
                 "actor",
                 "delivery_job",
                 "domain_block",
@@ -82,7 +84,8 @@ mod tests {
                 "instance",
                 "note",
                 "received_activity",
-                "remote_actor"
+                "remote_actor",
+                "session"
             ]
         );
 
@@ -347,6 +350,7 @@ mod tests {
         assert_eq!(
             tables,
             [
+                "account",
                 "actor",
                 "delivery_job",
                 "domain_block",
@@ -356,7 +360,8 @@ mod tests {
                 "instance",
                 "note",
                 "received_activity",
-                "remote_actor"
+                "remote_actor",
+                "session"
             ]
         );
 
@@ -604,6 +609,93 @@ mod tests {
                 .await
                 .unwrap();
         assert!(idx.contains("actor_id, published"), "{idx}");
+
+        let fk: Vec<(i64,)> = sqlx::query_as("PRAGMA foreign_key_check")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+        assert!(fk.is_empty(), "foreign key violations: {fk:?}");
+    }
+
+    /// Spec: §5.3 revision 7 – migration 7 adds `account` (unique actor_id,
+    /// unique lowercase email, `email_verified_at`, declaration/terms
+    /// versions) and `session` (SHA-256 `id_hash` PK, `expires_at` index);
+    /// FKs to `actor`/`account` with `ON DELETE CASCADE`.
+    #[tokio::test]
+    async fn migration7_account_session_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = connect(&dir.path().join("test.sqlite")).await.unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        let mut conn = pool.acquire().await.unwrap();
+
+        migrator.run_to(20261217000000, &mut *conn).await.unwrap();
+        sqlx::query(
+            "INSERT INTO actor (kind, slug, ap_id, name, status, private_key_pem, public_key_pem)
+             VALUES ('group', 'tv-musterdorf', 'https://vereine.example/v/tv-musterdorf', 'TV Musterdorf', 'active', 'PRIVATE', 'PUBLIC')",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        migrator.run(&mut *conn).await.unwrap();
+
+        // Account with a club actor; admin accounts have actor_id NULL.
+        sqlx::query(
+            "INSERT INTO account (actor_id, email, pw_hash, is_admin, email_verified_at)
+             VALUES ((SELECT id FROM actor WHERE slug = 'tv-musterdorf'), 'vorstand@musterdorf.example', '$argon2id$v=19$m=47104,t=1,p=1$c29tZXNhbHQ$aGFzaA', 0, '2026-12-18T10:00:00Z')",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        let account = sqlx::query_as::<_, crate::db::models::Account>(
+            "SELECT * FROM account WHERE email = 'vorstand@musterdorf.example'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert!(!account.is_admin);
+        assert_eq!(account.email, "vorstand@musterdorf.example");
+        assert!(account.email_verified_at.is_some());
+
+        // Duplicate email rejected; unknown actor rejected.
+        // The app stores emails lowercase (§5.3), so the UNIQUE holds there.
+        let dup = sqlx::query(
+            "INSERT INTO account (email, pw_hash) VALUES ('vorstand@musterdorf.example', 'x')",
+        )
+        .execute(&mut *conn)
+        .await;
+        assert!(dup.is_err(), "email must be unique");
+        let bad = sqlx::query(
+            "INSERT INTO account (actor_id, email, pw_hash) VALUES (9999, 'a@b.c', 'x')",
+        )
+        .execute(&mut *conn)
+        .await;
+        assert!(bad.is_err(), "FK actor_id must reject unknown actor");
+
+        // Session row; CASCADE on account delete.
+        sqlx::query(
+            "INSERT INTO session (id_hash, account_id, expires_at) VALUES ('abc123', ?, '2027-01-01T00:00:00Z')",
+        )
+        .bind(account.id)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        let (idx,): (String,) =
+            sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'session_expires_at_idx'")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert!(idx.contains("expires_at"), "{idx}");
+        sqlx::query("DELETE FROM account WHERE id = ?")
+            .bind(account.id)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM session")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(n, 0, "session rows must cascade on account delete");
 
         let fk: Vec<(i64,)> = sqlx::query_as("PRAGMA foreign_key_check")
             .fetch_all(&mut *conn)

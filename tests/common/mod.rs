@@ -6,7 +6,7 @@ pub mod fake;
 use activitypub_federation::config::FederationConfig;
 use activitypub_federation::http_signatures::Keypair;
 use axum::body::Body;
-use axum::http::{Request, Response};
+use axum::http::{header, Request, Response};
 use axum::Router;
 use clubpub::db::actors::{insert_club, NewClub};
 use clubpub::{AppState, Config};
@@ -220,6 +220,65 @@ impl TestApp {
         .execute(&self.state.db)
         .await
         .expect("insert event");
+    }
+
+    /// Creates an account the way the CLI does (§4.1: verified), with an
+    /// Argon2id-hashed password; returns the account id.
+    pub async fn insert_account(
+        &self,
+        actor_id: Option<i64>,
+        email: &str,
+        password: &str,
+        is_admin: bool,
+    ) -> i64 {
+        let hash = clubpub::db::accounts::hash_password(password)
+            .await
+            .expect("hash password");
+        clubpub::db::accounts::create_account(
+            &self.state.db,
+            actor_id,
+            email,
+            &hash,
+            is_admin,
+            Some("2026-12-18T10:00:00Z"),
+        )
+        .await
+        .expect("create account")
+        .id
+    }
+
+    /// `POST /api/v1/auth/login` with a JSON body.
+    pub async fn login(&self, email: &str, password: &str) -> Response<Body> {
+        let body = serde_json::json!({"email": email, "password": password});
+        self.request(
+            Request::post("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+    }
+
+    /// Extracts the `__Host-session` cookie value from a `Set-Cookie` header.
+    pub fn session_cookie(response: &Response<Body>) -> Option<String> {
+        let cookie = response.headers().get(header::SET_COOKIE)?.to_str().ok()?;
+        cookie
+            .split(';')
+            .next()?
+            .split_once('=')
+            .filter(|(name, _)| *name == "__Host-session")
+            .map(|(_, value)| value.to_owned())
+    }
+
+    /// `GET /api/v1/auth/me` with the given session cookie value.
+    pub async fn me_with(&self, cookie_value: &str) -> Response<Body> {
+        self.request(
+            Request::get("/api/v1/auth/me")
+                .header(header::COOKIE, format!("__Host-session={cookie_value}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
     }
 }
 

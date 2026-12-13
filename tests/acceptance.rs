@@ -1944,22 +1944,211 @@ async fn ac19_registration_and_approval_flow() {
     todo!("write together with the feature (spec §5.11.1)");
 }
 
-/// AC-20: Argon2id PHC hashes, password policy, uniform login failures, 429 after 5 failures.
+/// AC-20: Argon2id PHC hashes (m=47104,t=1,p=1), password policy, uniform
+/// login failures for known and unknown emails, 429 with `Retry-After`
+/// from the 6th failure within 15 min.
 ///
 /// Spec: §5.8 AC-20, §5.11.2
 #[tokio::test]
-#[ignore = "spec §5.8 AC-20 – F-07 accounts not built yet"]
 async fn ac20_passwords_and_login_rate_limit() {
-    todo!("write together with the feature (spec §5.11.2)");
+    let app = common::app().await;
+    let actor_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    let password = "s3cure!Enough#2027";
+    let account_id = app
+        .insert_account(
+            Some(actor_id),
+            "Vorstand@Musterdorf.example",
+            password,
+            false,
+        )
+        .await;
+
+    // The stored hash is an Argon2id PHC string with the §5.11.2 parameters.
+    let (pw_hash,): (String,) = sqlx::query_as("SELECT pw_hash FROM account WHERE id = ?")
+        .bind(account_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert!(
+        pw_hash.starts_with("$argon2id$v=19$m=47104,t=1,p=1$"),
+        "{pw_hash}"
+    );
+
+    // Password policy (§5.11.2): too short, too long, blocklist, personal.
+    assert_eq!(
+        clubpub::db::accounts::validate_password("short", None, None, None),
+        Err("password_too_short")
+    );
+    assert_eq!(
+        clubpub::db::accounts::validate_password(&"x".repeat(129), None, None, None),
+        Err("password_too_long")
+    );
+    assert_eq!(
+        clubpub::db::accounts::validate_password("password1234567", None, None, None),
+        Err("password_blocked")
+    );
+    assert_eq!(
+        clubpub::db::accounts::validate_password(
+            "TV Musterdorf 2027!!",
+            Some("TV Musterdorf"),
+            Some("tv-musterdorf"),
+            Some("vorstand@musterdorf.example")
+        ),
+        Err("password_blocked")
+    );
+
+    // Uniform 401 for a wrong password and for an unknown email.
+    let wrong = app
+        .login("vorstand@musterdorf.example", "wrong-password")
+        .await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    let wrong_body = common::body_json(wrong).await;
+    assert_eq!(wrong_body["error"], "invalid_credentials");
+    let unknown = app
+        .login("nobody@musterdorf.example", "wrong-password")
+        .await;
+    assert_eq!(unknown.status(), StatusCode::UNAUTHORIZED);
+    let unknown_body = common::body_json(unknown).await;
+    assert_eq!(
+        unknown_body["error"], "invalid_credentials",
+        "uniform failure (§5.11.2)"
+    );
+
+    // Failures 2–5 still 401, the 6th within 15 min → 429 with Retry-After.
+    for _ in 0..4 {
+        let response = app
+            .login("vorstand@musterdorf.example", "wrong-password")
+            .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    let locked = app
+        .login("vorstand@musterdorf.example", "wrong-password")
+        .await;
+    assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+    let locked_body = common::body_json(locked).await;
+    assert_eq!(locked_body["error"], "rate_limited");
+    let locked = app
+        .login("vorstand@musterdorf.example", "wrong-password")
+        .await;
+    assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        locked.headers().contains_key(header::RETRY_AFTER),
+        "429 carries Retry-After (§5.10.6)"
+    );
+
+    // A fresh app (empty lockout) accepts the correct password.
+    let app2 = common::app().await;
+    let actor_id2 = app2
+        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app2.insert_account(
+        Some(actor_id2),
+        "vorstand@musterdorf.example",
+        password,
+        false,
+    )
+    .await;
+    let ok = app2.login("vorstand@musterdorf.example", password).await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    let me = common::body_json(ok).await;
+    assert_eq!(me["email"], "vorstand@musterdorf.example");
+    assert_eq!(me["club"]["slug"], "tv-musterdorf");
 }
 
-/// AC-21: __Host-session cookie flags; new on login; invalid after logout, expiry, password change.
+/// AC-21: `__Host-session` cookie flags (`HttpOnly; Secure; SameSite=Lax;
+/// Path=/`), a new session on every login, invalid after logout and after
+/// the absolute expiry.
 ///
 /// Spec: §5.8 AC-21, §5.11.2
 #[tokio::test]
-#[ignore = "spec §5.8 AC-21 – F-07 sessions not built yet"]
 async fn ac21_session_cookie_lifecycle() {
-    todo!("write together with the feature (spec §5.11.2)");
+    let app = common::app().await;
+    let actor_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.insert_account(
+        Some(actor_id),
+        "vorstand@musterdorf.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+
+    // Login sets the cookie with the required flags.
+    let response = app
+        .login("vorstand@musterdorf.example", "s3cure!Enough#2027")
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let set_cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .expect("Set-Cookie")
+        .to_owned();
+    assert!(set_cookie.contains("HttpOnly"), "{set_cookie}");
+    assert!(set_cookie.contains("Secure"), "{set_cookie}");
+    assert!(set_cookie.contains("SameSite=Lax"), "{set_cookie}");
+    assert!(set_cookie.contains("Path=/"), "{set_cookie}");
+    assert!(!set_cookie.contains("Domain="), "{set_cookie}");
+    let first = common::TestApp::session_cookie(&response).expect("cookie value");
+
+    // Only the SHA-256 of the cookie value is stored (§5.11.2).
+    let stored = clubpub::db::accounts::hex_sha256(first.as_bytes());
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM session WHERE id_hash = ?")
+        .bind(&stored)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    let (no_plain,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM session WHERE id_hash = ?")
+        .bind(&first)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(no_plain, 0);
+
+    // The session authenticates `GET /api/v1/auth/me`.
+    let me = app.me_with(&first).await;
+    assert_eq!(me.status(), StatusCode::OK);
+    let me = common::body_json(me).await;
+    assert_eq!(me["club"]["slug"], "tv-musterdorf");
+
+    // A second login creates a new session (different cookie value).
+    let second_response = app
+        .login("vorstand@musterdorf.example", "s3cure!Enough#2027")
+        .await;
+    let second = common::TestApp::session_cookie(&second_response).expect("cookie value");
+    assert_ne!(first, second, "new session on every login (§5.11.2)");
+
+    // Logout deletes the session; the old cookie is then invalid.
+    let logout = app
+        .request(
+            Request::post("/api/v1/auth/logout")
+                .header(header::COOKIE, format!("__Host-session={first}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+    let after = app.me_with(&first).await;
+    assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
+
+    // An absolutely expired session is invalid.
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM session WHERE id_hash = ?")
+        .bind(clubpub::db::accounts::hex_sha256(second.as_bytes()))
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    sqlx::query("UPDATE session SET expires_at = '2000-01-01T00:00:00Z' WHERE id_hash = ?")
+        .bind(clubpub::db::accounts::hex_sha256(second.as_bytes()))
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let expired = app.me_with(&second).await;
+    assert_eq!(expired.status(), StatusCode::UNAUTHORIZED);
 }
 
 /// AC-22: Non-JSON or foreign-Origin state-changing API requests get 403.
@@ -2116,7 +2305,7 @@ async fn ac30_startup_backup_and_domain_guard() {
             .fetch_all(&app.state.db)
             .await
             .unwrap();
-    assert_eq!(versions.len(), 6); // migrations 1–6
+    assert_eq!(versions.len(), 7); // migrations 1–7
     let (inst,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM instance WHERE id = 1")
         .fetch_one(&app.state.db)
         .await

@@ -118,6 +118,39 @@ pub struct Note {
     pub announces_count: i64,
 }
 
+/// Account: one login per club, or an admin (`actor_id` NULL, §5.1).
+///
+/// Spec: §5.3 `account`, §5.11.1, §5.11.2
+#[derive(Debug, Clone, FromRow)]
+pub struct Account {
+    pub id: i64,
+    pub actor_id: Option<i64>,
+    pub email: String,
+    /// Argon2id PHC string (§5.11.2).
+    pub pw_hash: String,
+    pub is_admin: bool,
+    pub email_verified_at: Option<String>,
+    pub declaration: String,
+    pub declaration_version: String,
+    pub terms_version: String,
+    pub declared_at: Option<String>,
+    pub created_at: String,
+    pub last_login_at: Option<String>,
+}
+
+/// Session: only the SHA-256 of the cookie value is stored (§5.11.2, ADR
+/// 0011).
+///
+/// Spec: §5.3 `session`, §5.11.2
+#[derive(Debug, Clone, FromRow)]
+pub struct Session {
+    pub id_hash: String,
+    pub account_id: i64,
+    pub created_at: String,
+    pub last_seen_at: String,
+    pub expires_at: String,
+}
+
 /// Job in the persistent delivery queue.
 ///
 /// Spec: §5.3 `delivery_job`, §5.6 Delivery, ADR 0004
