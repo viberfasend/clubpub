@@ -18,7 +18,7 @@ the pilot defers are marked *(MVP)*.
 | P3 | Announcements (`note`), `GET /n/{uuid}`; `Update{Group}` | §5.4.4, §5.4.1 | AC-18 (rest) |
 | P4 | Categories, `/map.geojson`, iCal, RSS | §5.9 | AC-07, AC-08 |
 | P5 | SSRF with DNS check, rate limits, clock warning | §5.12 | – (unit + integration tests: `tests/ratelimit.rs`) |
-| P6 | API skeleton, OpenAPI (utoipa), errors, paging, public endpoints, search | §5.10.1, §5.10.3, §5.10.5, §5.10.6 | AC-17 |
+| P6 | API skeleton, OpenAPI (utoipa), errors, paging, public endpoints, search | §5.10.1, §5.10.3, §5.10.5, §5.10.6 | AC-17 (done) |
 | P7 | Accounts without registration: `account`, `session`, Argon2id, login/logout/me, lockout, CSRF; club endpoints (profile, events, notes, password, export); location rules | §5.10.2, §5.11.2, §5.11.6, §5.13 | AC-20 (login part), AC-21, AC-22, AC-23, AC-24 |
 | P8 | CLI: subcommands, `club …`, `domain-block …`, `admin …`, backup; suspend/delete effects; audit log; `[legal]`, terms of use, retention jobs | §5.7.1, §5.11.5, §5.13 | AC-26, AC-27, AC-28 |
 | P9 | Container image, musl build, `docs/install.md`, releases | §5.7.4, §5.7.5 | AC-10 |
@@ -166,7 +166,8 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 
 ### F-10 Client API – §5.10
 
-- [ ] API skeleton: error format, paging, OpenAPI generation (crate choice, ADR) – §5.10.1 → **AC-17**
+- [x] API skeleton: error format (§5.10.6 JSON), paging, OpenAPI via utoipa 5 + utoipa-axum 0.1.3 (ADR 0015), 64 KiB body limit – `src/api/mod.rs` → **AC-17** (enabled)
+- [x] Public endpoints `/api/v1/instance`, `/categories`, `/clubs…`, `/events…`, `/notes…` with §5.9.1 selection and `q` search – `src/api/public.rs` – §5.10.3, §5.10.5
 - [ ] Public endpoints – §5.10.3
 - [ ] Club endpoints – §5.10.3 → **AC-23**, **AC-24**
 - [ ] Admin endpoints – §5.10.3
@@ -216,7 +217,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-14 | `ac14_receive_pipeline_limits_and_duplicates` | enabled |
 | AC-15 | `ac15_delivery_retries_and_host_health` | ignored (classification/retry unit + integration tested; host health open) |
 | AC-16 | `ac16_likes_and_announces_are_counted_once` | ignored |
-| AC-17 | `ac17_openapi_document_lists_implemented_routes` | ignored |
+| AC-17 | `ac17_openapi_document_lists_implemented_routes` | enabled |
 | AC-18 | `ac18_browser_requests_to_v_slug_are_redirected_to_web_ui` and `ac18_browser_requests_to_e_and_n_are_redirected_to_web_ui` | enabled (both tests) |
 | AC-19 | `ac19_registration_and_approval_flow` | ignored |
 | AC-20 | `ac20_passwords_and_login_rate_limit` | ignored |
