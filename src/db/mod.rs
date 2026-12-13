@@ -4,6 +4,7 @@
 
 pub mod accounts;
 pub mod actors;
+pub mod audit;
 pub mod blocks;
 pub mod events;
 pub mod feeds;
@@ -76,6 +77,7 @@ mod tests {
             [
                 "account",
                 "actor",
+                "audit_log",
                 "delivery_job",
                 "domain_block",
                 "event",
@@ -352,6 +354,7 @@ mod tests {
             [
                 "account",
                 "actor",
+                "audit_log",
                 "delivery_job",
                 "domain_block",
                 "event",
@@ -696,6 +699,63 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(n, 0, "session rows must cascade on account delete");
+
+        let fk: Vec<(i64,)> = sqlx::query_as("PRAGMA foreign_key_check")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+        assert!(fk.is_empty(), "foreign key violations: {fk:?}");
+    }
+
+    /// Spec: §5.3 revision 8 – migration 8 adds the append-only `audit_log`
+    /// (`account_id ON DELETE SET NULL`, `at` index for the 1-year retention).
+    #[tokio::test]
+    async fn migration8_audit_log_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = connect(&dir.path().join("test.sqlite")).await.unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        let mut conn = pool.acquire().await.unwrap();
+
+        migrator.run_to(20261218000000, &mut *conn).await.unwrap();
+        sqlx::query("INSERT INTO account (email, pw_hash) VALUES ('admin@example.org', 'x')")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let (account_id,): (i64,) = sqlx::query_as("SELECT id FROM account LIMIT 1")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+
+        migrator.run(&mut *conn).await.unwrap();
+
+        let id = crate::db::audit::log(&pool, Some(account_id), "suspend", Some("tv-a"), "cli")
+            .await
+            .unwrap();
+        assert!(id > 0);
+        // CLI entry without account.
+        crate::db::audit::log(&pool, None, "block", Some("spam.example"), "cli")
+            .await
+            .unwrap();
+        // The entry survives deletion of the account (ON DELETE SET NULL).
+        sqlx::query("DELETE FROM account WHERE id = ?")
+            .bind(account_id)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let (aid,): (Option<i64>,) =
+            sqlx::query_as("SELECT account_id FROM audit_log WHERE id = ?")
+                .bind(id)
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(aid, None);
+
+        let (idx,): (String,) =
+            sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'audit_log_at_idx'")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert!(idx.contains("at"), "{idx}");
 
         let fk: Vec<(i64,)> = sqlx::query_as("PRAGMA foreign_key_check")
             .fetch_all(&mut *conn)

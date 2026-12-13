@@ -8,6 +8,7 @@
 //! **[Conv]** = Mastodon or Mobilizon convention (spec §0.1, ADR 0007).
 
 pub mod api;
+pub mod cli;
 pub mod clock;
 pub mod config;
 pub mod db;

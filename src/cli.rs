@@ -1,0 +1,694 @@
+//! Command-line subcommands (§5.7.1): `serve` (default), `healthcheck`,
+//! `backup`, `admin create`, `club create|set-password|suspend|unsuspend|
+//! delete`, `domain-block add|remove|list`. Passwords are read without
+//! echo (`rpassword`). Data-changing commands run against the same SQLite
+//! file as a running server (WAL); effects that need delivery are written as
+//! `delivery_job` rows and sent by the running server.
+//!
+//! Spec: §5.7.1, §5.7.3, §5.7.5, §5.11.5, §4.1
+
+use crate::config::Config;
+use crate::db::{self, accounts, actors::NewClub};
+use anyhow::{anyhow, Context};
+use chrono::Datelike as _;
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+/// ClubPub command line (§5.7.1).
+///
+/// Spec: §5.7.1
+#[derive(Debug, Parser)]
+#[command(
+    name = "clubpub",
+    version,
+    about = "ClubPub – ActivityPub server for clubs (spec §5.7)"
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Commands>,
+    /// Configuration file when no subcommand is given (`clubpub [CONFIG]`,
+    /// default `config.toml`).
+    pub config: Option<PathBuf>,
+    /// Configuration file for the subcommands (`--config PATH`).
+    #[arg(long, short, global = true)]
+    pub config_opt: Option<PathBuf>,
+}
+
+/// Subcommands (§5.7.1).
+///
+/// Spec: §5.7.1
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Run the server (default when no subcommand is given).
+    Serve {
+        /// Configuration file.
+        config: Option<PathBuf>,
+    },
+    /// `GET /healthz` on `listen`, exit 0 or 1 (for the container HEALTHCHECK).
+    Healthcheck {
+        /// Configuration file.
+        config: Option<PathBuf>,
+    },
+    /// Consistent snapshot via `VACUUM INTO`, pruned by `[backup]` (§5.7.3).
+    Backup {
+        /// Configuration file.
+        config: Option<PathBuf>,
+        /// Output path (default: `backups/clubpub-YYYYMMDD-HHMMSS.sqlite`
+        /// in the data dir, mode 0600).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Admin account management.
+    Admin {
+        #[command(subcommand)]
+        command: AdminCommands,
+    },
+    /// Club management (moderation, §5.11.5).
+    Club {
+        #[command(subcommand)]
+        command: ClubCommands,
+    },
+    /// Domain blocks (§5.11.5).
+    DomainBlock {
+        #[command(subcommand)]
+        command: DomainBlockCommands,
+    },
+}
+
+/// `clubpub admin …` (§5.7.1).
+///
+/// Spec: §5.7.1
+#[derive(Debug, Subcommand)]
+pub enum AdminCommands {
+    /// Creates an admin account; prompts for the password, sets
+    /// `email_verified_at` to now (no mail, pilot §4.1).
+    Create {
+        /// Email address of the admin.
+        email: String,
+    },
+}
+
+/// `clubpub club …` (§5.7.1, §5.11.5).
+///
+/// Spec: §5.7.1
+#[derive(Debug, Subcommand)]
+pub enum ClubCommands {
+    /// Creates an `active` club with key pair and account; prompts for the
+    /// password, sets `email_verified_at` to now (pilot §4.1).
+    Create {
+        /// URL slug of the club (immutable, checked against the reserved
+        /// list §5.3).
+        slug: String,
+        /// Display name.
+        #[arg(long)]
+        name: String,
+        /// Login email of the club account.
+        #[arg(long)]
+        email: String,
+        /// §5.9.6 category slug.
+        #[arg(long)]
+        category: Option<String>,
+        /// `registered` or `unregistered` (§5.14).
+        #[arg(long)]
+        legal_form: Option<String>,
+        /// Register number.
+        #[arg(long)]
+        register_nr: Option<String>,
+        /// Register court.
+        #[arg(long)]
+        register_court: Option<String>,
+    },
+    /// Sets a new password for the club's account (prompts; revokes all
+    /// sessions, §5.11.2).
+    SetPassword {
+        /// Slug of the club.
+        slug: String,
+    },
+    /// Suspends a club (`active` → `suspended`, §5.11.5).
+    Suspend {
+        /// Slug of the club.
+        slug: String,
+        /// Reason (stored as `status_reason`, shown to the club).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Unsuspends a club (`suspended` → `active`, §5.11.5).
+    Unsuspend {
+        /// Slug of the club.
+        slug: String,
+    },
+    /// Deletes a club irreversibly (§5.11.5); asks for the slug again as
+    /// confirmation.
+    Delete {
+        /// Slug of the club.
+        slug: String,
+    },
+}
+
+/// `clubpub domain-block …` (§5.11.5).
+///
+/// Spec: §5.7.1
+#[derive(Debug, Subcommand)]
+pub enum DomainBlockCommands {
+    /// Blocks a domain (plain host name, lowercased).
+    Add {
+        /// Host name, e.g. `spam.example`.
+        domain: String,
+        /// Internal reason.
+        #[arg(long)]
+        reason: String,
+        /// Optional public note.
+        #[arg(long)]
+        public_note: Option<String>,
+    },
+    /// Removes a block (restores nothing, §5.11.5).
+    Remove {
+        /// Host name.
+        domain: String,
+    },
+    /// Lists the blocked domains.
+    List,
+}
+
+/// Resolves the configuration path: the subcommand's positional `CONFIG`, else
+/// `--config`, else the top-level positional, else `config.toml`.
+///
+/// Spec: §5.7.1
+fn default_config_path(cli: &Cli) -> PathBuf {
+    cli.config_opt
+        .clone()
+        .or_else(|| cli.config.clone())
+        .unwrap_or_else(|| PathBuf::from("config.toml"))
+}
+
+/// Loads the config and opens the (migrated) database for a data command.
+///
+/// Spec: §5.7.1 (commands run against the same database as a running server)
+async fn open_db(path: &PathBuf) -> anyhow::Result<(Config, sqlx::SqlitePool)> {
+    let config = Config::load(path).with_context(|| format!("configuration {}", path.display()))?;
+    let pool = db::connect(&config.database_path()).await?;
+    // Same startup order as the server: domain guard, pre-migration backup,
+    // migrations, instance row.
+    db::startup::run(&pool, &config).await?;
+    Ok((config, pool))
+}
+
+/// Builds the federation data of a CLI command (for delivery-job effects);
+/// the running server sends them.
+///
+/// Spec: §5.7.1, §5.6
+async fn fed_data(
+    config: Config,
+    pool: sqlx::SqlitePool,
+) -> anyhow::Result<crate::federation::FedData> {
+    let state = crate::AppState::new(config, pool);
+    let federation = crate::federation::config(state).await?;
+    Ok(federation.to_request_data())
+}
+
+/// Reads a password without echo (§5.7.1).
+///
+/// Spec: §5.7.1
+fn prompt_password(prompt: &str) -> anyhow::Result<String> {
+    rpassword::prompt_password(prompt).context("read password")
+}
+
+/// Validates and hashes a prompted password (§5.11.2).
+///
+/// Spec: §5.11.2
+async fn prompt_validated_password(
+    club_name: Option<&str>,
+    slug: Option<&str>,
+    email: Option<&str>,
+) -> anyhow::Result<String> {
+    loop {
+        let password = prompt_password("Password: ")?;
+        let confirm = prompt_password("Repeat password: ")?;
+        if password != confirm {
+            eprintln!("passwords do not match, try again");
+            continue;
+        }
+        if let Err(code) = accounts::validate_password(&password, club_name, slug, email) {
+            eprintln!("password rejected ({code}), try again");
+            continue;
+        }
+        return accounts::hash_password(&password)
+            .await
+            .map_err(|err| anyhow!("{err}"));
+    }
+}
+
+/// Dispatches the parsed command line; `serve` is the default.
+///
+/// Spec: §5.7.1
+pub async fn run(cli: Cli) -> anyhow::Result<()> {
+    let default = default_config_path(&cli);
+    match cli.command {
+        None => serve(default).await,
+        Some(Commands::Serve { config }) => serve(config.unwrap_or(default)).await,
+        Some(Commands::Healthcheck { config }) => healthcheck(config.unwrap_or(default)).await,
+        Some(Commands::Backup { config, out }) => backup(config.unwrap_or(default), out).await,
+        Some(Commands::Admin {
+            command: AdminCommands::Create { email },
+        }) => admin_create(default, &email).await,
+        Some(Commands::Club { command }) => club(default, command).await,
+        Some(Commands::DomainBlock { command }) => domain_block(default, command).await,
+    }
+}
+
+/// `clubpub serve [CONFIG]` – the server (default command).
+///
+/// Spec: §5.7.1
+async fn serve(path: PathBuf) -> anyhow::Result<()> {
+    let config =
+        Config::load(&path).with_context(|| format!("configuration {}", path.display()))?;
+    let listen = config.listen;
+    let app = crate::build(config).await?;
+    crate::clock::warn_if_unsynchronized().await;
+    let inbox_worker = tokio::spawn(crate::federation::activities::run(app.federation.clone()));
+    let delivery_worker = tokio::spawn(crate::delivery::worker::run(app.federation.clone()));
+    let listener = tokio::net::TcpListener::bind(listen)
+        .await
+        .with_context(|| format!("bind to {listen}"))?;
+    tracing::info!(%listen, "ClubPub started");
+    // §5.12: ConnectInfo gives the handlers the peer address for the rate
+    // limits (X-Forwarded-For is honoured only from trusted proxies).
+    axum::serve(
+        listener,
+        app.router
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
+    inbox_worker.abort();
+    delivery_worker.abort();
+    Ok(())
+}
+
+/// SIGTERM or SIGINT (§5.7.1 graceful shutdown; drain handled in C4).
+///
+/// Spec: §5.7.1
+async fn shutdown_signal() {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut sigterm = match signal(SignalKind::terminate()) {
+        Ok(s) => s,
+        Err(err) => {
+            tracing::error!(%err, "failed to install SIGTERM handler");
+            tokio::signal::ctrl_c().await.ok();
+            return;
+        }
+    };
+    tokio::select! {
+        _ = sigterm.recv() => tracing::info!("SIGTERM received, shutting down"),
+        _ = tokio::signal::ctrl_c() => tracing::info!("SIGINT received, shutting down"),
+    }
+}
+
+/// `clubpub healthcheck [CONFIG]` – `GET /healthz` on `listen`, exit 0/1
+/// (§5.7.1; the container image has no shell).
+///
+/// Spec: §5.7.1, §5.2 (`/healthz`)
+async fn healthcheck(path: PathBuf) -> anyhow::Result<()> {
+    let config =
+        Config::load(&path).with_context(|| format!("configuration {}", path.display()))?;
+    let url = format!("http://{}/healthz", config.listen);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?;
+    let ok = client
+        .get(&url)
+        .send()
+        .await
+        .map(|r| r.status().is_success())
+        .unwrap_or(false);
+    std::process::exit(if ok { 0 } else { 1 });
+}
+
+/// `clubpub backup [CONFIG] [--out PATH]` – `VACUUM INTO` a consistent
+/// snapshot (works while the server runs, WAL) and prune by
+/// `[backup] keep_daily`/`keep_weekly` (§5.7.3, §5.7.5: backups contain
+/// private keys, so the directory is 0700 and the file 0600).
+///
+/// Spec: §5.7.1, §5.7.3, §5.7.5
+async fn backup(path: PathBuf, out: Option<PathBuf>) -> anyhow::Result<()> {
+    let (config, pool) = open_db(&path).await?;
+    let dir = config.backup_dir();
+    tokio::fs::create_dir_all(&dir).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).await?;
+    }
+    let target = match out {
+        Some(p) => p,
+        None => {
+            let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+            dir.join(format!("clubpub-{stamp}.sqlite"))
+        }
+    };
+    let target_str = target
+        .to_str()
+        .ok_or_else(|| anyhow!("backup path is not UTF-8"))?
+        // Escape single quotes for the SQL string literal.
+        .replace('\'', "''");
+    sqlx::query(sqlx::AssertSqlSafe(format!("VACUUM INTO '{target_str}'")))
+        .execute(&pool)
+        .await
+        .context("VACUUM INTO")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).await?;
+    }
+    println!("backup written to {}", target.display());
+    let pruned = prune_backups(&dir, &config).await?;
+    println!("pruned {pruned} old backup(s)");
+    Ok(())
+}
+
+/// Prunes `clubpub-YYYYMMDD-HHMMSS.sqlite` files in `dir`: the newest per
+/// calendar day is kept for `keep_daily` days, the newest per ISO week for
+/// `keep_weekly` weeks (§5.7.3). Pre-migration backups (`pre-migrate-*`)
+/// are upgrade safety nets and are not pruned.
+///
+/// Spec: §5.7.3, §5.7.5
+async fn prune_backups(dir: &std::path::Path, config: &Config) -> anyhow::Result<u64> {
+    let mut entries = tokio::fs::read_dir(dir).await?;
+    let mut backups: Vec<(chrono::NaiveDateTime, PathBuf)> = Vec::new();
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(stamp) = name
+            .strip_prefix("clubpub-")
+            .and_then(|rest| rest.strip_suffix(".sqlite"))
+        else {
+            continue;
+        };
+        let Some(ts) = chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%d-%H%M%S").ok() else {
+            continue;
+        };
+        backups.push((ts, entry.path()));
+    }
+    backups.sort_by_key(|(ts, _)| *ts);
+    backups.reverse(); // newest first
+    let newest = backups.first().map(|(ts, _)| ts.date());
+    let mut keep: Vec<PathBuf> = Vec::new();
+    let mut seen_days: Vec<chrono::NaiveDate> = Vec::new();
+    let mut seen_weeks: Vec<chrono::IsoWeek> = Vec::new();
+    for (ts, path) in &backups {
+        let day = ts.date();
+        let week = day.iso_week();
+        let day_rank = seen_days.iter().filter(|d| **d >= day).count();
+        let week_rank = seen_weeks.iter().filter(|w| **w >= week).count();
+        let keep_day = day_rank < config.backup.keep_daily as usize;
+        let keep_week = week_rank < config.backup.keep_weekly as usize;
+        if keep_day || keep_week {
+            keep.push(path.clone());
+            if !seen_days.contains(&day) {
+                seen_days.push(day);
+            }
+            if !seen_weeks.contains(&week) {
+                seen_weeks.push(week);
+            }
+        }
+    }
+    let _ = newest;
+    let mut pruned = 0u64;
+    for (_, path) in &backups {
+        if !keep.contains(path) {
+            tokio::fs::remove_file(path).await?;
+            pruned += 1;
+        }
+    }
+    Ok(pruned)
+}
+
+/// `clubpub admin create <email>` (§5.7.1): admin account, verified, password
+/// prompted; audit entry `admin create` with `detail = "cli"` (§5.11.5).
+///
+/// Spec: §5.7.1, §5.11.5, §4.1
+async fn admin_create(path: PathBuf, email: &str) -> anyhow::Result<()> {
+    let (config, pool) = open_db(&path).await?;
+    if accounts::find_account_by_email(&pool, email)
+        .await?
+        .is_some()
+    {
+        return Err(anyhow!("an account with this email already exists"));
+    }
+    let hash = prompt_validated_password(None, None, Some(email)).await?;
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let account = accounts::create_account(&pool, None, email, &hash, true, Some(&now))
+        .await
+        .context("create admin account")?;
+    db::audit::log(&pool, Some(account.id), "admin create", Some(email), "cli").await?;
+    let _ = config;
+    println!(
+        "admin account {} created (id {})",
+        account.email, account.id
+    );
+    Ok(())
+}
+
+/// `clubpub club …` (§5.7.1, §5.11.5).
+///
+/// Spec: §5.7.1
+async fn club(path: PathBuf, command: ClubCommands) -> anyhow::Result<()> {
+    let (config, pool) = open_db(&path).await?;
+    match command {
+        ClubCommands::Create {
+            slug,
+            name,
+            email,
+            category,
+            legal_form,
+            register_nr,
+            register_court,
+        } => {
+            let slug = slug.to_lowercase();
+            if config.reserved_slugs().contains(&slug) {
+                return Err(anyhow!("slug {slug:?} is reserved (§5.3)"));
+            }
+            if accounts::find_account_by_email(&pool, &email)
+                .await?
+                .is_some()
+            {
+                return Err(anyhow!("an account with this email already exists"));
+            }
+            let hash = prompt_validated_password(Some(&name), Some(&slug), Some(&email)).await?;
+            let keys =
+                crate::federation::actors::generate_keypair().map_err(|err| anyhow!("{err}"))?;
+            let new = NewClub {
+                slug: &slug,
+                name: &name,
+                status: "active",
+                summary: None,
+                category: category.as_deref(),
+                legal_form: legal_form.as_deref(),
+                register_nr: register_nr.as_deref(),
+                register_court: register_court.as_deref(),
+                website: None,
+                street: None,
+                postal_code: None,
+                locality: None,
+                lat: None,
+                lon: None,
+                keys: &keys,
+            };
+            let club = db::actors::insert_club(&pool, &config, &new)
+                .await
+                .context("create club")?;
+            // Pilot (§4.1): the club is active immediately.
+            sqlx::query("UPDATE actor SET approved_at = ? WHERE id = ?")
+                .bind(chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string())
+                .bind(club.id)
+                .execute(&pool)
+                .await?;
+            let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+            let account =
+                accounts::create_account(&pool, Some(club.id), &email, &hash, false, Some(&now))
+                    .await
+                    .context("create club account")?;
+            db::audit::log(&pool, Some(account.id), "club create", Some(&slug), "cli").await?;
+            println!(
+                "club {slug} created (actor id {}, account id {})",
+                club.id, account.id
+            );
+            Ok(())
+        }
+        ClubCommands::SetPassword { slug } => {
+            let account = account_of_club(&pool, &slug).await?;
+            let hash = prompt_validated_password(None, Some(&slug), Some(&account.email)).await?;
+            // Revokes all sessions (§5.11.2).
+            accounts::set_password(&pool, account.id, &hash, None).await?;
+            db::audit::log(
+                &pool,
+                Some(account.id),
+                "club set-password",
+                Some(&slug),
+                "cli",
+            )
+            .await?;
+            println!("password of {slug} changed; all sessions revoked");
+            Ok(())
+        }
+        ClubCommands::Suspend { slug, reason } => {
+            let data = fed_data(config, pool).await?;
+            crate::domain::moderation::suspend_club(&data, &slug, &reason)
+                .await
+                .map_err(|err| anyhow!("{err}"))?;
+            println!("club {slug} suspended");
+            Ok(())
+        }
+        ClubCommands::Unsuspend { slug } => {
+            let data = fed_data(config, pool).await?;
+            crate::domain::moderation::unsuspend_club(&data, &slug)
+                .await
+                .map_err(|err| anyhow!("{err}"))?;
+            println!("club {slug} unsuspended");
+            Ok(())
+        }
+        ClubCommands::Delete { slug } => {
+            let confirm =
+                prompt_password(&format!("Type the slug {slug} again to confirm deletion: "))?;
+            if confirm != slug {
+                return Err(anyhow!("confirmation does not match, aborted"));
+            }
+            let data = fed_data(config, pool).await?;
+            crate::domain::moderation::delete_club(&data, &slug)
+                .await
+                .map_err(|err| anyhow!("{err}"))?;
+            println!("club {slug} deleted (slug reserved)");
+            Ok(())
+        }
+    }
+}
+
+/// Finds the account of a club by slug.
+///
+/// Spec: §5.7.1
+async fn account_of_club(
+    pool: &sqlx::SqlitePool,
+    slug: &str,
+) -> anyhow::Result<crate::db::models::Account> {
+    let actor = db::actors::find_actor_by_slug(pool, slug)
+        .await?
+        .ok_or_else(|| anyhow!("no club with slug {slug:?}"))?;
+    accounts::find_account_by_id(
+        pool,
+        sqlx::query_scalar("SELECT id FROM account WHERE actor_id = ?")
+            .bind(actor.id)
+            .fetch_one(pool)
+            .await?,
+    )
+    .await?
+    .ok_or_else(|| anyhow!("club {slug:?} has no account"))
+}
+
+/// `clubpub domain-block …` (§5.7.1, §5.11.5).
+///
+/// Spec: §5.7.1
+async fn domain_block(path: PathBuf, command: DomainBlockCommands) -> anyhow::Result<()> {
+    let (config, pool) = open_db(&path).await?;
+    let data = fed_data(config, pool).await?;
+    match command {
+        DomainBlockCommands::Add {
+            domain,
+            reason,
+            public_note,
+        } => {
+            crate::domain::moderation::block_domain(
+                &data,
+                &domain,
+                &reason,
+                public_note.as_deref(),
+            )
+            .await
+            .map_err(|err| anyhow!("{err}"))?;
+            println!("domain {domain} blocked");
+            Ok(())
+        }
+        DomainBlockCommands::Remove { domain } => {
+            crate::domain::moderation::unblock_domain(&data, &domain)
+                .await
+                .map_err(|err| anyhow!("{err}"))?;
+            println!("domain {domain} unblocked");
+            Ok(())
+        }
+        DomainBlockCommands::List => {
+            let rows = crate::domain::moderation::list_domain_blocks(&data.db).await?;
+            for (domain, reason, public_note, created_at) in rows {
+                println!(
+                    "{domain}\t{reason}\t{}\t{created_at}",
+                    public_note.unwrap_or_default()
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::moderation::normalize_domain;
+
+    #[test]
+    fn normalize_domain_accepts_plain_hosts_only() {
+        assert_eq!(normalize_domain("Spam.Example").unwrap(), "spam.example");
+        assert!(normalize_domain("https://spam.example").is_err());
+        assert!(normalize_domain("spam.example/path").is_err());
+        assert!(normalize_domain("").is_err());
+    }
+
+    #[tokio::test]
+    async fn prune_backups_keeps_daily_and_weekly() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            domain: "vereine.example".to_owned(),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            data_dir: dir.path().to_owned(),
+            admin_email: "admin@vereine.example".to_owned(),
+            debug: false,
+            instance: Default::default(),
+            web: Default::default(),
+            smtp: None,
+            limits: Default::default(),
+            backup: crate::config::BackupConfig {
+                dir: PathBuf::from("."),
+                keep_daily: 2,
+                keep_weekly: 1,
+            },
+        };
+        // Three backups on two days; keep_daily = 2 → all three (two days).
+        for stamp in ["20261210-010000", "20261211-010000", "20261211-020000"] {
+            tokio::fs::write(dir.path().join(format!("clubpub-{stamp}.sqlite")), b"x")
+                .await
+                .unwrap();
+        }
+        // A pre-migration backup is never pruned (§5.7.5).
+        tokio::fs::write(
+            dir.path().join("pre-migrate-1-20261212-000000.sqlite"),
+            b"x",
+        )
+        .await
+        .unwrap();
+        let pruned = prune_backups(dir.path(), &config).await.unwrap();
+        assert_eq!(pruned, 0);
+        // keep_daily = 1 → only the newest day survives (2 files of that day:
+        // one per day rule keeps newest per day, so both of 20261211? no –
+        // one per day → 1 file of 20261211 + weekly rule).
+        let mut config = config.clone();
+        config.backup.keep_daily = 1;
+        config.backup.keep_weekly = 0;
+        let pruned = prune_backups(dir.path(), &config).await.unwrap();
+        assert_eq!(pruned, 2, "the older day and the older same-day file go");
+        let left = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(left.len(), 2, "{left:?}"); // newest backup + pre-migrate
+        assert!(left.iter().any(|n| n == "clubpub-20261211-020000.sqlite"));
+        assert!(left.iter().any(|n| n.starts_with("pre-migrate-")));
+    }
+}

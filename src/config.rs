@@ -39,6 +39,9 @@ pub struct Config {
     /// Optional `[limits]` section (defaults per spec §5.7.2).
     #[serde(default)]
     pub limits: LimitsConfig,
+    /// Optional `[backup]` section (defaults per spec §5.7.2).
+    #[serde(default)]
+    pub backup: BackupConfig,
 }
 
 /// `[instance]` section: metadata of the instance. The defaults are neutral
@@ -173,6 +176,31 @@ impl Default for LimitsConfig {
                 IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
                 IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
             ],
+        }
+    }
+}
+
+/// `[backup]` section: where `clubpub backup` writes its snapshots and how
+/// long they are kept (§5.7.3, §5.7.5 – backups contain private keys).
+///
+/// Spec: §5.7.2 Configuration
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct BackupConfig {
+    /// Backup directory, relative to `data_dir` (created with mode 0700).
+    pub dir: PathBuf,
+    /// Newest backup per calendar day is kept this many days.
+    pub keep_daily: u32,
+    /// Newest backup per ISO week is kept this many weeks.
+    pub keep_weekly: u32,
+}
+
+impl Default for BackupConfig {
+    fn default() -> Self {
+        Self {
+            dir: PathBuf::from("backups"),
+            keep_daily: 14,
+            keep_weekly: 8,
         }
     }
 }
@@ -357,6 +385,18 @@ impl Config {
     /// Path of the SQLite database.
     pub fn database_path(&self) -> PathBuf {
         self.data_dir.join(DATABASE_FILE)
+    }
+
+    /// Backup directory (`[backup] dir`, relative to `data_dir`; §5.7.5:
+    /// created with mode 0700, files 0600 – backups contain private keys).
+    ///
+    /// Spec: §5.7.2, §5.7.5
+    pub fn backup_dir(&self) -> PathBuf {
+        if self.backup.dir.is_absolute() {
+            self.backup.dir.clone()
+        } else {
+            self.data_dir.join(&self.backup.dir)
+        }
     }
 
     /// Base URL of the backend (`https://domain`, `http://domain` in debug

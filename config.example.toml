@@ -60,6 +60,15 @@ delivery_per_host = 2           # per remote host (§5.6)
 inbox_per_minute_per_ip = 60    # inbox POSTs per client IP, then 429 (§5.12)
 trusted_proxies = ["127.0.0.1", "::1"]
 
+# Optional [backup] section; the values shown are the defaults (spec §5.7.2).
+# `clubpub backup` writes VACUUM INTO snapshots here (dir mode 0700, file mode
+# 0600 – backups contain the private keys, §5.7.5) and prunes them by
+# keep_daily/keep_weekly (§5.7.3).
+[backup]
+dir = "backups"        # relative to data_dir
+keep_daily = 14        # newest backup per day kept this many days
+keep_weekly = 8        # newest backup per ISO week kept this many weeks
+
 # Optional: SMTP for email (e.g. approval notices). Without this section no email is sent.
 # [smtp]
 # host = "smtp.example.org"

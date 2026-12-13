@@ -51,6 +51,7 @@ pub fn base_config(data_dir: impl Into<std::path::PathBuf>) -> Config {
         web: pilot_web_config(),
         smtp: None,
         limits: Default::default(),
+        backup: Default::default(),
     }
 }
 
@@ -97,6 +98,7 @@ pub fn neutral_config(data_dir: impl Into<std::path::PathBuf>) -> Config {
         web: Default::default(),
         smtp: None,
         limits: Default::default(),
+        backup: Default::default(),
     }
 }
 

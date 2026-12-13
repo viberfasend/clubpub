@@ -193,6 +193,7 @@ mod tests {
             web: Default::default(),
             smtp: None,
             limits: Default::default(),
+            backup: Default::default(),
         };
         (dir, pool, config)
     }
