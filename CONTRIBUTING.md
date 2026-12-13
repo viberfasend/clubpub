@@ -101,11 +101,44 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-CI runs the same checks plus a licence and advisory check
-([`cargo deny`](deny.toml)). New dependencies must have a licence compatible
-with AGPL-3.0 ([ADR 0003](docs/adr/0003-license-agpl.md)). For first-time
-contributors a maintainer has to approve the CI run first – that is a GitHub
-safety default, not a judgement of your PR.
+CI runs the same checks plus the ones below. New dependencies must have a
+licence compatible with AGPL-3.0 ([ADR 0003](docs/adr/0003-license-agpl.md)).
+
+## What CI checks and how to run it locally
+
+| Check (job name) | Workflow | Run locally |
+|---|---|---|
+| `rustfmt` | `ci.yml` | `cargo fmt --all --check` |
+| `clippy` | `ci.yml` | `cargo clippy --all-targets --locked -- -D warnings` |
+| `test` | `ci.yml` | `cargo test --locked` |
+| `licences and advisories` | `ci.yml` | `cargo deny check` ([`deny.toml`](deny.toml)) |
+| `hidden characters and lockfile` | `ci.yml` | `python3 scripts/check-hidden-chars.py` and `cargo metadata --locked --format-version 1 >/dev/null` |
+| `actionlint`, `zizmor` | `workflow-lint.yml` | `actionlint` and `uvx zizmor@1.33.1 .` (only when you touch `.github/`) |
+| `dependency review` | `dependency-review.yml` | – (GitHub service; `cargo deny check` covers the same ground) |
+| `CodeQL (rust)`, `CodeQL (actions)` | `codeql.yml` | – (results under *Security → Code scanning*) |
+| Scorecard | `scorecard.yml` | – (runs on `main` and weekly only) |
+
+- **`Cargo.lock` is committed** and every build uses `--locked`: if you change
+  dependencies, commit the updated lock file.
+- **Hidden characters:** the check fails on Unicode bidirectional controls
+  ("Trojan Source", CVE-2021-42574), zero-width and other invisible
+  characters, a byte order mark that is not at the start of a file, Unicode
+  tag characters, runs of variation selectors, stray control characters and
+  invalid UTF-8. Umlauts, typographic punctuation and emoji are fine. If you
+  really need such a character, write it as an escape (`"\u{200b}"`). Use
+  `--changed origin/main` to check only your changed files; the script's own
+  tests run with `python3 -m unittest discover -s scripts/tests`.
+- **Dependency review** fails a pull request that adds a dependency with a
+  known vulnerability or a licence outside the list in `deny.toml`.
+
+**Pull requests from forks.** Workflows for pull requests from external
+contributors only start after a maintainer approves the run (repository
+policy for all outside contributors), so a first CI result may take a while –
+that is a safety default, not a judgement of your PR.
+The workflows use the `pull_request` trigger: your code runs with a read-only
+token and no secrets. Actions are pinned to full commit SHAs and updated by
+Dependabot; a new push to a pull request cancels its runs still in progress,
+and every job has a timeout. Changes to `.github/workflows/` get extra review.
 
 - **Language:** English for code, comments, docs and commit messages;
   user-facing text in the web interface is German

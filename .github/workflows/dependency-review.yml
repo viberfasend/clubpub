@@ -1,0 +1,51 @@
+# Blocks pull requests that add dependencies with known vulnerabilities or
+# with a licence that is not compatible with AGPL-3.0-only (ADR 0003).
+# The licence list mirrors deny.toml; cargo deny (CI job "licences and
+# advisories") remains the authoritative check for the whole tree.
+name: Dependency review
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-review:
+    name: dependency review
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: low
+          fail-on-scopes: runtime, development, unknown
+          # Same list as [licenses] allow in deny.toml.
+          allow-licenses: >-
+            AGPL-3.0-only, AGPL-3.0-or-later, GPL-3.0-only, GPL-3.0-or-later,
+            Apache-2.0, Apache-2.0 WITH LLVM-exception, MIT, MIT-0,
+            BSD-2-Clause, BSD-3-Clause, ISC, Zlib, 0BSD, CC0-1.0,
+            Unicode-3.0, Unicode-DFS-2016, MPL-2.0, BSL-1.0,
+            CDLA-Permissive-2.0
+          # Crates that declare deprecated SPDX ids ("AGPL-3.0", "GPL-3.0");
+          # clarified in deny.toml ([[licenses.clarify]]).
+          allow-dependencies-licenses: >-
+            pkg:cargo/activitypub_federation,
+            pkg:cargo/http-signature-normalization,
+            pkg:cargo/http-signature-normalization-reqwest,
+            pkg:cargo/activitystreams-kinds
+          # RUSTSEC-2023-0071 (rsa, Marvin attack): no fixed release; ignored
+          # in deny.toml with a reason, tracked in docs/tasks.md.
+          allow-ghsas: GHSA-c38w-74pg-36hr, GHSA-4grx-2x9w-596c
+          # Comments need pull-requests: write, which fork PRs never get;
+          # the summary is in the job summary instead.
+          comment-summary-in-pr: never
+        # TEMPORARY: the repository's dependency graph is disabled, so the
+        # dependency-review API answers 403 and this step cannot pass. Remove
+        # `continue-on-error` once Settings > Code security > Dependency
+        # graph is enabled. Until then `cargo deny` is the blocking check.
+        continue-on-error: true
