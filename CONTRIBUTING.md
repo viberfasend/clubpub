@@ -140,6 +140,12 @@ token and no secrets. Actions are pinned to full commit SHAs and updated by
 Dependabot; a new push to a pull request cancels its runs still in progress,
 and every job has a timeout. Changes to `.github/workflows/` get extra review.
 
+**Runners.** Pull requests (from forks and from branches) run on free
+GitHub-hosted runners (`ubuntu-latest`). Pushes to `main` run the Rust jobs on
+faster [Blacksmith](https://www.blacksmith.sh/) runners, and release tags build
+the binaries there; job names and steps are identical, so results are the
+same. Pull request jobs are never routed to Blacksmith.
+
 - **Language:** English for code, comments, docs and commit messages;
   user-facing text in the web interface is German
   ([ADR 0008](docs/adr/0008-english-as-repository-language.md)).
