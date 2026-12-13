@@ -25,3 +25,9 @@
 - Before every commit: `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`,
   `cargo test`.
 - Small, self-contained commits.
+- Every change goes through a branch and a pull request; never push to `main`
+  directly (it is protected). Do not merge your own PRs. Commits are signed off
+  (`git commit -s`, DCO, see CONTRIBUTING.md).
+- Changes to `.github/workflows/`, `build.rs`, dependencies or the
+  security-sensitive code listed in `docs/maintainers/pr-review.md` need an
+  explicit reason in the PR.
