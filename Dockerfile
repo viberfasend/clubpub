@@ -25,6 +25,10 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 COPY --from=build /src/target/release/clubpub /clubpub
 USER 65534:65534
 EXPOSE 8080
+# Data volume: clubpub.sqlite (+wal/shm), backups/, terms.md (§5.7)
 VOLUME ["/data"]
+# Healthcheck via the binary itself – the image has no shell (§5.7.1).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/clubpub", "healthcheck", "/config.toml"]
 ENTRYPOINT ["/clubpub"]
 CMD ["/config.toml"]
