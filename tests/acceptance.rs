@@ -2551,31 +2551,319 @@ async fn ac25_content_is_sanitized_and_limited() {
     todo!("write together with the feature (spec §5.11.4)");
 }
 
-/// AC-26: A suspended club answers 410, is hidden, gets no deliveries, federates nothing; unsuspend restores.
+/// AC-26: a suspended club answers `403` (AS2) / is hidden from WebFinger,
+/// API and feeds, gets no new deliveries and federates nothing; unsuspend
+/// restores everything. Driven through the CLI domain functions (§4.1).
 ///
-/// Spec: §5.8 AC-26, §5.11.5
+/// Spec: §5.8 AC-26, §5.11.5, §5.2
 #[tokio::test]
-#[ignore = "spec §5.8 AC-26 – F-08 suspension not built yet"]
 async fn ac26_suspended_club_is_hidden_and_not_federated() {
-    todo!("write together with the feature (spec §5.11.5)");
+    let app = common::app().await;
+    let club_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.insert_event(club_id, "uuid-1", "Sommerfest 2027", "2027-06-12T15:00:00Z")
+        .await;
+    sqlx::query(
+        "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, follow_activity_id)
+         VALUES (?, 'https://mastodon.example/users/alice', 'https://mastodon.example/users/alice/inbox', 'https://mastodon.example/follows/1')",
+    )
+    .bind(club_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    // A pending delivery job exists (e.g. from an event create).
+    sqlx::query(
+        "INSERT INTO delivery_job (actor_id, activity_id, inbox_url, host, payload)
+         VALUES (?, 'https://vereine.example/e/uuid-1#create', 'https://mastodon.example/users/alice/inbox', 'mastodon.example', '{}')",
+    )
+    .bind(club_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let data = app.federation.to_request_data();
+
+    // Suspend (CLI path, §5.11.5).
+    let suspended =
+        clubpub::domain::moderation::suspend_club(&data, "tv-musterdorf", "court order")
+            .await
+            .unwrap();
+    assert_eq!(suspended.status, "suspended");
+    assert_eq!(suspended.status_reason.as_deref(), Some("court order"));
+
+    // AS2 → 403 (no Tombstone, revision 3), browser → 303 unchanged.
+    let r = app
+        .request(
+            Request::get("/v/tv-musterdorf")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    // WebFinger → 404.
+    let r = app
+        .get("/.well-known/webfinger?resource=acct:tv-musterdorf@vereine.example")
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    // Hidden from the API list and the map.
+    let doc = common::body_json(app.get("/api/v1/clubs").await).await;
+    assert_eq!(doc["total"], 0);
+    let map = common::body_json(app.get("/map.geojson").await).await;
+    assert_eq!(map["features"].as_array().unwrap().len(), 0);
+    // No new deliveries: the pending job is not due for the worker (§5.11.5).
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let due = clubpub::db::queue::list_due_jobs(&app.state.db, &now, 100)
+        .await
+        .unwrap();
+    assert!(due.is_empty(), "suspended club gets no deliveries");
+
+    // Unsuspend restores everything (no replay needed).
+    let active = clubpub::domain::moderation::unsuspend_club(&data, "tv-musterdorf")
+        .await
+        .unwrap();
+    assert_eq!(active.status, "active");
+    assert!(active.status_reason.is_none());
+    let r = app
+        .request(
+            Request::get("/v/tv-musterdorf")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let due = clubpub::db::queue::list_due_jobs(&app.state.db, &now, 100)
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 1, "pending job is due again after unsuspend");
 }
 
-/// AC-27: Deleting a club sends Delete{Group}, purges data, keeps the slug reserved.
+/// AC-27: deleting a club sends `Delete{Group}` (Tombstone) to club and
+/// relay followers, purges events/notes/followers/account/sessions, keeps
+/// the slug reserved (`410`).
 ///
 /// Spec: §5.8 AC-27, §5.11.5
 #[tokio::test]
-#[ignore = "spec §5.8 AC-27 – F-08 club deletion not built yet"]
 async fn ac27_deleted_club_sends_delete_group_and_reserves_slug() {
-    todo!("write together with the feature (spec §5.11.5)");
+    let app = common::app().await;
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.insert_event(club_id, "uuid-1", "Sommerfest 2027", "2027-06-12T15:00:00Z")
+        .await;
+    app.insert_account(
+        Some(club_id),
+        "vorstand@musterdorf.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, follow_activity_id)
+         VALUES (?, 'https://mastodon.example/users/alice', 'https://mastodon.example/users/alice/inbox', 'https://mastodon.example/follows/1')",
+    )
+    .bind(club_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let relay = clubpub::db::actors::find_actor_by_slug(&app.state.db, "relay")
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, follow_activity_id)
+         VALUES (?, 'https://mobilizon.example/relay', 'https://mobilizon.example/relay/inbox', 'https://mobilizon.example/follows/1')",
+    )
+    .bind(relay.id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let data = app.federation.to_request_data();
+
+    clubpub::domain::moderation::delete_club(&data, "tv-musterdorf")
+        .await
+        .unwrap();
+
+    // Actor row stays with status deleted (slug reserved).
+    let actor = clubpub::db::actors::find_actor_by_slug(&app.state.db, "tv-musterdorf")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(actor.status, "deleted");
+    // AS2 → 410 with Tombstone; WebFinger → 404.
+    let r = app
+        .request(
+            Request::get("/v/tv-musterdorf")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::GONE);
+    let body = common::body_json(r).await;
+    assert_eq!(body["type"], "Tombstone");
+    assert_eq!(body["formerType"], "Group");
+    let r = app
+        .get("/.well-known/webfinger?resource=acct:tv-musterdorf@vereine.example")
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    // Delete{Group} delivery jobs to the club follower and the relay follower.
+    let jobs: Vec<(String, String)> = sqlx::query_as(
+        "SELECT activity_id, payload FROM delivery_job WHERE actor_id = ? ORDER BY id",
+    )
+    .bind(club_id)
+    .fetch_all(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(jobs.len(), 2, "club follower + relay follower");
+    for (activity_id, payload) in &jobs {
+        assert!(activity_id.contains("#delete-"), "{activity_id}");
+        assert!(payload.contains("\"Delete\""), "{payload}");
+        assert!(payload.contains("Tombstone"), "{payload}");
+    }
+    let inboxes: Vec<(String,)> =
+        sqlx::query_as("SELECT inbox_url FROM delivery_job WHERE actor_id = ? ORDER BY id")
+            .bind(club_id)
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+    assert!(inboxes.iter().any(|(i,)| i.contains("mastodon.example")));
+    assert!(inboxes.iter().any(|(i,)| i.contains("mobilizon.example")));
+
+    // Purged: the club's events, notes, followers, its account and sessions.
+    let counts: Vec<(i64,)> = vec![
+        sqlx::query_as("SELECT COUNT(*) FROM event WHERE actor_id = ?")
+            .bind(club_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap(),
+        sqlx::query_as("SELECT COUNT(*) FROM note WHERE actor_id = ?")
+            .bind(club_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap(),
+        sqlx::query_as("SELECT COUNT(*) FROM follower WHERE local_actor_id = ?")
+            .bind(club_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap(),
+        sqlx::query_as("SELECT COUNT(*) FROM account WHERE actor_id = ?")
+            .bind(club_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap(),
+        sqlx::query_as("SELECT COUNT(*) FROM session")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap(),
+    ];
+    for (n,) in &counts {
+        assert_eq!(*n, 0, "purged");
+    }
 }
 
-/// AC-28: A domain block rejects inbound, stops deliveries, removes followers; admin actions are audited.
+/// AC-28: a domain block rejects inbound (`403`), fails pending deliveries
+/// to the host, removes its followers and inbox items; the actions are in
+/// the audit log with `detail = 'cli'`.
 ///
 /// Spec: §5.8 AC-28, §5.11.5
 #[tokio::test]
-#[ignore = "spec §5.8 AC-28 – F-08 domain blocks not built yet"]
 async fn ac28_domain_block_and_audit_log() {
-    todo!("write together with the feature (spec §5.11.5)");
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    sqlx::query(
+        "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, follow_activity_id)
+         VALUES (?, 'http://spam.example/users/bob', 'http://spam.example/users/bob/inbox', 'http://spam.example/follows/1')",
+    )
+    .bind(club_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO delivery_job (actor_id, activity_id, inbox_url, host, payload)
+         VALUES (?, 'https://vereine.example/e/uuid-1#create', 'http://spam.example/users/bob/inbox', 'spam.example', '{}')",
+    )
+    .bind(club_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO inbox_queue (activity_json, target_actor_id) VALUES ('{\"id\":\"http://spam.example/activities/1\",\"type\":\"Follow\",\"actor\":\"http://spam.example/users/bob\"}', ?)",
+    )
+    .bind(club_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let data = app.federation.to_request_data();
+
+    clubpub::domain::moderation::block_domain(&data, "Spam.Example", "spam", Some("public note"))
+        .await
+        .unwrap();
+
+    // Inbound from the domain (or a subdomain) → 403 at the pipeline pre-check.
+    assert!(
+        clubpub::db::blocks::domain_blocked(&app.state.db, "spam.example")
+            .await
+            .unwrap()
+    );
+    assert!(
+        clubpub::db::blocks::domain_blocked(&app.state.db, "sub.spam.example")
+            .await
+            .unwrap()
+    );
+    let r = app
+        .request(
+            Request::post("/v/tv-musterdorf/inbox")
+                .header(header::CONTENT_TYPE, ACTIVITY_JSON)
+                .body(Body::from(
+                    r#"{"id":"http://spam.example/activities/9","type":"Follow","actor":"http://spam.example/users/bob","object":"https://vereine.example/v/tv-musterdorf"}"#,
+                ))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN, "blocked domain → 403");
+
+    // Pending delivery job to the host is failed; follower and inbox item gone.
+    let (status,): (String,) =
+        sqlx::query_as("SELECT status FROM delivery_job WHERE host = 'spam.example'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(status, "failed");
+    let (followers,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM follower")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(followers, 0);
+    let (items,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM inbox_queue")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(items, 0);
+
+    // Audit log: the block with detail 'cli'.
+    let entries: Vec<(String, Option<String>, String)> =
+        sqlx::query_as("SELECT action, target, detail FROM audit_log ORDER BY id")
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+    assert!(entries
+        .iter()
+        .any(|(a, t, d)| a == "block" && t.as_deref() == Some("spam.example") && d == "cli"));
+
+    // Unblock restores nothing but allows again.
+    clubpub::domain::moderation::unblock_domain(&data, "spam.example")
+        .await
+        .unwrap();
+    assert!(
+        !clubpub::db::blocks::domain_blocked(&app.state.db, "spam.example")
+            .await
+            .unwrap()
+    );
 }
 
 /// AC-29: Visitor reports are stored without IP; incoming Flag creates a federation report.

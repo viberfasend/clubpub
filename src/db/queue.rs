@@ -147,10 +147,13 @@ pub async fn list_due_jobs(
     now: &str,
     limit: i64,
 ) -> Result<Vec<DeliveryJob>, sqlx::Error> {
+    // §5.11.5: a suspended club gets no new deliveries (its pending jobs wait;
+    // unsuspend resumes them – no replay needed). Deleted clubs keep their
+    // rows so the `Delete{Group}` jobs can still go out.
     sqlx::query_as::<_, DeliveryJob>(
-        "SELECT * FROM delivery_job
-         WHERE status = 'pending' AND next_attempt_at <= ?
-         ORDER BY id LIMIT ?",
+        "SELECT j.* FROM delivery_job j JOIN actor a ON a.id = j.actor_id
+         WHERE j.status = 'pending' AND j.next_attempt_at <= ? AND a.status != 'suspended'
+         ORDER BY j.id LIMIT ?",
     )
     .bind(now)
     .bind(limit)
