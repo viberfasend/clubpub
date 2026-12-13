@@ -18,13 +18,13 @@ the pilot defers are marked *(MVP)*.
 | P3 | Announcements (`note`), `GET /n/{uuid}`; `Update{Group}` | §5.4.4, §5.4.1 | AC-18 (rest) |
 | P4 | Categories, `/map.geojson`, iCal, RSS | §5.9 | AC-07, AC-08 |
 | P5 | SSRF with DNS check, rate limits, clock warning | §5.12 | – (unit + integration tests: `tests/ratelimit.rs`) |
-| P6 | API skeleton, OpenAPI (utoipa), errors, paging, public endpoints, search | §5.10.1, §5.10.3, §5.10.5, §5.10.6 | AC-17 (done) |
-| P7 | Accounts without registration: `account`, `session`, Argon2id, login/logout/me, lockout, CSRF; club endpoints (profile, events, notes, password, export) – done; location rules | §5.10.2, §5.11.2, §5.11.6, §5.13 | AC-20, AC-21, AC-22, AC-23, AC-24 (all enabled) |
-| P8 | CLI subcommands (`serve`/`healthcheck`/`backup`/`admin create`/`club …`/`domain-block …`), audit log, moderation effects, `[legal]` + terms, retention job, graceful shutdown – done (reports/Flag/admin API deferred, §4.1) | §5.7.1, §5.11.5, §5.13 | AC-26, AC-27, AC-28 (enabled) |
-| P9 | Container image (HEALTHCHECK, non-root), release workflow (musl x86_64/aarch64, GHCR multi-arch), `deploy/` files, `docs/install.md` – done | §5.7.4, §5.7.5 | AC-10 (enabled; stopwatch run manual) |
+| P6 ([#12](https://github.com/viberfasend/clubpub/issues/12)) | API skeleton, OpenAPI (utoipa), errors, paging, public endpoints, search | §5.10.1, §5.10.3, §5.10.5, §5.10.6 | AC-17 (done) |
+| P7 ([#13](https://github.com/viberfasend/clubpub/issues/13)) | Accounts without registration: `account`, `session`, Argon2id, login/logout/me, lockout, CSRF; club endpoints (profile, events, notes, password, export) – done; location rules | §5.10.2, §5.11.2, §5.11.6, §5.13 | AC-20, AC-21, AC-22, AC-23, AC-24 (all enabled) |
+| P8 ([#14](https://github.com/viberfasend/clubpub/issues/14)) | CLI subcommands (`serve`/`healthcheck`/`backup`/`admin create`/`club …`/`domain-block …`), audit log, moderation effects, `[legal]` + terms, retention job, graceful shutdown – done (reports/Flag/admin API deferred, §4.1) | §5.7.1, §5.11.5, §5.13 | AC-26, AC-27, AC-28 (enabled) |
+| P9 ([#15](https://github.com/viberfasend/clubpub/issues/15)) | Container image (HEALTHCHECK, non-root), release workflow (musl x86_64/aarch64, GHCR multi-arch), `deploy/` files, `docs/install.md` – done | §5.7.4, §5.7.5 | AC-10 (enabled; stopwatch run manual) |
 | P10 | Release automation: Conventional Commit PR title check, release-plz release PR and tag, release notes from the tag's CHANGELOG section (ADR 0018) – done; open: owner setup (release App, ruleset bypass, required check `pr title`) and the hand-made first tag `v0.1.0` (`docs/maintainers/releasing.md`) | §5.7.5 | – |
-| UI | Reference UI (separate repository), pilot pages per §4.1 | §5.10.4, §4.1 | – |
-| Staging | Interoperability protocol steps 1, 2, 5–10 on staging | §5.8.1 | AC-01–AC-06 (real servers) |
+| UI ([#16](https://github.com/viberfasend/clubpub/issues/16)) | Reference UI (separate repository), pilot pages per §4.1 | §5.10.4, §4.1 | – |
+| Staging ([#17](https://github.com/viberfasend/clubpub/issues/17)) | Interoperability protocol steps 1, 2, 5–10 on staging | §5.8.1 | AC-01–AC-06 (real servers) |
 
 Deferred to the MVP: host health (AC-15), inbox items and reactions (AC-05,
 AC-16), registration, verification, password reset by mail and mails (AC-19,
@@ -51,14 +51,14 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] Automate dependency licence check (`cargo deny`, `deny.toml`, CI job) – §2.2, ADR 0003
 - [x] Harden CI for pull requests from forks: SHA-pinned actions, least-privilege tokens, workflow lint (actionlint, zizmor), hidden-character check (`scripts/check-hidden-chars.py`), dependency review, CodeQL, OpenSSF Scorecard – §2.2, ADR 0003; CONTRIBUTING.md
 - [ ] Declare an MSRV (`rust-version` in `Cargo.toml`) and add a cheap MSRV CI check – §2.2
-- [ ] Re-check RUSTSEC-2023-0071 (rsa, Marvin attack) when rsa 0.10 is stable – `deny.toml`
-- [ ] Evaluate replacing `chrono`/`chrono-tz` (flagged unmaintained) with `jiff` – `deny.toml`
-- [ ] Q-02 trademark search; Q-05 UI stack; Q-06 operator; Q-07 categories; Q-08 interop test environment – §0.3
-- [ ] Verify the Docker build and the static musl binary; `HEALTHCHECK` via `clubpub healthcheck` – §2.2, §5.7.1
+- [ ] Re-check RUSTSEC-2023-0071 ([#37](https://github.com/viberfasend/clubpub/issues/37)) (rsa, Marvin attack) when rsa 0.10 is stable – `deny.toml`
+- [ ] Evaluate replacing `chrono`/`chrono-tz` ([#38](https://github.com/viberfasend/clubpub/issues/38)) (flagged unmaintained) with `jiff` – `deny.toml`
+- [ ] Q-02 trademark search ([#19](https://github.com/viberfasend/clubpub/issues/19)); Q-05 UI stack ([#20](https://github.com/viberfasend/clubpub/issues/20)); Q-06 operator ([#21](https://github.com/viberfasend/clubpub/issues/21)); Q-07 categories ([#22](https://github.com/viberfasend/clubpub/issues/22)); Q-08 interop test environment ([#23](https://github.com/viberfasend/clubpub/issues/23)) – §0.3
+- [ ] Verify the Docker build and the static musl binary ([#15](https://github.com/viberfasend/clubpub/issues/15)); `HEALTHCHECK` via `clubpub healthcheck` – §2.2, §5.7.1
 - [x] Remove HTML, templates and embedded static files from the backend
       (`templates/`, `static/`, `web::assets`, `web::templates`, `askama`,
       `rust-embed`); they move to the web UI repository – ADR 0009, §2.2
-- [ ] Introduce a `domain` layer between API/federation and `db` – ADR 0009
+- [ ] Introduce a `domain` layer between API/federation and `db` ([#32](https://github.com/viberfasend/clubpub/issues/32)) – ADR 0009
 - [x] Migration 3: receive pipeline tables (`remote_actor`, `received_activity`,
       `inbox_queue`, `domain_block`), `follower.inbox`/`shared_inbox`,
       `delivery_job.activity_id`/`host` – §5.3
@@ -114,7 +114,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [~] Delivery worker: jobs, classification, retry schedule, claiming,
       cleanup – §5.6, ADR 0004 → **AC-15** (partly: sharedInbox bundling and
       host health open)
-- [ ] `host_health` (Q-03) – §5.6 → **AC-15** (TODO(§5.6 host health) in `delivery::worker`)
+- [ ] `host_health` (Q-03; [#31](https://github.com/viberfasend/clubpub/issues/31)) – §5.6 → **AC-15** (TODO(§5.6 host health) in `delivery::worker`)
 
 ### F-03 Announcements – §5.4.4
 
@@ -126,7 +126,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] `GET /map.geojson` with filters (§5.9.1 params, §5.9.2 window), FeatureCollection per §5.9.3, strong ETag/304 – `src/feeds/geojson.rs` → **AC-07** (enabled)
 - [x] Categories enum with German labels and Mobilizon ids – §5.9.6
 - [x] Shared §5.9.1 query parameters + §5.9.2 selection (`src/feeds/mod.rs`, `src/db/feeds.rs`)
-- [ ] Map and list in the reference UI (UI repository) – §5.10.4
+- [ ] Map and list in the reference UI (UI repository; [#16](https://github.com/viberfasend/clubpub/issues/16)) – §5.10.4
 
 ### F-05 Feeds – §5.9.4, §5.9.5
 
@@ -135,18 +135,18 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 
 ### F-06 Inbox – §5.5.2
 
-- [ ] `inbox_item` (unique per activity and club) with routing against all clubs and sanitizing – §5.5.2, §5.5.4 → **AC-05**, **AC-25**
-- [ ] `object_reaction`, `Like`/`Announce`/`Undo` – §5.5.1 → **AC-16**
-- [ ] Inbox endpoints – §5.10.3
+- [ ] `inbox_item` (unique per activity and club; [#28](https://github.com/viberfasend/clubpub/issues/28)) with routing against all clubs and sanitizing – §5.5.2, §5.5.4 → **AC-05**, **AC-25**
+- [ ] `object_reaction`, `Like`/`Announce`/`Undo` ([#28](https://github.com/viberfasend/clubpub/issues/28)) – §5.5.1 → **AC-16**
+- [ ] Inbox endpoints ([#28](https://github.com/viberfasend/clubpub/issues/28)) – §5.10.3
 
 ### F-07 Registration and accounts – §5.11.1, §5.11.2
 
 - [x] `account`, `session` (migration 7); `token`, `pending_mail` – §5.3 (with the MVP features they belong to)
-- [ ] Register, verify email, approve, reject – §5.11.1 → **AC-19**
+- [ ] Register, verify email, approve, reject ([#26](https://github.com/viberfasend/clubpub/issues/26)) – §5.11.1 → **AC-19**
 - [x] Argon2id (m=47104,t=1,p=1), login, lockout, logout – §5.11.2 → **AC-20**, **AC-21** (enabled)
 - [x] CSRF check for the API – §5.10.2 → **AC-22** (enabled)
-- [ ] Mail sending via SMTP or `pending_mail`, retries; mails M-01 to M-12 – §5.11.1, §5.11.7 → **AC-31**
-- [ ] Email change via `change_email` token – §5.10.5
+- [ ] Mail sending via SMTP or `pending_mail`, retries; mails M-01 to M-12 ([#27](https://github.com/viberfasend/clubpub/issues/27)) – §5.11.1, §5.11.7 → **AC-31**
+- [ ] Email change via `change_email` token ([#27](https://github.com/viberfasend/clubpub/issues/27)) – §5.10.5
 - [x] Login lockout per email address and per IP (in memory, SHA-256 keys) – §5.11.2 → **AC-20** (enabled)
 - [x] Terms of use: `[legal] terms_path`, `GET /api/v1/terms`, `terms_version` – §5.13
 - [x] `clubpub admin create` – §5.7.1 (`admin reset-password` deferred with password-reset mails, §4.1)
@@ -154,7 +154,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 ### F-08 Moderation – §5.11.5
 
 - [x] `domain_block`, `audit_log` tables; `report` deferred with the report form (§4.1) – §5.3
-- [ ] Visitor and club reports, incoming `Flag`, optional forwarding – §5.11.5 → **AC-29**
+- [ ] Visitor and club reports, incoming `Flag`, optional forwarding ([#29](https://github.com/viberfasend/clubpub/issues/29)) – §5.11.5 → **AC-29**
 - [x] Suspend/unsuspend via CLI (`domain::moderation`), club state table, no deliveries while suspended – §5.11.5 → **AC-26** (enabled)
 - [x] Delete club via CLI with `Delete{Group}` delivery jobs + purge, slug reserved – §5.11.5 → **AC-27** (enabled)
 - [x] Domain blocks via CLI: inbound 403, pending jobs failed, followers/inbox items removed, audit entries – §5.11.5, §5.12 → **AC-28** (enabled)
@@ -172,7 +172,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] API skeleton: error format (§5.10.6 JSON), paging, OpenAPI via utoipa 5 + utoipa-axum 0.1.3 (ADR 0015), 64 KiB body limit – `src/api/mod.rs` → **AC-17** (enabled)
 - [x] Public endpoints `/api/v1/instance`, `/categories`, `/clubs…`, `/events…`, `/notes…` with §5.9.1 selection and `q` search – `src/api/public.rs` – §5.10.3, §5.10.5
 - [x] Club endpoints `/api/v1/me/*` (club, events incl. cancel, notes, password, export) – `src/api/me.rs` – §5.10.3 → **AC-23**, **AC-24** (enabled)
-- [ ] Admin endpoints – §5.10.3
+- [ ] Admin endpoints ([#30](https://github.com/viberfasend/clubpub/issues/30)) – §5.10.3
 - [x] Payloads and error codes per §5.10.5, §5.10.6; JSON Merge Patch on `PATCH /me/club`; search `q` – §5.10
 - [x] Data export `GET /api/v1/me/export` (at most once per hour) – §5.13
 
@@ -183,21 +183,21 @@ Before the API slices (P6, P7), so new code is neutral from the start.
       `base_url` = `{base_url}` exactly, `{id}` template) done; `[limits]`
       (delivery concurrency, `inbox_per_minute_per_ip`, `trusted_proxies`)
       done (P5); `[legal]` (incl. `terms_path`), `[backup]` still open – §5.7.2
-- [ ] Subcommands `serve`, `healthcheck`, `backup`, `admin` – §5.7.1
-- [ ] Graceful shutdown with workers – §5.7.1
+- [ ] Subcommands `serve`, `healthcheck`, `backup`, `admin` ([#14](https://github.com/viberfasend/clubpub/issues/14)) – §5.7.1
+- [ ] Graceful shutdown with workers ([#14](https://github.com/viberfasend/clubpub/issues/14)) – §5.7.1
 - [x] Rate limiting and trusted proxies: in-memory token bucket per client
       IP (`[limits] inbox_per_minute_per_ip`), 10 failed signature checks per
       10 min → 429 for 10 min, 600/min per signing domain; client IP from
       `ConnectInfo` or `X-Forwarded-For` behind `trusted_proxies`
       (`ratelimit.rs`, tests in `tests/ratelimit.rs`) – §5.12 (P5)
 - [x] SSRF-safe HTTP client for fetches and deliveries – §5.12 (P5)
-- [ ] Retention jobs (§5.13 table)
+- [ ] Retention jobs (§5.13 table; [#14](https://github.com/viberfasend/clubpub/issues/14))
 - [x] `docs/install.md` with Caddyfile and systemd unit (Docker and no-Docker paths) – §5.7.4 → **AC-10** (enabled)
 - [x] Clock check at startup (warning) – §5.12 (P5)
 - [x] Response headers `X-Content-Type-Options: nosniff`,
       `Referrer-Policy: no-referrer` on all backend responses – §5.12 (P5)
-- [ ] Releases: CHANGELOG, musl binaries, checksums; backups with mode `0600` – §5.7.5
-- [ ] Interop protocol run on staging (`docs/interop/`) – §5.8.1
+- [ ] Releases: CHANGELOG, musl binaries, checksums; backups with mode `0600` ([#15](https://github.com/viberfasend/clubpub/issues/15)) – §5.7.5
+- [ ] Interop protocol run on staging (`docs/interop/`; [#17](https://github.com/viberfasend/clubpub/issues/17)) – §5.8.1
 
 ## 3. Acceptance criteria → tests (§5.8)
 
@@ -238,3 +238,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 ## Phase 2 and 3
 
 See §4. Not part of the MVP; RSVPs via `Join` are Phase 2 (Q-01 decided).
+
+- Phase 2: replies, announcement edits, banners and RSVP ([#33](https://github.com/viberfasend/clubpub/issues/33)), API for other origins (Q-09; [#25](https://github.com/viberfasend/clubpub/issues/25), [#34](https://github.com/viberfasend/clubpub/issues/34)), and community features ([#35](https://github.com/viberfasend/clubpub/issues/35)).
+- Phase 3: own domains, account migration, Postgres and RFC 9421 ([#36](https://github.com/viberfasend/clubpub/issues/36)).
+- Pilot notice-and-action decision: notices by email only (Q-10; [#24](https://github.com/viberfasend/clubpub/issues/24)).
