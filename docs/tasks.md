@@ -22,6 +22,7 @@ the pilot defers are marked *(MVP)*.
 | P7 | Accounts without registration: `account`, `session`, Argon2id, login/logout/me, lockout, CSRF; club endpoints (profile, events, notes, password, export) – done; location rules | §5.10.2, §5.11.2, §5.11.6, §5.13 | AC-20, AC-21, AC-22, AC-23, AC-24 (all enabled) |
 | P8 | CLI subcommands (`serve`/`healthcheck`/`backup`/`admin create`/`club …`/`domain-block …`), audit log, moderation effects, `[legal]` + terms, retention job, graceful shutdown – done (reports/Flag/admin API deferred, §4.1) | §5.7.1, §5.11.5, §5.13 | AC-26, AC-27, AC-28 (enabled) |
 | P9 | Container image (HEALTHCHECK, non-root), release workflow (musl x86_64/aarch64, GHCR multi-arch), `deploy/` files, `docs/install.md` – done | §5.7.4, §5.7.5 | AC-10 (enabled; stopwatch run manual) |
+| P10 | Release automation: Conventional Commit PR title check, release-plz release PR and tag, release notes from the tag's CHANGELOG section (ADR 0018) – done; open: owner setup (release App, ruleset bypass, required check `pr title`) and the hand-made first tag `v0.1.0` (`docs/maintainers/releasing.md`) | §5.7.5 | – |
 | UI | Reference UI (separate repository), pilot pages per §4.1 | §5.10.4, §4.1 | – |
 | Staging | Interoperability protocol steps 1, 2, 5–10 on staging | §5.8.1 | AC-01–AC-06 (real servers) |
 

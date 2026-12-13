@@ -23,3 +23,4 @@ Every ADR refers to the affected sections of `docs/spec.md`.
 | [0015](0015-openapi-generated-from-code.md) | OpenAPI generated from code | Accepted |
 | [0016](0016-feeds-serialized-by-hand.md) | Feeds serialized by hand | Accepted |
 | [0017](0017-region-and-language-neutral-core.md) | Region- and language-neutral core | Accepted |
+| [0018](0018-release-automation-and-registry.md) | Conventional Commits, release automation with release-plz, no registry publishing yet | Accepted |
