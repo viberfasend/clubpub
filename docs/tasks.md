@@ -168,7 +168,6 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 
 - [x] API skeleton: error format (§5.10.6 JSON), paging, OpenAPI via utoipa 5 + utoipa-axum 0.1.3 (ADR 0015), 64 KiB body limit – `src/api/mod.rs` → **AC-17** (enabled)
 - [x] Public endpoints `/api/v1/instance`, `/categories`, `/clubs…`, `/events…`, `/notes…` with §5.9.1 selection and `q` search – `src/api/public.rs` – §5.10.3, §5.10.5
-- [ ] Public endpoints – §5.10.3
 - [ ] Club endpoints – §5.10.3 → **AC-23**, **AC-24**
 - [ ] Admin endpoints – §5.10.3
 - [ ] Payloads and error codes per §5.10.5, §5.10.6; JSON Merge Patch; search `q` – §5.10
