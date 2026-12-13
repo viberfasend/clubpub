@@ -1,0 +1,122 @@
+# Release automation with release-plz (spec §5.7.5, ADR 0018,
+# docs/maintainers/releasing.md). Configuration: release-plz.toml.
+#
+# On every push to `main`:
+# 1. `release tag`: if the pushed commit is a merged release PR (branch
+#    `release-plz-*`), create the tag `vX.Y.Z` from the version in Cargo.toml.
+#    The tag starts release.yml (binaries, GitHub Release, container image).
+# 2. `release PR`: open or update the release PR "chore: release vX.Y.Z" with
+#    the next version (Cargo.toml, Cargo.lock) and CHANGELOG.md section,
+#    derived from the Conventional Commit titles since the last tag.
+#
+# Nothing is published to crates.io (`git_only = true`, `publish = false`).
+#
+# Token: a GitHub App installation token, not GITHUB_TOKEN. Tags and pull
+# requests created with GITHUB_TOKEN start no workflows, so release.yml would
+# not run and the release PR would get no CI. Setup (App, variable
+# RELEASE_APP_CLIENT_ID, secret RELEASE_APP_PRIVATE_KEY, bypass in the
+# `protect-release-tags` ruleset): docs/maintainers/releasing.md. Until the
+# variable RELEASE_APP_CLIENT_ID is set, both jobs are skipped.
+name: Release PR and tag
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One release-plz run at a time; never cancel a run that may be tagging.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: release tag
+    # Skipped (not failed) until the release App is configured.
+    if: >-
+      github.repository == 'viberfasend/clubpub' &&
+      github.ref == 'refs/heads/main' &&
+      vars.RELEASE_APP_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # All writes use the App token below; GITHUB_TOKEN stays read-only.
+    permissions:
+      contents: read
+    steps:
+      - name: GitHub App token (create tags, read pull requests)
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # release-plz reads tags and history
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - name: Tag a merged release PR
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release
+          version: 0.5.0
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+
+  release-pr:
+    name: release PR
+    # After `release tag`, so a just-created tag counts as the last release.
+    needs: release
+    # Skipped (not failed) until the release App is configured.
+    if: >-
+      github.repository == 'viberfasend/clubpub' &&
+      github.ref == 'refs/heads/main' &&
+      vars.RELEASE_APP_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: First release tag exists
+        # The first release (v0.1.0) is tagged by hand from the curated
+        # CHANGELOG (docs/maintainers/releasing.md). Before that, a release
+        # PR would list the whole history, so this job waits for the tag.
+        id: bootstrap
+        run: |
+          if [ -n "$(git tag --list 'v[0-9]*')" ]; then
+            echo "tagged=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=release PR::No tag v* yet. Tag v0.1.0 by hand first (docs/maintainers/releasing.md)."
+            echo "tagged=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: GitHub App token (push the release branch, open the PR)
+        if: steps.bootstrap.outputs.tagged == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - if: steps.bootstrap.outputs.tagged == 'true'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - name: Open or update the release PR
+        if: steps.bootstrap.outputs.tagged == 'true'
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release-pr
+          version: 0.5.0
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
