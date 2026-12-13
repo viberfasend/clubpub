@@ -2123,14 +2123,7 @@ async fn ac21_session_cookie_lifecycle() {
     assert_ne!(first, second, "new session on every login (§5.11.2)");
 
     // Logout deletes the session; the old cookie is then invalid.
-    let logout = app
-        .request(
-            Request::post("/api/v1/auth/logout")
-                .header(header::COOKIE, format!("__Host-session={first}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
+    let logout = app.logout(&first).await;
     assert_eq!(logout.status(), StatusCode::NO_CONTENT);
     let after = app.me_with(&first).await;
     assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
@@ -2151,13 +2144,76 @@ async fn ac21_session_cookie_lifecycle() {
     assert_eq!(expired.status(), StatusCode::UNAUTHORIZED);
 }
 
-/// AC-22: Non-JSON or foreign-Origin state-changing API requests get 403.
+/// AC-22: non-JSON or foreign-Origin state-changing API requests get
+/// `403 csrf_failed`; same-origin `Origin` or `Sec-Fetch-Site: same-origin`
+/// pass; GET needs no headers.
 ///
 /// Spec: §5.8 AC-22, §5.10.2
 #[tokio::test]
-#[ignore = "spec §5.8 AC-22 – F-10 CSRF not built yet"]
 async fn ac22_csrf_protection_on_state_changing_requests() {
-    todo!("write together with the feature (spec §5.10.2)");
+    let app = common::app().await;
+    let body = serde_json::json!({"email": "a@b.c", "password": "x"}).to_string();
+
+    // No Origin and no Sec-Fetch-Site → 403 csrf_failed.
+    let r = app
+        .request(
+            Request::post("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.clone()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(common::body_json(r).await["error"], "csrf_failed");
+
+    // Foreign Origin → 403.
+    let r = app
+        .request(
+            Request::post("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, "https://evil.example")
+                .body(Body::from(body.clone()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    // Non-JSON content type even with the correct Origin → 403.
+    let r = app
+        .request(
+            Request::post("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "text/plain")
+                .header(header::ORIGIN, app.state.config.web_base_url())
+                .body(Body::from(body.clone()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    // Correct Origin passes the CSRF check (401 invalid credentials here).
+    let r = app
+        .post_json(
+            "/api/v1/auth/login",
+            serde_json::json!({"email": "a@b.c", "password": "x"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // Sec-Fetch-Site: same-origin without Origin also passes.
+    let r = app
+        .request(
+            Request::post("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // GET requests need no CSRF headers.
+    let r = app.get("/api/v1/instance").await;
+    assert_eq!(r.status(), StatusCode::OK);
 }
 
 /// AC-23: Clubs cannot access other clubs' objects (404); club on admin 403; anonymous 401.

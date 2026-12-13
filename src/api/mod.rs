@@ -71,9 +71,59 @@ pub fn api_router() -> Router {
         .split_for_parts();
     router
         .layer(DefaultBodyLimit::max(MAX_API_BODY))
+        // §5.10.2: CSRF check on state-changing requests (AC-22).
+        .layer(axum::middleware::from_fn(csrf_check))
         // §5.10.2: session-dependent responses are not cached (applied to
         // all of /api/v1; the public lists simply stay uncached too).
         .layer(axum::middleware::from_fn(no_store))
+}
+
+/// CSRF protection for state-changing `/api/v1` requests (§5.10.2): every
+/// non-GET request needs `Content-Type: application/json` (or
+/// `application/merge-patch+json` for PATCH; parameters are ignored, body-less
+/// requests send the header too) **and** either `Origin` equal to
+/// `[web] base_url` or `Sec-Fetch-Site: same-origin`; otherwise `403
+/// csrf_failed`. No CORS headers are sent. The `FederationMiddleware` of the
+/// outer router provides the config extension.
+///
+/// Spec: §5.10.2, §5.8 AC-22
+pub async fn csrf_check(
+    req: axum::http::Request<Body>,
+    next: axum::middleware::Next,
+) -> Result<Response, ApiError> {
+    if req.method() == axum::http::Method::GET {
+        return Ok(next.run(req).await);
+    }
+    let content_type = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let media_type = content_type.split(';').next().unwrap_or("").trim();
+    if media_type != "application/json" && media_type != "application/merge-patch+json" {
+        return Err(ApiError::CsrfFailed);
+    }
+    let origin_ok = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|origin| {
+            let base = req
+                .extensions()
+                .get::<activitypub_federation::config::FederationConfig<crate::AppState>>()
+                .map(|f| f.to_request_data().app_data().config.web_base_url());
+            base.as_deref() == Some(origin)
+        })
+        .unwrap_or(false);
+    let sec_fetch_ok = req
+        .headers()
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        == Some("same-origin");
+    if !origin_ok && !sec_fetch_ok {
+        return Err(ApiError::CsrfFailed);
+    }
+    Ok(next.run(req).await)
 }
 
 /// `GET /api/v1/openapi.json` – the OpenAPI 3.1 document (AC-17).

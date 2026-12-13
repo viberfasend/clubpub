@@ -247,13 +247,41 @@ impl TestApp {
         .id
     }
 
-    /// `POST /api/v1/auth/login` with a JSON body.
+    /// `POST /api/v1/auth/login` with a JSON body and a same-origin `Origin`
+    /// header (the CSRF check of §5.10.2 requires it on non-GET requests).
     pub async fn login(&self, email: &str, password: &str) -> Response<Body> {
         let body = serde_json::json!({"email": email, "password": password});
         self.request(
             Request::post("/api/v1/auth/login")
                 .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, self.state.config.web_base_url())
                 .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+    }
+
+    /// `POST` with a JSON body and a same-origin `Origin` header.
+    pub async fn post_json(&self, uri: &str, body: serde_json::Value) -> Response<Body> {
+        self.request(
+            Request::post(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, self.state.config.web_base_url())
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+    }
+
+    /// `POST /api/v1/auth/logout` with the session cookie and a same-origin
+    /// `Origin` header.
+    pub async fn logout(&self, cookie_value: &str) -> Response<Body> {
+        self.request(
+            Request::post("/api/v1/auth/logout")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, self.state.config.web_base_url())
+                .header(header::COOKIE, format!("__Host-session={cookie_value}"))
+                .body(Body::from("{}"))
                 .unwrap(),
         )
         .await
