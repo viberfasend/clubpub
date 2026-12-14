@@ -50,7 +50,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] WebFinger: resolve `acct:slug@domain` to active actors [Conv] – §5.2
 - [x] Automate dependency licence check (`cargo deny`, `deny.toml`, CI job) – §2.2, ADR 0003
 - [x] Harden CI for pull requests from forks: SHA-pinned actions, least-privilege tokens, workflow lint (actionlint, zizmor), hidden-character check (`scripts/check-hidden-chars.py`), dependency review, CodeQL, OpenSSF Scorecard – §2.2, ADR 0003; CONTRIBUTING.md
-- [ ] Declare an MSRV (`rust-version` in `Cargo.toml`) and add a cheap MSRV CI check – §2.2
+- [x] Declare an MSRV (`rust-version = "1.94"` in `Cargo.toml`, set by sqlx 0.9) and add a cheap MSRV CI check (`msrv` job: `cargo check` with 1.94.0) – §2.2
 - [ ] Re-check RUSTSEC-2023-0071 ([#37](https://github.com/viberfasend/clubpub/issues/37)) (rsa, Marvin attack) when rsa 0.10 is stable – `deny.toml`
 - [ ] Evaluate replacing `chrono`/`chrono-tz` ([#38](https://github.com/viberfasend/clubpub/issues/38)) (flagged unmaintained) with `jiff` – `deny.toml`
 - [ ] Q-02 trademark search ([#19](https://github.com/viberfasend/clubpub/issues/19)); Q-05 UI stack ([#20](https://github.com/viberfasend/clubpub/issues/20)); Q-06 operator ([#21](https://github.com/viberfasend/clubpub/issues/21)); Q-07 categories ([#22](https://github.com/viberfasend/clubpub/issues/22)); Q-08 interop test environment ([#23](https://github.com/viberfasend/clubpub/issues/23)) – §0.3

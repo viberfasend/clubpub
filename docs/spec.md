@@ -69,6 +69,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-13 | §5.3, §5.4.3 | Postponed events keep `previous_start_time` and emit `previousStartTime` [FEP-8a8e]; the date line names the old date. |
 | 2026-12-13 | §5.7.5 | Release process (ADR 0018): Conventional Commit PR titles, release PR and tag by release-plz, release notes from the tag's `CHANGELOG.md` section; tags no longer required to be signed (created by the release App); no crates.io publishing for now. |
 | 2026-12-14 | §5.6 | Host health clarified for the implementation (AC-15): key = inbox host without port, row created on the first host failure, probe = oldest due job (claiming advances `next_probe_at`), unavailable hosts probed only while jobs exist, waiting jobs of degraded hosts failed after 3 days, recovery resets all columns and spreads waiting jobs over 10 minutes. |
+| 2026-12-14 | §2.2 | MSRV declared (`rust-version = "1.94"`, set by sqlx 0.9) and checked in CI. |
 
 ### 0.3 Open questions
 
@@ -162,6 +163,11 @@ the comparison as rationale.
   PMTiles file covering only the instance region (pilot: Saarland); both are
   served by the reverse proxy, not by the backend.
 - **Delivery format:** one static binary (musl). No embedded static files.
+- **Minimum supported Rust version (MSRV):** declared as `rust-version` in
+  `Cargo.toml` (currently 1.94, set by sqlx 0.9) and checked in CI by
+  `cargo check --locked --all-targets` with exactly that toolchain. It is
+  raised only when a dependency or a needed language feature requires it;
+  releases are built with the current stable toolchain.
 
 ## 3. Performance
 
