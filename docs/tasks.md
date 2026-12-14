@@ -26,9 +26,10 @@ the pilot defers are marked *(MVP)*.
 | UI ([#16](https://github.com/viberfasend/clubpub/issues/16)) | Reference UI (separate repository), pilot pages per §4.1 | §5.10.4, §4.1 | – |
 | Staging ([#17](https://github.com/viberfasend/clubpub/issues/17)) | Interoperability protocol steps 1, 2, 5–10 on staging | §5.8.1 | AC-01–AC-06 (real servers) |
 
-Deferred to the MVP: host health (AC-15, built ahead of the MVP), inbox items and reactions (AC-05,
-AC-16), registration, verification, password reset by mail and mails (AC-19,
-AC-31), report form, `Flag` handling and admin API (AC-29).
+Deferred to the MVP: inbox items (AC-05), registration, verification,
+password reset by mail and mails (AC-19, AC-31), report form, `Flag` handling
+and admin API (AC-29). Host health (AC-15) and reactions (AC-16) were also
+deferred and are now built ahead of the MVP.
 
 ## Revision 4: region- and language-neutral core (spec §5.14, ADR 0017)
 
@@ -135,7 +136,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 ### F-06 Inbox – §5.5.2
 
 - [ ] `inbox_item` (unique per activity and club; [#28](https://github.com/viberfasend/clubpub/issues/28)) with routing against all clubs and sanitizing – §5.5.2, §5.5.4 → **AC-05**, **AC-25**
-- [ ] `object_reaction`, `Like`/`Announce`/`Undo` ([#28](https://github.com/viberfasend/clubpub/issues/28)) – §5.5.1 → **AC-16**
+- [x] `object_reaction` (migration 10, `db::reactions`), `Like`/`Announce`/`Undo` in the inbound worker, counters recounted per change, purge on actor self-`Delete`, object deletion and club purge ([#28](https://github.com/viberfasend/clubpub/issues/28)) – §5.5.1 → **AC-16** (enabled)
 - [ ] Inbox endpoints ([#28](https://github.com/viberfasend/clubpub/issues/28)) – §5.10.3
 
 ### F-07 Registration and accounts – §5.11.1, §5.11.2
@@ -217,7 +218,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-13 | `ac13_deleted_event_is_tombstoned_and_answers_410` | enabled |
 | AC-14 | `ac14_receive_pipeline_limits_and_duplicates` | enabled |
 | AC-15 | `ac15_delivery_retries_and_host_health` | enabled |
-| AC-16 | `ac16_likes_and_announces_are_counted_once` | ignored |
+| AC-16 | `ac16_likes_and_announces_are_counted_once` | enabled |
 | AC-17 | `ac17_openapi_document_lists_implemented_routes` | enabled |
 | AC-18 | `ac18_browser_requests_to_v_slug_are_redirected_to_web_ui` and `ac18_browser_requests_to_e_and_n_are_redirected_to_web_ui` | enabled (both tests) |
 | AC-19 | `ac19_registration_and_approval_flow` | ignored |

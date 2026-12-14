@@ -70,6 +70,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-13 | §5.7.5 | Release process (ADR 0018): Conventional Commit PR titles, release PR and tag by release-plz, release notes from the tag's `CHANGELOG.md` section; tags no longer required to be signed (created by the release App); no crates.io publishing for now. |
 | 2026-12-14 | §5.6 | Host health clarified for the implementation (AC-15): key = inbox host without port, row created on the first host failure, probe = oldest due job (claiming advances `next_probe_at`), unavailable hosts probed only while jobs exist, waiting jobs of degraded hosts failed after 3 days, recovery resets all columns and spreads waiting jobs over 10 minutes. |
 | 2026-12-14 | §2.2 | MSRV declared (`rust-version = "1.94"`, set by sqlx 0.9) and checked in CI. |
+| 2026-12-14 | §5.5.1 | Reactions (AC-16): own, not deleted objects only; duplicates ignored; `Undo` matched by activity id or by (object, actor, kind); reactions removed with the object (also on club purge). |
 
 ### 0.3 Open questions
 
@@ -686,8 +687,8 @@ Activity ids: `Create` = `{object id}#create`, `Update{Event}` =
 | `Create{Note}` matching the routing rules (§5.5.2) | Club | Into `inbox_item` |
 | `Update{Note}` | Inbox item | Replace the stored object if same `id` and same actor |
 | `Delete` of a Note/Tombstone | Inbox item | Delete the inbox item of the same actor |
-| `Like`, `Announce` of an own object | Event, note | Insert `object_reaction`, update counter |
-| `Undo{Like}`, `Undo{Announce}` | Event, note | Delete `object_reaction`, update counter |
+| `Like`, `Announce` of an own object | Event, note | Insert `object_reaction`, update counter; only for own, not deleted events and notes (`object` as URI or embedded object with `id`); a repeated reaction of the same kind by the same actor is ignored |
+| `Undo{Like}`, `Undo{Announce}` | Event, note | Delete `object_reaction`, update counter; matched by the reaction's activity id, or for an embedded reaction with an unknown id by (object, actor, kind); only the actor's own reactions |
 | `Update{Person/Group/Service/Application/Organization}` | – | Update `remote_actor` if known |
 | `Delete` of an actor by itself | – | Purge the sender's followers, inbox items, reactions and `remote_actor` (§5.5.4 steps 3 and 6) |
 | `Flag` | Club, event or note | `report` with `source=federation` (§5.11.5) |

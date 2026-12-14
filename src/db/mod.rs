@@ -13,6 +13,7 @@ pub mod models;
 pub mod notes;
 pub mod outbox;
 pub mod queue;
+pub mod reactions;
 pub mod retention;
 pub mod startup;
 
@@ -88,6 +89,7 @@ mod tests {
                 "inbox_queue",
                 "instance",
                 "note",
+                "object_reaction",
                 "received_activity",
                 "remote_actor",
                 "session"
@@ -366,6 +368,7 @@ mod tests {
                 "inbox_queue",
                 "instance",
                 "note",
+                "object_reaction",
                 "received_activity",
                 "remote_actor",
                 "session"

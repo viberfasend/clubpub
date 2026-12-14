@@ -140,7 +140,10 @@ pub async fn delete_club(data: &FedData, slug: &str) -> DomainResult<()> {
         .await
         .map_err(DomainError::internal)?;
     // Purge (§5.11.5); sessions cascade from account, inbox items cascade
-    // from actor.
+    // from actor. Reactions to the club's objects go first (§5.13.2).
+    crate::db::reactions::remove_for_club(&data.db, &data.config.base_url(), club.id)
+        .await
+        .map_err(DomainError::internal)?;
     sqlx::query("DELETE FROM event WHERE actor_id = ?")
         .bind(club.id)
         .execute(&data.db)

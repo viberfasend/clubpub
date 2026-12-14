@@ -9,8 +9,10 @@
 //! |---|---|
 //! | `Follow` to an active club or the relay | upsert `follower`, enqueue `Accept{object: embedded Follow}` as a `delivery_job` to the follower's personal inbox [Spec 7.5]; for the relay additionally one backfill `Announce` per upcoming public event (§5.5.3) |
 //! | `Undo{Follow}` | delete the follower [Spec 7.5] |
+//! | `Like`, `Announce` of an own event or note | insert `object_reaction`, recount the counters |
+//! | `Undo{Like}`, `Undo{Announce}` | delete the `object_reaction`, recount the counters |
 //! | `Update` of an actor | update `remote_actor` if known |
-//! | `Delete` of an actor by itself | delete its follower rows and `remote_actor` row |
+//! | `Delete` of an actor by itself | delete its follower rows, reactions and `remote_actor` row |
 //! | anything else | discard (receipt was already acknowledged with 202) |
 //!
 //! Spec: §5.5.1 Incoming activities, §5.5.4 step 8, §5.4.5 Activity ids, ADR 0010
@@ -162,6 +164,9 @@ pub async fn handle_inbound(
     match activity_type {
         "Follow" => handle_follow(&value, &actor, &activity_id, data).await,
         "Undo" => handle_undo(&value, &actor, data).await,
+        "Like" | "Announce" => {
+            handle_reaction(&value, activity_type, &actor, &activity_id, data).await
+        }
         "Update" => handle_update(&value, &actor, data).await,
         "Delete" => handle_delete(&value, &actor, data).await,
         _ => Ok(()), // discard: receipt was already acknowledged with 202
@@ -253,8 +258,18 @@ async fn handle_follow(
 /// Spec: §5.5.1 Undo{Follow}
 async fn handle_undo(activity: &serde_json::Value, actor: &str, data: &FedData) -> Result<()> {
     match activity.get("object") {
-        Some(serde_json::Value::String(follow_id)) => {
-            delete_follower_by_activity(&data.db, actor, follow_id).await?;
+        Some(serde_json::Value::String(undone_id)) => {
+            // A bare id: a Follow or a reaction of this actor (§5.5.1).
+            delete_follower_by_activity(&data.db, actor, undone_id).await?;
+            crate::db::reactions::remove_by_activity(&data.db, actor, undone_id).await?;
+        }
+        Some(serde_json::Value::Object(undone))
+            if matches!(
+                undone.get("type").and_then(|v| v.as_str()),
+                Some("Like" | "Announce")
+            ) =>
+        {
+            undo_reaction(undone, actor, data).await?;
         }
         Some(serde_json::Value::Object(follow)) => {
             // Only `Undo{Follow}` removes a follower; e.g. `Undo{Block}` of a
@@ -271,6 +286,87 @@ async fn handle_undo(activity: &serde_json::Value, actor: &str, data: &FedData) 
         _ => {}
     }
     Ok(())
+}
+
+/// `Like` or `Announce` of an own, not deleted event or note: insert one
+/// `object_reaction` per (object, actor, kind) and recount the object's
+/// counters; reactions to anything else are discarded. Clubs never
+/// re-share (§5.5.1).
+///
+/// Spec: §5.5.1 (Like, Announce), §5.3 `object_reaction`, AC-16
+async fn handle_reaction(
+    activity: &serde_json::Value,
+    activity_type: &str,
+    actor: &str,
+    activity_id: &str,
+    data: &FedData,
+) -> Result<()> {
+    let Some(kind) = crate::db::reactions::ReactionKind::from_activity_type(activity_type) else {
+        return Ok(());
+    };
+    let Some(object_uri) = object_id(activity) else {
+        return Ok(());
+    };
+    if activity_id.is_empty() {
+        return Ok(()); // an Undo could never match it
+    }
+    crate::db::reactions::add_reaction(
+        &data.db,
+        &data.config.base_url(),
+        &object_uri,
+        actor,
+        kind,
+        activity_id,
+    )
+    .await?;
+    Ok(())
+}
+
+/// `Undo` of an embedded `Like`/`Announce`: by its id, or – if no reaction
+/// has that id – by (object, actor, kind).
+///
+/// Spec: §5.5.1 (Undo{Like}, Undo{Announce}), AC-16
+async fn undo_reaction(
+    undone: &serde_json::Map<String, serde_json::Value>,
+    actor: &str,
+    data: &FedData,
+) -> Result<()> {
+    use crate::db::reactions::{remove_by_activity, remove_reaction, ReactionKind};
+    // Only the actor's own reactions can be undone.
+    let undone_actor = match undone.get("actor") {
+        Some(serde_json::Value::String(s)) => Some(s.as_str()),
+        Some(serde_json::Value::Object(o)) => o.get("id").and_then(|v| v.as_str()),
+        _ => None,
+    };
+    if undone_actor.is_some_and(|a| a != actor) {
+        return Ok(());
+    }
+    if let Some(id) = undone.get("id").and_then(|v| v.as_str()) {
+        if remove_by_activity(&data.db, actor, id).await? > 0 {
+            return Ok(());
+        }
+    }
+    let kind = undone
+        .get("type")
+        .and_then(|v| v.as_str())
+        .and_then(ReactionKind::from_activity_type);
+    let object = object_id(&serde_json::Value::Object(undone.clone()));
+    if let (Some(kind), Some(object)) = (kind, object) {
+        remove_reaction(&data.db, actor, &object, kind).await?;
+    }
+    Ok(())
+}
+
+/// The `object` of an activity as an id: a string, or the `id` of an
+/// embedded object.
+fn object_id(activity: &serde_json::Value) -> Option<String> {
+    match activity.get("object") {
+        Some(serde_json::Value::String(s)) => Some(s.clone()),
+        Some(serde_json::Value::Object(o)) => {
+            o.get("id").and_then(|v| v.as_str()).map(|s| s.to_owned())
+        }
+        _ => None,
+    }
 }
 
 /// `Update` of an actor: update `remote_actor` if known (embedded actor
@@ -294,14 +390,7 @@ async fn handle_update(activity: &serde_json::Value, actor: &str, data: &FedData
 ///
 /// Spec: §5.5.1 Delete, §5.5.4 step 6
 async fn handle_delete(activity: &serde_json::Value, actor: &str, data: &FedData) -> Result<()> {
-    let object_id = match activity.get("object") {
-        Some(serde_json::Value::String(s)) => Some(s.clone()),
-        Some(serde_json::Value::Object(o)) => {
-            o.get("id").and_then(|v| v.as_str()).map(|s| s.to_owned())
-        }
-        _ => None,
-    };
-    if object_id.as_deref() == Some(actor) {
+    if object_id(activity).as_deref() == Some(actor) {
         crate::federation::remote_actor::delete_remote_actor(&data.db, actor).await?;
     }
     Ok(())

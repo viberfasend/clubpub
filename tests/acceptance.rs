@@ -1925,9 +1925,165 @@ async fn ac15_delivery_retries_and_host_health() {
 ///
 /// Spec: §5.8 AC-16, §5.5.1
 #[tokio::test]
-#[ignore = "spec §5.8 AC-16 – F-06 reactions not built yet"]
 async fn ac16_likes_and_announces_are_counted_once() {
-    todo!("write together with the feature (spec §5.5.1)");
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let event_uuid = "7a1b2c3d-0000-4000-8000-000000000016";
+    let note_uuid = "8a2b3c4d-0000-4000-8000-000000000016";
+    app.insert_event(club_id, event_uuid, "Kinderturnen", "2027-01-15T16:00:00Z")
+        .await;
+    sqlx::query("INSERT INTO note (uuid, actor_id, content) VALUES (?, ?, 'Hallo!')")
+        .bind(note_uuid)
+        .bind(club_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let event_id = format!("http://vereine.example/e/{event_uuid}");
+    let note_id = format!("http://vereine.example/n/{note_uuid}");
+    let fake = common::fake::start().await;
+    let key_id = format!("{}#main-key", fake.actor_id);
+
+    // Sends a signed activity (to the club inbox or the shared inbox) and
+    // lets the inbound worker process it.
+    let send = |path: &'static str, activity: serde_json::Value| {
+        let app = &app;
+        let fake = &fake;
+        let key_id = key_id.clone();
+        async move {
+            let response = app
+                .request(common::fake::signed_post(
+                    path,
+                    common::DOMAIN,
+                    activity.to_string().as_bytes(),
+                    &fake.keypair.private_key,
+                    &key_id,
+                ))
+                .await;
+            assert_eq!(response.status(), StatusCode::ACCEPTED, "{activity}");
+            let data = app.federation.to_request_data();
+            clubpub::federation::activities::process_pending(&data)
+                .await
+                .expect("process_pending");
+        }
+    };
+    let activity = |n: u32, kind: &str, object: serde_json::Value| {
+        serde_json::json!({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            "id": format!("{}/activities/{n}", fake.base_url),
+            "type": kind,
+            "actor": fake.actor_id,
+            "object": object,
+        })
+    };
+    let counts = |table: &'static str, uuid: &'static str| {
+        let db = app.state.db.clone();
+        async move {
+            let sql = match table {
+                "event" => "SELECT likes_count, announces_count FROM event WHERE uuid = ?",
+                _ => "SELECT likes_count, announces_count FROM note WHERE uuid = ?",
+            };
+            sqlx::query_as::<_, (i64, i64)>(sql)
+                .bind(uuid)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        }
+    };
+
+    // Like → 1; a second Like by the same actor (new id) → still 1.
+    send(
+        "/v/tv-musterdorf/inbox",
+        activity(1, "Like", event_id.clone().into()),
+    )
+    .await;
+    assert_eq!(counts("event", event_uuid).await, (1, 0));
+    send(
+        "/v/tv-musterdorf/inbox",
+        activity(2, "Like", event_id.clone().into()),
+    )
+    .await;
+    assert_eq!(
+        counts("event", event_uuid).await,
+        (1, 0),
+        "counted once per actor"
+    );
+
+    // Announce via the shared inbox, embedded object → announces 1.
+    let embedded = serde_json::json!({"id": event_id, "type": "Event"});
+    send("/inbox", activity(3, "Announce", embedded)).await;
+    assert_eq!(counts("event", event_uuid).await, (1, 1));
+
+    // Undo{Like} by id → 0; a repeated Undo changes nothing.
+    let like_id = format!("{}/activities/1", fake.base_url);
+    send(
+        "/v/tv-musterdorf/inbox",
+        activity(4, "Undo", like_id.clone().into()),
+    )
+    .await;
+    assert_eq!(counts("event", event_uuid).await, (0, 1));
+    send(
+        "/v/tv-musterdorf/inbox",
+        activity(5, "Undo", like_id.into()),
+    )
+    .await;
+    assert_eq!(
+        counts("event", event_uuid).await,
+        (0, 1),
+        "Undo counted once"
+    );
+
+    // Undo{Announce} with an embedded Announce of an unknown id → by
+    // (object, actor, kind) → 0.
+    let undone = serde_json::json!({
+        "id": format!("{}/activities/unknown", fake.base_url),
+        "type": "Announce",
+        "actor": fake.actor_id,
+        "object": event_id,
+    });
+    send("/inbox", activity(6, "Undo", undone)).await;
+    assert_eq!(counts("event", event_uuid).await, (0, 0));
+
+    // Reactions to remote or unknown objects are discarded.
+    send(
+        "/inbox",
+        activity(7, "Like", "http://vereine.example/e/unknown".into()),
+    )
+    .await;
+    send(
+        "/inbox",
+        activity(8, "Like", "https://other.example/e/x".into()),
+    )
+    .await;
+    let (rows,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM object_reaction")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    // Notes count too; the actor's self-Delete removes its reactions.
+    send(
+        "/v/tv-musterdorf/inbox",
+        activity(9, "Like", note_id.clone().into()),
+    )
+    .await;
+    send(
+        "/v/tv-musterdorf/inbox",
+        activity(10, "Announce", note_id.into()),
+    )
+    .await;
+    assert_eq!(counts("note", note_uuid).await, (1, 1));
+    send(
+        "/inbox",
+        activity(11, "Delete", fake.actor_id.clone().into()),
+    )
+    .await;
+    assert_eq!(
+        counts("note", note_uuid).await,
+        (0, 0),
+        "self-Delete purges reactions"
+    );
 }
 
 /// AC-17: /api/v1/openapi.json is valid OpenAPI 3.1 and lists exactly the
@@ -3122,7 +3278,7 @@ async fn ac30_startup_backup_and_domain_guard() {
             .fetch_all(&app.state.db)
             .await
             .unwrap();
-    assert_eq!(versions.len(), 9); // migrations 1–9
+    assert_eq!(versions.len(), 10); // migrations 1–10
     let (inst,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM instance WHERE id = 1")
         .fetch_one(&app.state.db)
         .await
