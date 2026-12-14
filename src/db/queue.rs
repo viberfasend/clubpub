@@ -139,9 +139,11 @@ pub async fn enqueue_delivery_job(
 }
 
 /// Lists due delivery jobs (`pending`, `next_attempt_at <= now`) in arrival
-/// order, at most `limit`.
+/// order, at most `limit`. Jobs of a degraded host (§5.6 host health) wait:
+/// only when its `next_probe_at` is due, its oldest due job is listed as the
+/// probe.
 ///
-/// Spec: §5.6 Delivery (worker polls due jobs)
+/// Spec: §5.6 Delivery (worker polls due jobs; host health)
 pub async fn list_due_jobs(
     pool: &SqlitePool,
     now: &str,
@@ -152,11 +154,18 @@ pub async fn list_due_jobs(
     // rows so the `Delete{Group}` jobs can still go out.
     sqlx::query_as::<_, DeliveryJob>(
         "SELECT j.* FROM delivery_job j JOIN actor a ON a.id = j.actor_id
-         WHERE j.status = 'pending' AND j.next_attempt_at <= ? AND a.status != 'suspended'
-         ORDER BY j.id LIMIT ?",
+         LEFT JOIN host_health h ON h.domain = j.host
+         WHERE j.status = 'pending' AND j.next_attempt_at <= ?1 AND a.status != 'suspended'
+           AND (h.domain IS NULL OR h.consecutive_failures < ?3
+                OR (h.next_probe_at <= ?1 AND j.id = (
+                      SELECT MIN(p.id) FROM delivery_job p JOIN actor pa ON pa.id = p.actor_id
+                      WHERE p.host = j.host AND p.status = 'pending'
+                        AND p.next_attempt_at <= ?1 AND pa.status != 'suspended')))
+         ORDER BY j.id LIMIT ?2",
     )
     .bind(now)
     .bind(limit)
+    .bind(crate::db::hosts::DEGRADED_AFTER)
     .fetch_all(pool)
     .await
 }

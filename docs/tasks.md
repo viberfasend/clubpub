@@ -26,7 +26,7 @@ the pilot defers are marked *(MVP)*.
 | UI ([#16](https://github.com/viberfasend/clubpub/issues/16)) | Reference UI (separate repository), pilot pages per §4.1 | §5.10.4, §4.1 | – |
 | Staging ([#17](https://github.com/viberfasend/clubpub/issues/17)) | Interoperability protocol steps 1, 2, 5–10 on staging | §5.8.1 | AC-01–AC-06 (real servers) |
 
-Deferred to the MVP: host health (AC-15), inbox items and reactions (AC-05,
+Deferred to the MVP: host health (AC-15, built ahead of the MVP), inbox items and reactions (AC-05,
 AC-16), registration, verification, password reset by mail and mails (AC-19,
 AC-31), report form, `Flag` handling and admin API (AC-29).
 
@@ -111,10 +111,9 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] Event state table, `DomainError::InvalidState` (API maps to `409 invalid_state` later) – §5.11.3, §5.10.6
 - [x] Postponing with `previous_start_time` / `previousStartTime` (FEP-8a8e) – §5.4.3
 - [~] Location rules: `bbox` check and group-wise club fallback done – §5.11.6 (`address_source`/`coordinates_source` columns not added yet)
-- [~] Delivery worker: jobs, classification, retry schedule, claiming,
-      cleanup – §5.6, ADR 0004 → **AC-15** (partly: sharedInbox bundling and
-      host health open)
-- [ ] `host_health` (Q-03; [#31](https://github.com/viberfasend/clubpub/issues/31)) – §5.6 → **AC-15** (TODO(§5.6 host health) in `delivery::worker`)
+- [x] Delivery worker: jobs, classification, retry schedule, claiming,
+      cleanup, sharedInbox bundling – §5.6, ADR 0004 → **AC-15** (enabled)
+- [x] `host_health` (Q-03; [#31](https://github.com/viberfasend/clubpub/issues/31)): migration 9, `db::hosts`, degraded/probe/unavailable/recovery in `delivery::worker`, inbound recovery in the receive pipeline, retention – §5.6, ADR 0013 → **AC-15** (enabled); `GET /api/v1/admin/hosts` follows with the admin API
 
 ### F-03 Announcements – §5.4.4
 
@@ -217,7 +216,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-12 | `ac12_outgoing_event_matches_mobilizon_and_mastodon_rules` | enabled |
 | AC-13 | `ac13_deleted_event_is_tombstoned_and_answers_410` | enabled |
 | AC-14 | `ac14_receive_pipeline_limits_and_duplicates` | enabled |
-| AC-15 | `ac15_delivery_retries_and_host_health` | ignored (classification/retry unit + integration tested; host health open) |
+| AC-15 | `ac15_delivery_retries_and_host_health` | enabled |
 | AC-16 | `ac16_likes_and_announces_are_counted_once` | ignored |
 | AC-17 | `ac17_openapi_document_lists_implemented_routes` | enabled |
 | AC-18 | `ac18_browser_requests_to_v_slug_are_redirected_to_web_ui` and `ac18_browser_requests_to_e_and_n_are_redirected_to_web_ui` | enabled (both tests) |

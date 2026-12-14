@@ -1773,11 +1773,152 @@ async fn ac14_receive_pipeline_limits_and_duplicates() {
 
 /// AC-15: Delivery retries 5xx per schedule, ends on 4xx, defers degraded hosts, releases on success.
 ///
+/// A fake remote answers `POST /flaky` with 500 until switched to 202. After
+/// 5 consecutive host failures the host is degraded: further jobs wait (no
+/// request, no attempt used) until `next_probe_at`; then exactly one probe is
+/// sent, and its success releases the waiting jobs within 10 minutes.
+///
 /// Spec: §5.8 AC-15, §5.6
 #[tokio::test]
-#[ignore = "spec §5.8 AC-15 – delivery worker not built yet"]
 async fn ac15_delivery_retries_and_host_health() {
-    todo!("write together with the feature (spec §5.6)");
+    use clubpub::db::hosts;
+    use clubpub::db::models::DeliveryJob;
+    use clubpub::db::queue::enqueue_delivery_job;
+
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let fake = common::fake::start().await;
+    let payload = r#"{"type":"Create","actor":"http://vereine.example/v/tv-musterdorf"}"#;
+    let db = &app.state.db;
+
+    async fn run_once(app: &common::TestApp) {
+        let data = app.federation.to_request_data();
+        clubpub::delivery::worker::process_due_jobs(&data)
+            .await
+            .expect("process_due_jobs");
+    }
+    async fn jobs(db: &sqlx::SqlitePool) -> Vec<DeliveryJob> {
+        sqlx::query_as::<_, DeliveryJob>("SELECT * FROM delivery_job ORDER BY id")
+            .fetch_all(db)
+            .await
+            .unwrap()
+    }
+    async fn make_due(db: &sqlx::SqlitePool) {
+        sqlx::query(
+            "UPDATE delivery_job SET next_attempt_at = '2000-01-01T00:00:00Z' WHERE status = 'pending'",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    async fn enqueue(db: &sqlx::SqlitePool, club_id: i64, n: usize, inbox: &str, payload: &str) {
+        enqueue_delivery_job(
+            db,
+            club_id,
+            &format!("http://vereine.example/v/tv-musterdorf#ac15-{n}"),
+            inbox,
+            payload,
+        )
+        .await
+        .unwrap();
+    }
+    let seconds_from_now = |ts: &str| {
+        (chrono::DateTime::parse_from_rfc3339(ts)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+            - chrono::Utc::now())
+        .num_seconds()
+    };
+
+    // 5xx is retried per the schedule: attempt 2 after 1 min (±20 %).
+    enqueue(db, club_id, 1, &fake.flaky_url, payload).await;
+    run_once(&app).await;
+    let j = &jobs(db).await[0];
+    assert_eq!((j.status.as_str(), j.attempts), ("pending", 1));
+    let wait = seconds_from_now(&j.next_attempt_at);
+    assert!((45..=73).contains(&wait), "retry after ≈1 min: {wait}s");
+
+    // 4xx (except 408, 425, 429) ends the job and does not count for the host.
+    enqueue(
+        db,
+        club_id,
+        2,
+        &format!("{}/fail/404", fake.base_url),
+        payload,
+    )
+    .await;
+    run_once(&app).await;
+    assert_eq!(jobs(db).await[1].status, "failed");
+    let health = hosts::find(db, "localhost").await.unwrap().unwrap();
+    assert_eq!(
+        health.consecutive_failures, 1,
+        "404 does not penalise the host"
+    );
+
+    // Four more host failures → 5 consecutive: the host is degraded and the
+    // first probe is due after 1 h.
+    for n in 3..=6 {
+        enqueue(db, club_id, n, &fake.flaky_url, payload).await;
+    }
+    make_due(db).await;
+    run_once(&app).await;
+    let health = hosts::find(db, "localhost").await.unwrap().unwrap();
+    assert!(health.consecutive_failures >= 5, "{health:?}");
+    assert!(health.degraded());
+    let probe_wait = seconds_from_now(health.next_probe_at.as_deref().unwrap());
+    assert!((3590..=3600).contains(&probe_wait), "first probe after 1 h");
+
+    // Further jobs for that host wait for the probe: no request, no attempt.
+    enqueue(db, club_id, 7, &fake.flaky_url, payload).await;
+    make_due(db).await;
+    let sent_before = fake.received_count();
+    let attempts_before: Vec<i64> = jobs(db).await.iter().map(|j| j.attempts).collect();
+    run_once(&app).await;
+    assert_eq!(
+        fake.received_count(),
+        sent_before,
+        "degraded host gets no request"
+    );
+    let attempts_after: Vec<i64> = jobs(db).await.iter().map(|j| j.attempts).collect();
+    assert_eq!(
+        attempts_after, attempts_before,
+        "waiting jobs use no attempts"
+    );
+
+    // The probe is due and the host is back: exactly one request (the oldest
+    // due job), its success clears the host state and releases the others
+    // within 10 minutes.
+    sqlx::query("UPDATE host_health SET next_probe_at = '2000-01-01T00:00:00Z'")
+        .execute(db)
+        .await
+        .unwrap();
+    fake.set_flaky_status(202);
+    run_once(&app).await;
+    assert_eq!(fake.received_count(), sent_before + 1, "exactly one probe");
+    let all = jobs(db).await;
+    assert_eq!(all[0].status, "done", "the oldest due job is the probe");
+    let health = hosts::find(db, "localhost").await.unwrap().unwrap();
+    assert_eq!(health.consecutive_failures, 0);
+    assert!(!health.degraded());
+    assert!(health.next_probe_at.is_none() && health.last_success_at.is_some());
+    for j in all.iter().filter(|j| j.status == "pending") {
+        let wait = seconds_from_now(&j.next_attempt_at);
+        assert!(
+            (-1..=600).contains(&wait),
+            "released within 10 min: {wait}s"
+        );
+    }
+
+    // Once due, the released jobs are delivered.
+    make_due(db).await;
+    run_once(&app).await;
+    let statuses: Vec<String> = jobs(db).await.into_iter().map(|j| j.status).collect();
+    assert_eq!(
+        statuses,
+        ["done", "failed", "done", "done", "done", "done", "done"]
+    );
 }
 
 /// AC-16: Like, Announce and Undo change counters exactly once per remote actor.
@@ -2981,7 +3122,7 @@ async fn ac30_startup_backup_and_domain_guard() {
             .fetch_all(&app.state.db)
             .await
             .unwrap();
-    assert_eq!(versions.len(), 8); // migrations 1–8
+    assert_eq!(versions.len(), 9); // migrations 1–9
     let (inst,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM instance WHERE id = 1")
         .fetch_one(&app.state.db)
         .await

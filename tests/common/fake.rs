@@ -22,6 +22,7 @@ use rsa::pkcs8::DecodePrivateKey;
 use rsa::{Pkcs1v15Sign, RsaPrivateKey};
 use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use url::Url;
 
@@ -48,6 +49,10 @@ pub struct FakeRemote {
     pub keypair: Keypair,
     /// All POSTs received so far, in arrival order.
     pub received: Arc<Mutex<Vec<RecordedRequest>>>,
+    /// `{base_url}/flaky` – records every POST and answers with
+    /// [`FakeRemote::set_flaky_status`] (default `500`).
+    pub flaky_url: String,
+    flaky_status: Arc<AtomicU16>,
     _shutdown: tokio::task::JoinHandle<()>,
 }
 
@@ -58,9 +63,11 @@ pub struct FakeRemote {
 pub async fn start() -> FakeRemote {
     let keypair = generate_actor_keypair().expect("generate test keypair");
     let received: Arc<Mutex<Vec<RecordedRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let flaky_status = Arc::new(AtomicU16::new(500));
     let state = FakeState {
         received: received.clone(),
         keypair: keypair.clone(),
+        flaky_status: flaky_status.clone(),
     };
     let app = Router::new()
         .route("/users/alice", get(actor))
@@ -69,6 +76,8 @@ pub async fn start() -> FakeRemote {
         // Delivery classification tests: answer with the given status code
         // (429 also sends `Retry-After: 120`).
         .route("/fail/:code", post(fail))
+        // Host health tests: switchable answer (§5.6).
+        .route("/flaky", post(flaky))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await
@@ -79,6 +88,7 @@ pub async fn start() -> FakeRemote {
     let actor_id = format!("{base_url}/users/alice");
     let inbox_url = format!("{base_url}/users/alice/inbox");
     let shared_inbox_url = format!("{base_url}/inbox");
+    let flaky_url = format!("{base_url}/flaky");
     let handle = tokio::spawn(async move {
         axum::serve(listener, app).await.expect("serve fake server");
     });
@@ -89,8 +99,30 @@ pub async fn start() -> FakeRemote {
         shared_inbox_url,
         keypair,
         received,
+        flaky_url,
+        flaky_status,
         _shutdown: handle,
     }
+}
+
+impl FakeRemote {
+    /// Sets the status code `POST /flaky` answers with.
+    pub fn set_flaky_status(&self, status: u16) {
+        self.flaky_status.store(status, Ordering::SeqCst);
+    }
+
+    /// Number of POSTs received so far.
+    pub fn received_count(&self) -> usize {
+        self.received.lock().expect("lock received").len()
+    }
+}
+
+/// `POST /flaky` – records the request and answers with the switchable
+/// status code.
+async fn flaky(State(state): State<FakeState>, req: Request<axum::body::Body>) -> StatusCode {
+    let status = state.flaky_status.load(Ordering::SeqCst);
+    let _ = record(State(state), req).await;
+    StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// `POST /fail/:code` – answers with the status code from the path.
@@ -116,6 +148,7 @@ async fn fail(
 struct FakeState {
     received: Arc<Mutex<Vec<RecordedRequest>>>,
     keypair: Keypair,
+    flaky_status: Arc<AtomicU16>,
 }
 
 /// `GET /users/alice` – the remote actor as `application/activity+json` [Spec].

@@ -507,14 +507,18 @@ pub async fn enqueue_activity(
     for target_actor_id in target_actor_ids {
         followers.extend(list_follower_inboxes(&data.db, *target_actor_id).await?);
     }
-    // Bundle by sharedInbox, else personal inbox; dedup by URL; skip blocked.
+    // Bundle by sharedInbox, else personal inbox; dedup by URL; skip blocked
+    // and unavailable hosts (§5.6 host health).
     let mut targets: Vec<String> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for f in followers {
         let target = f.shared_inbox.clone().unwrap_or_else(|| f.inbox.clone());
         if let Ok(url) = url::Url::parse(&target) {
             if let Some(host) = url.host_str() {
-                if domain_blocked(&data.db, &host.to_lowercase()).await? {
+                let host = host.to_lowercase();
+                if domain_blocked(&data.db, &host).await?
+                    || crate::db::hosts::host_unavailable(&data.db, &host).await?
+                {
                     continue;
                 }
             }
