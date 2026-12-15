@@ -83,6 +83,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-15 | §5.13.2 | Retention of `mail_job` (`sent` 24 h) added; `pending_mail` row covers mails without SMTP and after failed sends. |
 | 2026-12-15 | §5.10.5 | Clarified with the implementation: `POST /auth/verify-email` answers `409 invalid_state` when the new address was taken by another account between the change request and the verification. |
 | 2026-12-15 | §5.7.1 | Shutdown clarified after a bug (the 10 s HTTP limit ran from the start, so the server stopped 10 s after every start): both drain limits start at the signal and run in parallel; a server error without a signal stops the workers too and exits non-zero. |
+| 2026-12-15 | §0.3, §2.2, §5.7.4 | Q-05 decided: the reference UI (`viberfasend/clubpub-web`) is an Astro server-rendered Node application, because §5.10.4 requires every function except the map to work without JavaScript. Caddy proxies non-backend paths to the UI server instead of serving files; `[limits] trusted_proxies` lists Caddy and the UI server; the UI sends `Origin = [web] base_url` on non-GET API calls and serves the PMTiles file. |
 
 ### 0.3 Open questions
 
@@ -98,9 +99,12 @@ deployment's configuration, not built-in behaviour.
   `category`, `place`, `from`, `to`, `limit` for feeds and the API (§5.9.1).
   They are an API contract, like the JSON API (§5.10). Since revision 4,
   route names are English too (§5.14).
-- **Q-05 Web UI stack.** Open. The MVP ships a simple static reference UI
-  (HTML, CSS, a little JavaScript, MapLibre) in its own repository; the
-  long-term stack is decided later (ADR 0009).
+- **Q-05 Web UI stack.** *Decided 2026-12-15:* the reference UI
+  (`viberfasend/clubpub-web`, its ADR 0001) is Astro with server-side
+  rendering on Node. A static UI cannot list events or submit forms without
+  JavaScript (§5.10.4; forms cannot send JSON, §5.10.2), so pages render on
+  the server and call the API from there. JavaScript is used for the map and
+  small enhancements.
 - **Q-06 Operator of the reference instance.** Open. Who runs it (person or
   association) determines the Impressum data (§5.13). Legal texts need review
   by a lawyer.
@@ -171,10 +175,12 @@ the comparison as rationale.
 - **Packaging:** library crate `clubpub` plus the binary. `clubpub::build`
   returns the router and federation configuration, so the backend can be
   embedded or run as is (ADR 0009).
-- **Web UI:** separate repository and deployment (ADR 0009, Q-05). The MVP
-  reference UI is static HTML/CSS/JS with MapLibre GL JS and a self-hosted
-  PMTiles file covering only the instance region (pilot: Saarland); both are
-  served by the reverse proxy, not by the backend.
+- **Web UI:** separate repository and deployment (ADR 0009, Q-05). The
+  reference UI is a Node server (Astro, server-side rendering) that the
+  reverse proxy forwards all non-backend paths to. It calls the API
+  server-side, uses MapLibre GL JS for the map and serves a self-hosted
+  PMTiles file covering only the instance region (pilot: Saarland). The
+  backend serves none of it.
 - **Delivery format:** one static binary (musl). No embedded static files.
 - **Minimum supported Rust version (MSRV):** declared as `rust-version` in
   `Cargo.toml` (currently 1.94, set by sqlx 0.9) and checked in CI by
@@ -1058,10 +1064,17 @@ otherwise. Config key `[instance] timezone` is stored as
 `/var/lib/clubpub`; copy `config.example.toml` to `/etc/clubpub/config.toml`
 and set `domain`, `data_dir = "/var/lib/clubpub"`, `admin_email` and
 `[legal]`; copy `docs/terms.example.md` to `/var/lib/clubpub/terms.md` and
-adapt it; install the reference UI files and
-`saarland.pmtiles` to `/srv/clubpub-web`; install the systemd unit and
-Caddyfile; `systemctl enable --now clubpub caddy`; `curl https://DOMAIN/healthz`;
-`clubpub admin create`. Minimal Caddyfile:
+adapt it; install and start the reference UI server (systemd unit or
+container, listening on `127.0.0.1:4321`, with `saarland.pmtiles`; see its
+README); install the systemd unit and Caddyfile; `systemctl enable --now
+clubpub caddy`; `curl https://DOMAIN/healthz`; `clubpub admin create`.
+
+The UI server needs `PUBLIC_ORIGIN` equal to `[web] base_url` (it sends that
+`Origin` on non-GET API calls, §5.10.2) and `BACKEND_URL` (here
+`http://127.0.0.1:8080`). It forwards `X-Forwarded-For` with its peer
+appended, so `[limits] trusted_proxies` must list both Caddy and the UI
+server (on one host: the defaults `127.0.0.1` and `::1`); otherwise the rate
+limits of §5.12 count the UI server as one client. Minimal Caddyfile:
 
 ```
 vereine.example {
@@ -1079,9 +1092,7 @@ vereine.example {
         reverse_proxy 127.0.0.1:8080
     }
     handle {
-        root * /srv/clubpub-web
-        try_files {path} {path}.html /index.html
-        file_server
+        reverse_proxy 127.0.0.1:4321
     }
 }
 ```
