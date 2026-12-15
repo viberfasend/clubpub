@@ -1,6 +1,7 @@
-//! Moderation effects (§5.11.5), driven by the CLI in the pilot (§4.1:
-//! no admin API): suspend/unsuspend/delete of a club, domain blocks. Every
-//! action writes an `audit_log` entry (`detail = 'cli'`, `account_id` NULL).
+//! Moderation effects (§5.11.5), driven by the CLI in the pilot (§4.1) and
+//! by the admin API (§5.10.3, issue #30): suspend/unsuspend/delete of a
+//! club, domain blocks. Every action writes an `audit_log` entry naming the
+//! acting account (API) or `account_id` NULL with `detail = 'cli'` (CLI).
 //!
 //! - Suspend: `403` on the AS2 URLs/inbox (§5.2, done), hidden from API and
 //!   feeds (selection filters on `active`), no new deliveries (the worker
@@ -11,9 +12,10 @@
 //!   status `deleted` (slug reserved, `410`).
 //! - Domain block: inbound `403` (verifier, done), no deliveries or fetches,
 //!   pending jobs of the host become `failed`, its followers and inbox
-//!   items are deleted.
+//!   items are deleted. Blocking an already blocked domain →
+//!   `InvalidState` (`409 invalid_state`, §5.10.5).
 //!
-//! Spec: §5.11.5, §5.2, §5.6, §5.13.2
+//! Spec: §5.11.5, §5.2, §5.6, §5.10.5, §5.13.2
 
 use crate::db::audit;
 use crate::db::blocks::insert_domain_block;
@@ -22,6 +24,27 @@ use crate::domain::error::{DomainError, DomainResult};
 use crate::federation::activities::enqueue_activity;
 use crate::federation::FedData;
 use sqlx::SqlitePool;
+
+/// The account that performed a moderation action (§5.11.5 audit log): its
+/// id goes to `audit_log.account_id` and, for domain blocks, to
+/// `domain_block.created_by` (shown as the account email in the API,
+/// §5.10.5). `None` = the CLI (`account_id` NULL, `detail = 'cli'`).
+///
+/// Spec: §5.11.5, §5.10.5
+#[derive(Debug, Clone, Copy)]
+pub struct ModerationActor {
+    pub account_id: i64,
+}
+
+/// `detail` of the audit entry: the channel of the action (§5.11.5).
+///
+/// Spec: §5.11.5
+fn audit_detail(actor: Option<ModerationActor>) -> &'static str {
+    match actor {
+        Some(_) => "api",
+        None => "cli",
+    }
+}
 
 /// RFC 3339 UTC now (storage convention §5.3).
 fn now_str() -> String {
@@ -50,10 +73,16 @@ async fn club_by_slug(data: &FedData, slug: &str) -> DomainResult<Actor> {
 
 /// Suspends a club (`active` → `suspended`, §5.11.5): status `suspended`
 /// with reason; AS2 `403`, WebFinger `404`, hidden from API/feeds, no new
-/// deliveries, nothing federated. Audit entry with `detail = "cli"`.
+/// deliveries, nothing federated. Audit entry names the acting account
+/// (`detail = "api"`) or the CLI (`detail = "cli"`).
 ///
-/// Spec: §5.11.5, §5.2
-pub async fn suspend_club(data: &FedData, slug: &str, reason: &str) -> DomainResult<Actor> {
+/// Spec: §5.11.5, §5.2, §5.10.5
+pub async fn suspend_club(
+    data: &FedData,
+    slug: &str,
+    reason: &str,
+    actor: Option<ModerationActor>,
+) -> DomainResult<Actor> {
     let club = club_by_slug(data, slug).await?;
     if club.status != "active" {
         return Err(DomainError::InvalidState); // only active → suspended (§5.11.5)
@@ -68,17 +97,27 @@ pub async fn suspend_club(data: &FedData, slug: &str, reason: &str) -> DomainRes
     .fetch_one(&data.db)
     .await
     .map_err(DomainError::internal)?;
-    audit::log(&data.db, None, "suspend", Some(slug), "cli")
-        .await
-        .map_err(DomainError::internal)?;
+    audit::log(
+        &data.db,
+        actor.map(|a| a.account_id),
+        "suspend",
+        Some(slug),
+        audit_detail(actor),
+    )
+    .await
+    .map_err(DomainError::internal)?;
     Ok(updated)
 }
 
 /// Unsuspends a club (`suspended` → `active`, reason cleared; §5.11.5:
 /// unsuspend restores everything, no replay). Audit entry.
 ///
-/// Spec: §5.11.5
-pub async fn unsuspend_club(data: &FedData, slug: &str) -> DomainResult<Actor> {
+/// Spec: §5.11.5, §5.10.5
+pub async fn unsuspend_club(
+    data: &FedData,
+    slug: &str,
+    actor: Option<ModerationActor>,
+) -> DomainResult<Actor> {
     let club = club_by_slug(data, slug).await?;
     if club.status != "suspended" {
         return Err(DomainError::InvalidState); // only suspended → active (§5.11.5)
@@ -93,9 +132,15 @@ pub async fn unsuspend_club(data: &FedData, slug: &str) -> DomainResult<Actor> {
     .fetch_one(&data.db)
     .await
     .map_err(DomainError::internal)?;
-    audit::log(&data.db, None, "unsuspend", Some(slug), "cli")
-        .await
-        .map_err(DomainError::internal)?;
+    audit::log(
+        &data.db,
+        actor.map(|a| a.account_id),
+        "unsuspend",
+        Some(slug),
+        audit_detail(actor),
+    )
+    .await
+    .map_err(DomainError::internal)?;
     Ok(updated)
 }
 
@@ -108,8 +153,12 @@ pub async fn unsuspend_club(data: &FedData, slug: &str) -> DomainResult<Actor> {
 /// TODO(§5.11.5): the private key is removed only after those delivery jobs
 /// are finished – the delivery worker needs a hook for that.
 ///
-/// Spec: §5.11.5, §5.6, §5.4.5
-pub async fn delete_club(data: &FedData, slug: &str) -> DomainResult<()> {
+/// Spec: §5.11.5, §5.6, §5.4.5, §5.10.5
+pub async fn delete_club(
+    data: &FedData,
+    slug: &str,
+    actor: Option<ModerationActor>,
+) -> DomainResult<()> {
     let club = club_by_slug(data, slug).await?;
     if !matches!(club.status.as_str(), "pending" | "active" | "suspended") {
         return Err(DomainError::InvalidState); // deleted/rejected: no-op (§5.11.5)
@@ -177,9 +226,15 @@ pub async fn delete_club(data: &FedData, slug: &str) -> DomainResult<()> {
     .execute(&data.db)
     .await
     .map_err(DomainError::internal)?;
-    audit::log(&data.db, None, "delete", Some(slug), "cli")
-        .await
-        .map_err(DomainError::internal)?;
+    audit::log(
+        &data.db,
+        actor.map(|a| a.account_id),
+        "delete",
+        Some(slug),
+        audit_detail(actor),
+    )
+    .await
+    .map_err(DomainError::internal)?;
     Ok(())
 }
 
@@ -201,19 +256,39 @@ pub fn normalize_domain(domain: &str) -> DomainResult<String> {
 
 /// Blocks a domain (§5.11.5): inbound from the domain and subdomains gets
 /// `403` (verifier), no deliveries or fetches, pending jobs of the host
-/// become `failed`, its followers and inbox items are deleted. Audit entry.
+/// become `failed`, its followers and inbox items are deleted. An existing
+/// block → `InvalidState` (`409`, §5.10.5). Audit entry;
+/// `domain_block.created_by` stores the acting account id (API) or `'cli'`.
 ///
-/// Spec: §5.11.5, §5.12
+/// Spec: §5.11.5, §5.10.5, §5.12
 pub async fn block_domain(
     data: &FedData,
     domain: &str,
     reason: &str,
     public_note: Option<&str>,
+    actor: Option<ModerationActor>,
 ) -> DomainResult<()> {
     let domain = normalize_domain(domain)?;
-    insert_domain_block(&data.db, &domain, Some(reason), public_note, Some("cli"))
+    if crate::db::blocks::find_domain_block(&data.db, &domain)
         .await
-        .map_err(DomainError::internal)?;
+        .map_err(DomainError::internal)?
+        .is_some()
+    {
+        return Err(DomainError::InvalidState); // already blocked (§5.10.5)
+    }
+    let created_by = match actor {
+        Some(a) => a.account_id.to_string(),
+        None => "cli".to_owned(),
+    };
+    insert_domain_block(
+        &data.db,
+        &domain,
+        Some(reason),
+        public_note,
+        Some(&created_by),
+    )
+    .await
+    .map_err(DomainError::internal)?;
     fail_pending_jobs_for_host(&data.db, &domain)
         .await
         .map_err(DomainError::internal)?;
@@ -223,17 +298,27 @@ pub async fn block_domain(
     delete_inbox_items_of_host(&data.db, &domain)
         .await
         .map_err(DomainError::internal)?;
-    audit::log(&data.db, None, "block", Some(&domain), "cli")
-        .await
-        .map_err(DomainError::internal)?;
+    audit::log(
+        &data.db,
+        actor.map(|a| a.account_id),
+        "block",
+        Some(&domain),
+        audit_detail(actor),
+    )
+    .await
+    .map_err(DomainError::internal)?;
     Ok(())
 }
 
 /// Removes a domain block (§5.11.5: unblocking restores nothing). Audit
 /// entry.
 ///
-/// Spec: §5.11.5
-pub async fn unblock_domain(data: &FedData, domain: &str) -> DomainResult<()> {
+/// Spec: §5.11.5, §5.10.5
+pub async fn unblock_domain(
+    data: &FedData,
+    domain: &str,
+    actor: Option<ModerationActor>,
+) -> DomainResult<()> {
     let domain = normalize_domain(domain)?;
     let result = sqlx::query("DELETE FROM domain_block WHERE domain = ?")
         .bind(&domain)
@@ -243,23 +328,16 @@ pub async fn unblock_domain(data: &FedData, domain: &str) -> DomainResult<()> {
     if result.rows_affected() == 0 {
         return Err(DomainError::NotFound);
     }
-    audit::log(&data.db, None, "unblock", Some(&domain), "cli")
-        .await
-        .map_err(DomainError::internal)?;
-    Ok(())
-}
-
-/// Lists the blocked domains (for `domain-block list`).
-///
-/// Spec: §5.11.5
-pub async fn list_domain_blocks(
-    pool: &SqlitePool,
-) -> Result<Vec<(String, String, Option<String>, String)>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT domain, reason, public_note, created_at FROM domain_block ORDER BY domain",
+    audit::log(
+        &data.db,
+        actor.map(|a| a.account_id),
+        "unblock",
+        Some(&domain),
+        audit_detail(actor),
     )
-    .fetch_all(pool)
     .await
+    .map_err(DomainError::internal)?;
+    Ok(())
 }
 
 /// Pending delivery jobs to the blocked host (or a subdomain) become

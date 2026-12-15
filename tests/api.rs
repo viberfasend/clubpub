@@ -283,3 +283,118 @@ async fn terms_endpoint_404_without_legal_section() {
     let r = app.get("/api/v1/terms").await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
 }
+
+/// A `legal_form`/`register_nr`/`register_court` change via
+/// `PATCH /api/v1/me/club` writes an audit entry with the old and new
+/// values, naming the club's account (§5.10.5, §5.11.5).
+///
+/// Spec: §5.10.5, §5.11.5
+#[tokio::test]
+async fn register_field_change_via_api_writes_audit_entry() {
+    let app = common::app().await;
+    let club = app
+        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    let account = app
+        .insert_account(
+            Some(club),
+            "vorstand@musterdorf.example",
+            "s3cure!Enough#2027",
+            false,
+        )
+        .await;
+    let login = app
+        .login("vorstand@musterdorf.example", "s3cure!Enough#2027")
+        .await;
+    let cookie = common::TestApp::session_cookie(&login).unwrap();
+
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            "/api/v1/me/club",
+            &cookie,
+            serde_json::json!({"legal_form": "registered", "register_nr": "VR 123"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            "/api/v1/me/club",
+            &cookie,
+            serde_json::json!({"register_nr": "VR 456"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let entries: Vec<(Option<i64>, String, Option<String>, String)> =
+        sqlx::query_as("SELECT account_id, action, target, detail FROM audit_log ORDER BY id")
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(entries.len(), 2, "one entry per change");
+    for (account_id, action, target, detail) in &entries {
+        assert_eq!(*account_id, Some(account), "names the club's account");
+        assert_eq!(action, "register change");
+        assert_eq!(target.as_deref(), Some("tv-musterdorf"));
+        assert!(!detail.contains("s3cure"), "no password in detail");
+    }
+    assert_eq!(
+        entries[0].3,
+        "legal_form: (none) -> registered; register_nr: (none) -> VR 123"
+    );
+    assert_eq!(entries[1].3, "register_nr: VR 123 -> VR 456");
+}
+
+/// Admin login and failed admin login write audit entries (§5.11.5); the
+/// responses stay uniform for known and unknown emails (AC-20) and no
+/// password ends up in the log.
+///
+/// Spec: §5.11.5, §5.10.5, §5.11.2
+#[tokio::test]
+async fn admin_login_and_failed_admin_login_write_audit_entries() {
+    let app = common::app().await;
+    let admin = app
+        .insert_account(None, "admin@example.org", "s3cure!Enough#2027", true)
+        .await;
+
+    // Failed login on the admin account → entry, uniform 401.
+    let r = app.login("admin@example.org", "wrong password").await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let (account_id, action, target, detail): (Option<i64>, String, Option<String>, String) =
+        sqlx::query_as("SELECT account_id, action, target, detail FROM audit_log")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(account_id, None);
+    assert_eq!(action, "failed admin login");
+    assert_eq!(target.as_deref(), Some("admin@example.org"));
+    assert_eq!(detail, "api");
+
+    // Successful admin login → entry naming the account.
+    let r = app.login("admin@example.org", "s3cure!Enough#2027").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let (account_id, action, target, detail): (Option<i64>, String, Option<String>, String) =
+        sqlx::query_as(
+            "SELECT account_id, action, target, detail FROM audit_log ORDER BY id DESC LIMIT 1",
+        )
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(account_id, Some(admin));
+    assert_eq!(action, "admin login");
+    assert_eq!(target.as_deref(), Some("admin@example.org"));
+    assert_eq!(detail, "api");
+
+    // Club logins write no admin entries.
+    let club = app.insert_club("tv-m", "TV M", "active").await;
+    app.insert_account(Some(club), "club@example.org", "s3cure!Enough#2027", false)
+        .await;
+    let r = app.login("club@example.org", "wrong password").await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM audit_log")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 2, "only the two admin entries exist");
+}

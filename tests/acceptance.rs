@@ -2906,7 +2906,7 @@ async fn ac26_suspended_club_is_hidden_and_not_federated() {
 
     // Suspend (CLI path, §5.11.5).
     let suspended =
-        clubpub::domain::moderation::suspend_club(&data, "tv-musterdorf", "court order")
+        clubpub::domain::moderation::suspend_club(&data, "tv-musterdorf", "court order", None)
             .await
             .unwrap();
     assert_eq!(suspended.status, "suspended");
@@ -2940,7 +2940,7 @@ async fn ac26_suspended_club_is_hidden_and_not_federated() {
     assert!(due.is_empty(), "suspended club gets no deliveries");
 
     // Unsuspend restores everything (no replay needed).
-    let active = clubpub::domain::moderation::unsuspend_club(&data, "tv-musterdorf")
+    let active = clubpub::domain::moderation::unsuspend_club(&data, "tv-musterdorf", None)
         .await
         .unwrap();
     assert_eq!(active.status, "active");
@@ -3002,7 +3002,7 @@ async fn ac27_deleted_club_sends_delete_group_and_reserves_slug() {
     .unwrap();
     let data = app.federation.to_request_data();
 
-    clubpub::domain::moderation::delete_club(&data, "tv-musterdorf")
+    clubpub::domain::moderation::delete_club(&data, "tv-musterdorf", None)
         .await
         .unwrap();
 
@@ -3121,9 +3121,15 @@ async fn ac28_domain_block_and_audit_log() {
     .unwrap();
     let data = app.federation.to_request_data();
 
-    clubpub::domain::moderation::block_domain(&data, "Spam.Example", "spam", Some("public note"))
-        .await
-        .unwrap();
+    clubpub::domain::moderation::block_domain(
+        &data,
+        "Spam.Example",
+        "spam",
+        Some("public note"),
+        None,
+    )
+    .await
+    .unwrap();
 
     // Inbound from the domain (or a subdomain) → 403 at the pipeline pre-check.
     assert!(
@@ -3177,7 +3183,7 @@ async fn ac28_domain_block_and_audit_log() {
         .any(|(a, t, d)| a == "block" && t.as_deref() == Some("spam.example") && d == "cli"));
 
     // Unblock restores nothing but allows again.
-    clubpub::domain::moderation::unblock_domain(&data, "spam.example")
+    clubpub::domain::moderation::unblock_domain(&data, "spam.example", None)
         .await
         .unwrap();
     assert!(
