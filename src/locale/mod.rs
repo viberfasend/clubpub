@@ -195,6 +195,52 @@ impl Locale {
             Locale::De => de::DECLARATION,
         }
     }
+
+    /// Subject and body of a mail of §5.11.7 in this locale (the `de` texts
+    /// of the spec, `en` with the same placeholders and structure). The body
+    /// ends with the signature `– {instance}\n{web.base_url}`; links come
+    /// from `[web]` (§5.7.2), never hard-coded paths.
+    ///
+    /// Spec: §5.11.7, §5.14
+    pub fn mail(
+        self,
+        id: crate::mail::MailId,
+        p: &crate::mail::MailParams<'_>,
+    ) -> (String, String) {
+        match self {
+            Locale::En => en::mail(id, p),
+            Locale::De => de::mail(id, p),
+        }
+    }
+
+    /// Local date of a mail body (`{date}` of M-08, M-09, M-10) in the
+    /// given IANA time zone, formatted by the locale itself (§5.14: locales
+    /// format dates, no system locale). Unknown time zones fall back to
+    /// UTC.
+    ///
+    /// Spec: §5.11.7, §5.14
+    pub fn mail_date(self, at: chrono::DateTime<chrono::Utc>, tz: &str) -> String {
+        let tz: chrono_tz::Tz = tz.parse().unwrap_or(chrono_tz::Tz::UTC);
+        let local = at.with_timezone(&tz);
+        use chrono::Datelike as _;
+        self.fmt_date(
+            local.weekday().num_days_from_monday(),
+            local.day(),
+            local.month(),
+            local.year(),
+        )
+    }
+
+    /// Label of a registration warning code (M-02 `{flags}`, §5.10.5
+    /// `AdminClub.flags`) in this locale; an unknown code is passed through.
+    ///
+    /// Spec: §5.11.7, §5.10.5
+    pub fn mail_flag(self, code: &str) -> &str {
+        match self {
+            Locale::En => en::mail_flag(code),
+            Locale::De => de::mail_flag(code),
+        }
+    }
 }
 
 impl std::fmt::Display for Locale {
@@ -225,5 +271,147 @@ mod tests {
         }
         assert_eq!(Locale::from_tag("fr"), None);
         assert_eq!(Locale::default(), Locale::En);
+    }
+}
+
+#[cfg(test)]
+mod mail_tests {
+    use super::*;
+    use crate::mail::{MailId, MailParams};
+
+    /// Placeholders filled as the `[web]` templates of the German pilot
+    /// would (§5.7.2); links never contain hard-coded paths.
+    fn params() -> MailParams<'static> {
+        MailParams {
+            instance: "Vereine im Saarland",
+            web_base_url: "https://vereine.example".to_owned(),
+            link: "https://vereine.example/registrieren/bestaetigen?token=abc",
+            club: "TV Musterdorf 1890 e.V.",
+            slug: "tv-musterdorf",
+            locality: "Musterdorf",
+            flags: &["postal_code_outside_region"],
+            admin_link: "https://vereine.example/admin/vereine/7",
+            handle: "@tv-musterdorf@vereine.example",
+            club_url: "https://vereine.example/verein/tv-musterdorf",
+            login_link: "https://vereine.example/anmelden",
+            reason: "kein echtes Registergericht",
+            operator_email: "admin@vereine.example".to_owned(),
+            date: "Sa, 12.06.2027",
+            reset_link: "https://vereine.example/passwort-zuruecksetzen?token=xyz",
+            new_email: "neue@example.de",
+            count: 2,
+            list: "tv-musterdorf, Sommerfest",
+            reports_link: "https://vereine.example/admin/meldungen",
+        }
+    }
+
+    /// Spec: §5.11.7 – every template exists in every locale, the subject
+    /// is filled, no placeholder is left over and the body ends with the
+    /// signature `– {instance}\n{web.base_url}`.
+    #[test]
+    fn every_mail_template_is_filled_and_signed() {
+        let p = params();
+        for locale in Locale::ALL {
+            for id in MailId::ALL {
+                let (subject, body) = locale.mail(id, &p);
+                assert!(!subject.is_empty(), "{id:?} {locale} subject");
+                assert!(
+                    subject.starts_with("Vereine im Saarland: "),
+                    "{id:?} {locale} subject names the instance: {subject}"
+                );
+                assert!(!subject.contains('{'), "{id:?} {locale} {subject}");
+                assert!(!body.contains('{'), "{id:?} {locale} {body}");
+                assert!(
+                    body.ends_with("\n\n– Vereine im Saarland\nhttps://vereine.example"),
+                    "{id:?} {locale} signature: {body}"
+                );
+            }
+        }
+    }
+
+    /// Spec: §5.11.7 – the German subjects and bodies are the spec texts
+    /// (formal „Sie“), the English ones carry the same placeholders.
+    #[test]
+    fn german_templates_match_the_spec_texts() {
+        let p = params();
+        let de = |id| Locale::De.mail(id, &p);
+        assert_eq!(
+            de(MailId::M01).0,
+            "Vereine im Saarland: Bitte E-Mail-Adresse bestätigen"
+        );
+        assert!(
+            de(MailId::M01).1.starts_with(
+                "Guten Tag, bitte bestätigen Sie Ihre E-Mail-Adresse für Vereine im Saarland mit \
+                 diesem Link: https://vereine.example/registrieren/bestaetigen?token=abc. Der Link \
+                 ist 24 Stunden gültig."
+            ),
+            "M-01 body"
+        );
+        assert_eq!(
+            de(MailId::M05).0,
+            "Vereine im Saarland: Ihr Verein wurde gesperrt"
+        );
+        assert!(
+            de(MailId::M05).1.starts_with(
+                "Ihr Verein TV Musterdorf 1890 e.V. wurde gesperrt und ist nicht mehr öffentlich \
+                 sichtbar. Begründung: kein echtes Registergericht. Bei Fragen antworten Sie bitte \
+                 an admin@vereine.example."
+            ),
+            "M-05 body"
+        );
+        assert_eq!(de(MailId::M11).0, "Vereine im Saarland: Neue Meldungen (2)");
+        // M-08/M-09/M-10 carry the date, M-09 the new address.
+        assert!(de(MailId::M08).1.contains("am Sa, 12.06.2027 geändert"));
+        assert!(de(MailId::M09).1.contains("auf neue@example.de geändert"));
+        assert!(de(MailId::M10).1.contains("am Sa, 12.06.2027 gelöscht"));
+        // M-02 lists the warning and the admin link; without warnings the
+        // body stays correct.
+        assert!(
+            de(MailId::M02).1.contains(
+                "Musterdorf. Postleitzahl außerhalb der Region. Prüfen: \
+                 https://vereine.example/admin/vereine/7"
+            ),
+            "M-02 body with flags"
+        );
+        let mut no_flags = params();
+        no_flags.flags = &[];
+        let (_, body) = Locale::De.mail(MailId::M02, &no_flags);
+        assert!(
+            body.contains("Musterdorf. Prüfen: https://vereine.example/admin/vereine/7"),
+            "M-02 body without flags: {body}"
+        );
+        // English carries the same placeholders and structure.
+        let (subject, body) = Locale::En.mail(MailId::M12, &p);
+        assert_eq!(
+            subject,
+            "Vereine im Saarland: Registration attempt with your email address"
+        );
+        assert!(
+            body.contains("https://vereine.example/passwort-zuruecksetzen?token=xyz"),
+            "M-12 en reset link"
+        );
+    }
+
+    /// Spec: §5.11.7, §5.14 – `{date}` is formatted by the locale in the
+    /// instance time zone.
+    #[test]
+    fn mail_date_is_locale_and_timezone_formatted() {
+        let at = chrono::DateTime::parse_from_rfc3339("2027-06-12T15:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(
+            Locale::De.mail_date(at, "Europe/Berlin"),
+            "Sa, 12.06.2027",
+            "17:00 local, same day"
+        );
+        assert_eq!(
+            Locale::En.mail_date(at, "Europe/Berlin"),
+            "Sat, 12 Jun 2027"
+        );
+        assert_eq!(
+            Locale::En.mail_date(at, "UTC"),
+            "Sat, 12 Jun 2027",
+            "UTC fallback for an unknown zone"
+        );
     }
 }
