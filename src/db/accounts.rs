@@ -225,6 +225,38 @@ pub async fn find_account_by_id(
         .await
 }
 
+/// Updates the password hash and revokes all sessions of the account
+/// (`keep_session = None`) or all other ones (§5.11.2) within the caller's
+/// transaction – the M-08 mail of §5.11.7 is inserted into the same
+/// transaction.
+///
+/// Spec: §5.11.2, §5.10.3 `PUT /me/password`, §5.11.7
+pub async fn set_password_in_tx(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: i64,
+    pw_hash: &str,
+    keep_session: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE account SET pw_hash = ? WHERE id = ?")
+        .bind(pw_hash)
+        .bind(account_id)
+        .execute(&mut *conn)
+        .await?;
+    if let Some(keep) = keep_session {
+        sqlx::query("DELETE FROM session WHERE account_id = ? AND id_hash != ?")
+            .bind(account_id)
+            .bind(keep)
+            .execute(&mut *conn)
+            .await?;
+    } else {
+        sqlx::query("DELETE FROM session WHERE account_id = ?")
+            .bind(account_id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Updates the password hash and revokes all other sessions of the account
 /// (§5.11.2: password change revokes all other sessions).
 ///
@@ -235,24 +267,22 @@ pub async fn set_password(
     pw_hash: &str,
     keep_session: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE account SET pw_hash = ? WHERE id = ?")
-        .bind(pw_hash)
-        .bind(account_id)
-        .execute(pool)
-        .await?;
-    if let Some(keep) = keep_session {
-        sqlx::query("DELETE FROM session WHERE account_id = ? AND id_hash != ?")
-            .bind(account_id)
-            .bind(keep)
-            .execute(pool)
-            .await?;
-    } else {
-        sqlx::query("DELETE FROM session WHERE account_id = ?")
-            .bind(account_id)
-            .execute(pool)
-            .await?;
-    }
-    Ok(())
+    let mut conn = pool.acquire().await?;
+    set_password_in_tx(&mut conn, account_id, pw_hash, keep_session).await
+}
+
+/// Finds the account of a club by its actor id (§5.11.7 mails to the club
+/// address).
+///
+/// Spec: §5.3 `account`, §5.11.7
+pub async fn find_account_by_actor(
+    pool: &SqlitePool,
+    actor_id: i64,
+) -> Result<Option<Account>, sqlx::Error> {
+    sqlx::query_as::<_, Account>("SELECT * FROM account WHERE actor_id = ?")
+        .bind(actor_id)
+        .fetch_optional(pool)
+        .await
 }
 
 /// Sets `last_login_at` to now.

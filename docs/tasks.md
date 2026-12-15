@@ -26,12 +26,14 @@ the pilot defers are marked *(MVP)*.
 | UI ([#16](https://github.com/viberfasend/clubpub/issues/16)) | Reference UI (separate repository), pilot pages per §4.1 | §5.10.4, §4.1 | – |
 | Staging ([#17](https://github.com/viberfasend/clubpub/issues/17)) | Interoperability protocol steps 1, 2, 5–10 on staging | §5.8.1 | AC-01–AC-06 (real servers) |
 
-Deferred to the MVP: registration, verification, password reset by mail
-and mails (AC-19, AC-31), report form and `Flag` handling (AC-29). Host
-health (AC-15), reactions (AC-16) and inbox items with content sanitizing
-(AC-05, AC-25) were also deferred and are now built ahead of the MVP; so is
+Deferred to the MVP: registration, verification of registrations, report
+form and `Flag` handling (AC-19, AC-29). Host health (AC-15), reactions
+(AC-16) and inbox items with content sanitizing (AC-05, AC-25) were also
+deferred and are now built ahead of the MVP, as are mail delivery, password
+reset by mail and email change
+([#27](https://github.com/viberfasend/clubpub/issues/27); AC-31 partly) and
 the admin API of §5.10.3 except approve/reject (#26), reports/resolve (#29)
-and mail (#27) ([#30](https://github.com/viberfasend/clubpub/issues/30)).
+and `GET /admin/mail` ([#30](https://github.com/viberfasend/clubpub/issues/30)).
 
 ## Revision 4: region- and language-neutral core (spec §5.14, ADR 0017)
 
@@ -147,11 +149,11 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [ ] Register, verify email, approve, reject ([#26](https://github.com/viberfasend/clubpub/issues/26)) – §5.11.1 → **AC-19**
 - [x] Argon2id (m=47104,t=1,p=1), login, lockout, logout – §5.11.2 → **AC-20**, **AC-21** (enabled)
 - [x] CSRF check for the API – §5.10.2 → **AC-22** (enabled)
-- [ ] Mail sending via SMTP or `pending_mail`, retries; mails M-01 to M-12 ([#27](https://github.com/viberfasend/clubpub/issues/27)) – §5.11.1, §5.11.7 → **AC-31**
-- [ ] Email change via `change_email` token ([#27](https://github.com/viberfasend/clubpub/issues/27)) – §5.10.5
+- [x] Mail sending via SMTP (`lettre`, ADR 0019) or `pending_mail`, durable `mail_job` queue with retries (1/5/24 min) and a mail worker beside the delivery worker; mails M-01 to M-12 in both locales – §5.11.1, §5.11.7 → **AC-31** (enabled partly; the registration and report triggers follow in [#26](https://github.com/viberfasend/clubpub/issues/26) and [#29](https://github.com/viberfasend/clubpub/issues/29))
+- [x] Email change via `change_email` token (`PUT /me/email`, `POST /auth/verify-email`, M-01/M-09/M-12) and password reset (`POST /auth/password/forgot`, `POST /auth/password/reset`, M-07/M-08, reset request limit 3 per address per hour) ([#27](https://github.com/viberfasend/clubpub/issues/27)) – §5.10.3, §5.10.5, §5.11.2, §5.11.7
 - [x] Login lockout per email address and per IP (in memory, SHA-256 keys) – §5.11.2 → **AC-20** (enabled)
 - [x] Terms of use: `[legal] terms_path`, `GET /api/v1/terms`, `terms_version` – §5.13
-- [x] `clubpub admin create` – §5.7.1 (`admin reset-password` deferred with password-reset mails, §4.1)
+- [x] `clubpub admin create`, `clubpub admin reset-password` (one-time reset link, audit entry) – §5.7.1, §5.11.1, §5.11.2
 
 ### F-08 Moderation – §5.11.5
 
@@ -236,7 +238,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-28 | `ac28_domain_block_and_audit_log` and `ac28_domain_blocks_via_admin_api_write_audit_entries` | enabled |
 | AC-29 | `ac29_reports_from_visitors_and_flags` | ignored |
 | AC-30 | `ac30_startup_backup_and_domain_guard` | enabled |
-| AC-31 | `ac31_mail_triggers_send_one_mail_each` | ignored |
+| AC-31 | `ac31_mail_triggers_send_one_mail_each` | enabled (partly; registration/report triggers follow in #26/#29) |
 
 ## Phase 2 and 3
 

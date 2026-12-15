@@ -249,3 +249,48 @@ pub struct DomainBlock {
     pub created_at: String,
     pub created_by: Option<String>,
 }
+
+/// A queued mail of the durable queue (§5.11.7, ADR 0019).
+///
+/// Spec: §5.3 `mail_job`
+#[derive(Debug, Clone, FromRow)]
+pub struct MailJob {
+    pub id: i64,
+    pub kind: String,
+    pub to_address: String,
+    pub subject: String,
+    pub body: String,
+    pub attempts: i64,
+    pub next_attempt_at: String,
+    pub status: String,
+    pub last_error: Option<String>,
+    pub created_at: String,
+}
+
+/// A mail without SMTP or after failed sends (§5.11.1, §5.11.7), shown to
+/// the admin (`GET /api/v1/admin/mail`, §5.10.3) and purged after 7 days
+/// (§5.13.2).
+///
+/// Spec: §5.3 `pending_mail`
+#[derive(Debug, Clone, FromRow)]
+pub struct PendingMail {
+    pub id: i64,
+    pub kind: String,
+    pub to_address: String,
+    pub subject: String,
+    pub body: String,
+    pub created_at: String,
+}
+
+/// A single-use token (email verification, email change, password reset).
+///
+/// Spec: §5.3 `token`, §5.11.2
+#[derive(Debug, Clone, FromRow)]
+pub struct Token {
+    pub hash: String,
+    pub account_id: i64,
+    pub purpose: String,
+    pub new_email: Option<String>,
+    pub expires_at: String,
+    pub used_at: Option<String>,
+}

@@ -27,6 +27,10 @@ pub struct AppState {
     ///
     /// Spec: §5.6 Delivery
     pub delivery_poll_ms: Arc<AtomicU64>,
+    /// Poll interval of the mail worker in milliseconds (default 5000).
+    ///
+    /// Spec: §5.11.7 Mails
+    pub mail_poll_ms: Arc<AtomicU64>,
     /// Coalescing delay for `Update{Event}` in seconds (default 60,
     /// §5.11.3 `federate_after = now + 60 s`). Shared via `Arc`, so tests can
     /// lower it – not part of the user config.
@@ -44,6 +48,15 @@ pub struct AppState {
     /// In-memory failed-login lockout per normalised email (SHA-256 key) and
     /// per IP (§5.11.2); no addresses in the database or logs (§5.7.3).
     pub login_lockout: Arc<crate::api::auth::LoginLockout>,
+    /// Mail transport (§5.11.7, ADR 0019): `Some` when `[smtp]` is
+    /// configured, set at startup (`mail::init_transport`); tests inject a
+    /// recording implementation. Shared via `Arc<RwLock<…>>`, so a test can
+    /// set it on its copy of the state after the app was built.
+    pub mail_transport: Arc<std::sync::RwLock<Option<Arc<dyn crate::mail::MailTransport>>>>,
+    /// In-memory rate limit of password reset requests: 3 per address per
+    /// hour (§5.11.2), keyed by SHA-256 of the lowercased address (no
+    /// addresses in memory keys beyond the hash, §5.7.3).
+    pub reset_requests: Arc<crate::api::auth::AddressRateLimit>,
     /// Last data-export time per account (in memory; `GET /me/export` at
     /// most once per hour, §5.10.3/§5.13.2).
     pub export_times: Arc<std::sync::Mutex<std::collections::HashMap<i64, std::time::Instant>>>,
@@ -61,12 +74,15 @@ impl AppState {
             db,
             inbox_poll_ms: Arc::new(AtomicU64::new(default_ms)),
             delivery_poll_ms: Arc::new(AtomicU64::new(default_ms)),
+            mail_poll_ms: Arc::new(AtomicU64::new(default_ms)),
             federation_coalesce_secs: Arc::new(AtomicU64::new(
                 crate::domain::events::FEDERATE_AFTER_SECS,
             )),
             delivery_client,
             rate_limiter: Arc::new(crate::ratelimit::RateLimiter::new(inbox_per_minute)),
             login_lockout: Arc::new(crate::api::auth::LoginLockout::new()),
+            mail_transport: Arc::new(std::sync::RwLock::new(None)),
+            reset_requests: Arc::new(crate::api::auth::AddressRateLimit::default()),
             export_times: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }

@@ -4613,7 +4613,7 @@ async fn ac30_startup_backup_and_domain_guard() {
             .fetch_all(&app.state.db)
             .await
             .unwrap();
-    assert_eq!(versions.len(), 11); // migrations 1–11
+    assert_eq!(versions.len(), 12); // migrations 1–12
     let (inst,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM instance WHERE id = 1")
         .fetch_one(&app.state.db)
         .await
@@ -4650,12 +4650,299 @@ async fn ac30_startup_backup_and_domain_guard() {
     );
 }
 
-/// AC-31: Every mail trigger produces exactly one mail (or `pending_mail` row)
-/// to the right recipient with a working link, revealing no registration.
+/// AC-31: Every mail trigger of §5.11.7 produces exactly one mail (or
+/// `pending_mail` row without SMTP) to the right recipient with a working
+/// link built from `[web]`, and no mail or API answer reveals whether an
+/// address is registered.
 ///
-/// Spec: §5.8 AC-31, §5.11.7
+/// Built with #27: M-05 (suspend), M-06 (unsuspend), M-07 (forgot), M-08
+/// (password change and reset), M-09 (email changed), M-10 (delete) and the
+/// M-01 + M-12 of the email change. **Triggers that #26 (registration)
+/// must add here:** M-01 on registration, M-02 (verified registration),
+/// M-03 (approved), M-04 (rejected), M-12 on registration with a taken
+/// address. **Triggers that #29 (reports) must add:** M-11 (new reports,
+/// at most one mail per hour). Their templates exist (locale tests cover
+/// all twelve) – only the trigger flows are missing.
+///
+/// Spec: §5.8 AC-31, §5.11.1, §5.11.2, §5.11.7, §5.7.2 (`[web]` links)
 #[tokio::test]
-#[ignore = "spec §5.8 AC-31 – mails not built yet"]
 async fn ac31_mail_triggers_send_one_mail_each() {
-    todo!("write together with the feature (spec §5.11.7)");
+    // Without [smtp] every mail is stored as a pending_mail row (§5.11.1).
+    let app = common::app().await;
+    let club_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.insert_account(
+        Some(club_id),
+        "vorstand@musterdorf.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+    let data = app.federation.to_request_data();
+
+    // M-05 suspend (CLI path, §5.11.5): exactly one mail to the club
+    // address, German text of the `de` locale (§5.11.7), signature.
+    clubpub::domain::moderation::suspend_club(&data, "tv-musterdorf", "court order", None)
+        .await
+        .unwrap();
+    let rows = app.pending_mails().await;
+    assert_eq!(rows.len(), 1, "exactly one mail per trigger (M-05)");
+    assert_eq!(rows[0].kind, "m05");
+    assert_eq!(rows[0].to_address, "vorstand@musterdorf.example");
+    assert_eq!(
+        rows[0].subject,
+        "Vereine im Saarland: Ihr Verein wurde gesperrt"
+    );
+    assert!(rows[0].body.contains("TV Musterdorf 1890 e.V."));
+    assert!(rows[0].body.contains("court order"));
+    assert!(rows[0].body.contains("admin@vereine.example"));
+    assert!(
+        rows[0]
+            .body
+            .ends_with("\n\n– Vereine im Saarland\nhttps://vereine.example"),
+        "signature (§5.11.7)"
+    );
+
+    // M-06 unsuspend: one more mail, nothing else.
+    clubpub::domain::moderation::unsuspend_club(&data, "tv-musterdorf", None)
+        .await
+        .unwrap();
+    let rows = app.pending_mails().await;
+    assert_eq!(rows.len(), 2, "one mail per trigger (M-06)");
+    assert_eq!(rows[1].kind, "m06");
+    assert_eq!(rows[1].to_address, "vorstand@musterdorf.example");
+    assert_eq!(
+        rows[1].subject,
+        "Vereine im Saarland: Ihre Sperre wurde aufgehoben"
+    );
+
+    // M-10 delete: one mail to the *last* address (§5.11.7), queued before
+    // the account is purged (ADR 0019).
+    clubpub::domain::moderation::delete_club(&data, "tv-musterdorf", None)
+        .await
+        .unwrap();
+    let rows = app.pending_mails().await;
+    assert_eq!(rows.len(), 3, "one mail per trigger (M-10)");
+    assert_eq!(rows[2].kind, "m10");
+    assert_eq!(rows[2].to_address, "vorstand@musterdorf.example");
+    assert_eq!(
+        rows[2].subject,
+        "Vereine im Saarland: Ihr Verein wurde gelöscht"
+    );
+    assert!(rows[2].body.contains("gelöscht"));
+
+    // M-07 password reset request: identical `202` for a known and an
+    // unknown address (§5.11.2: never reveal whether an email is
+    // registered), but a mail only for the known one (§5.11.7).
+    let app = common::app().await;
+    let club_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.insert_account(
+        Some(club_id),
+        "vorstand@musterdorf.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+    let known = app
+        .post_json(
+            "/api/v1/auth/password/forgot",
+            serde_json::json!({"email": "vorstand@musterdorf.example"}),
+        )
+        .await;
+    assert_eq!(known.status(), StatusCode::ACCEPTED);
+    let known_body = common::body_string(known).await;
+    let unknown = app
+        .post_json(
+            "/api/v1/auth/password/forgot",
+            serde_json::json!({"email": "nobody@nowhere.example"}),
+        )
+        .await;
+    assert_eq!(unknown.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        common::body_string(unknown).await,
+        known_body,
+        "identical answer for known and unknown addresses (§5.11.2)"
+    );
+    let rows = app.pending_mails().await;
+    assert_eq!(rows.len(), 1, "no mail for an unknown address (§5.11.7)");
+    assert_eq!(rows[0].kind, "m07");
+    assert_eq!(rows[0].to_address, "vorstand@musterdorf.example");
+    assert_eq!(
+        rows[0].subject,
+        "Vereine im Saarland: Passwort zurücksetzen"
+    );
+    // The link in the body is built from [web] and works through the API.
+    let link = common::TestApp::first_link(&rows[0].body);
+    assert!(
+        link.starts_with("https://vereine.example/passwort-zuruecksetzen?token="),
+        "link from [web] reset_password: {link}"
+    );
+    let token = common::TestApp::token_of(link);
+
+    // Follow the link: reset the password (§5.10.5).
+    let reset = app
+        .post_json(
+            "/api/v1/auth/password/reset",
+            serde_json::json!({"token": token, "password": "s3cure!Enough#2028"}),
+        )
+        .await;
+    assert_eq!(reset.status(), StatusCode::NO_CONTENT);
+    // M-08 for the reset, exactly one mail.
+    let rows = app.pending_mails().await;
+    assert_eq!(rows.len(), 2, "one mail for the reset (M-08)");
+    assert_eq!(rows[1].kind, "m08");
+    assert_eq!(rows[1].to_address, "vorstand@musterdorf.example");
+    assert!(rows[1].body.contains("geändert"));
+    // The token is single use (§5.11.2) and the old password no longer
+    // works (all sessions revoked, §5.11.2).
+    let again = app
+        .post_json(
+            "/api/v1/auth/password/reset",
+            serde_json::json!({"token": token, "password": "s3cure!Enough#2029"}),
+        )
+        .await;
+    assert_eq!(again.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let old_login = app
+        .login("vorstand@musterdorf.example", "s3cure!Enough#2027")
+        .await;
+    assert_eq!(old_login.status(), StatusCode::UNAUTHORIZED);
+    let new_login = app
+        .login("vorstand@musterdorf.example", "s3cure!Enough#2028")
+        .await;
+    assert_eq!(new_login.status(), StatusCode::OK);
+    let cookie = common::TestApp::session_cookie(&new_login).expect("session cookie");
+
+    // M-08 on the API password change (PUT /me/password), exactly one mail.
+    let change = app
+        .authed_json(
+            axum::http::Method::PUT,
+            "/api/v1/me/password",
+            &cookie,
+            serde_json::json!({"current": "s3cure!Enough#2028", "new": "s3cure!Enough#2029"}),
+        )
+        .await;
+    assert_eq!(change.status(), StatusCode::NO_CONTENT);
+    let rows = app.pending_mails().await;
+    assert_eq!(rows.len(), 3, "one mail for the change (M-08)");
+    assert_eq!(rows[2].kind, "m08");
+    assert!(rows[2].body.contains("geändert"));
+
+    // M-01 email change: M-01 to the new address with a working link
+    // (§5.10.5); the old address stays until verified.
+    let change = app
+        .authed_json(
+            axum::http::Method::PUT,
+            "/api/v1/me/email",
+            &cookie,
+            serde_json::json!({"email": "Neue@Musterdorf.example", "password": "s3cure!Enough#2029"}),
+        )
+        .await;
+    assert_eq!(change.status(), StatusCode::ACCEPTED);
+    let rows = app.pending_mails().await;
+    assert_eq!(rows.len(), 4, "one mail for the email change (M-01)");
+    assert_eq!(rows[3].kind, "m01");
+    assert_eq!(rows[3].to_address, "neue@musterdorf.example", "lowercased");
+    assert_eq!(
+        rows[3].subject,
+        "Vereine im Saarland: Bitte E-Mail-Adresse bestätigen"
+    );
+    let link = common::TestApp::first_link(&rows[3].body);
+    assert!(
+        link.starts_with("https://vereine.example/registrieren/bestaetigen?token="),
+        "link from [web] verify_email: {link}"
+    );
+    let verify = app
+        .post_json(
+            "/api/v1/auth/verify-email",
+            serde_json::json!({"token": common::TestApp::token_of(link)}),
+        )
+        .await;
+    assert_eq!(verify.status(), StatusCode::NO_CONTENT);
+    // The account now has the new address (the session survives), and M-09
+    // went to the old one (§5.11.7).
+    let me = app.me_with(&cookie).await;
+    assert_eq!(me.status(), StatusCode::OK);
+    let me = common::body_json(me).await;
+    assert_eq!(me["email"], "neue@musterdorf.example");
+    let rows = app.pending_mails().await;
+    assert_eq!(rows.len(), 5, "one mail to the old address (M-09)");
+    assert_eq!(rows[4].kind, "m09");
+    assert_eq!(rows[4].to_address, "vorstand@musterdorf.example");
+    assert!(rows[4].body.contains("neue@musterdorf.example"));
+
+    // M-12: an email change to an already registered address sends M-12
+    // to that address instead and nothing changes (§5.10.5, §5.11.7) –
+    // at most one per address per 24 h.
+    app.insert_account(None, "andere@example.de", "s3cure!Enough#2027", false)
+        .await;
+    let change = app
+        .authed_json(
+            axum::http::Method::PUT,
+            "/api/v1/me/email",
+            &cookie,
+            serde_json::json!({"email": "andere@example.de", "password": "s3cure!Enough#2029"}),
+        )
+        .await;
+    assert_eq!(change.status(), StatusCode::ACCEPTED);
+    let rows = app.pending_mails().await;
+    assert_eq!(rows.len(), 6, "one M-12 for the taken address");
+    assert_eq!(rows[5].kind, "m12");
+    assert_eq!(rows[5].to_address, "andere@example.de");
+    let me = app.me_with(&cookie).await;
+    assert_eq!(
+        common::body_json(me).await["email"],
+        "neue@musterdorf.example",
+        "nothing changed (§5.10.5)"
+    );
+    // Second attempt within 24 h: throttled, no second M-12 (§5.11.7) –
+    // checked against the database, so it survives a restart (ADR 0019).
+    let data = app.federation.to_request_data();
+    let p = clubpub::mail::params_of(&data, |p| {
+        p.reset_link = "https://vereine.example/passwort-vergessen";
+    });
+    let m12 = clubpub::mail::render(
+        data.config.locale(),
+        clubpub::mail::MailId::M12,
+        "andere@example.de",
+        &p,
+    );
+    clubpub::mail::queue_m12(&data, &m12).await.unwrap();
+    let rows = app.pending_mails().await;
+    assert_eq!(rows.len(), 6, "M-12 throttled once per address per 24 h");
+
+    // With a transport, mails are queued as mail_job and sent by the mail
+    // worker (§5.11.7, ADR 0019); the recipient is right and the job is
+    // `sent`.
+    let app = common::app().await;
+    let transport = app.use_test_mail_transport();
+    let club_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.insert_account(
+        Some(club_id),
+        "vorstand@musterdorf.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+    let data = app.federation.to_request_data();
+    clubpub::domain::moderation::suspend_club(&data, "tv-musterdorf", "court order", None)
+        .await
+        .unwrap();
+    let jobs = app.mail_jobs().await;
+    assert_eq!(jobs.len(), 1, "queued as mail_job with SMTP (§5.11.7)");
+    assert_eq!(jobs[0].status, "pending");
+    let sent = clubpub::mail::worker::process_due_jobs(&data)
+        .await
+        .unwrap();
+    assert_eq!(sent, 1);
+    let sent = transport.sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "exactly one mail sent (M-05)");
+    assert_eq!(sent[0].kind, clubpub::mail::MailId::M05);
+    assert_eq!(sent[0].to, "vorstand@musterdorf.example");
+    let jobs = app.mail_jobs().await;
+    assert_eq!(jobs[0].status, "sent", "job marked sent (§5.11.7)");
 }

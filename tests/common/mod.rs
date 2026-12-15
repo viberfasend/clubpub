@@ -427,3 +427,61 @@ pub async fn body_string(response: Response<Body>) -> String {
 pub async fn body_json(response: Response<Body>) -> serde_json::Value {
     serde_json::from_str(&body_string(response).await).expect("JSON")
 }
+
+impl TestApp {
+    /// Injects the recording mail transport (§5.11.7) into the app state, so
+    /// mails are queued as `mail_job` and "sent" through it; the test reads
+    /// them from the returned shared handle (also after running the mail
+    /// worker).
+    pub fn use_test_mail_transport(&self) -> std::sync::Arc<clubpub::mail::TestMailTransport> {
+        let transport: std::sync::Arc<clubpub::mail::TestMailTransport> = Default::default();
+        let any: std::sync::Arc<dyn clubpub::mail::MailTransport> = transport.clone();
+        *self
+            .state
+            .mail_transport
+            .write()
+            .expect("mail transport lock") = Some(any);
+        transport
+    }
+
+    /// All `pending_mail` rows (mails without SMTP or after failed sends,
+    /// §5.11.1/§5.11.7), oldest first.
+    pub async fn pending_mails(&self) -> Vec<clubpub::db::models::PendingMail> {
+        sqlx::query_as("SELECT * FROM pending_mail ORDER BY id")
+            .fetch_all(&self.state.db)
+            .await
+            .expect("pending_mail")
+    }
+
+    /// All `mail_job` rows (durable queue, §5.11.7), oldest first.
+    pub async fn mail_jobs(&self) -> Vec<clubpub::db::models::MailJob> {
+        sqlx::query_as("SELECT * FROM mail_job ORDER BY id")
+            .fetch_all(&self.state.db)
+            .await
+            .expect("mail_job")
+    }
+
+    /// Extracts the first `https://` link of a mail body (up to the next
+    /// whitespace, without trailing sentence punctuation).
+    pub fn first_link(body: &str) -> &str {
+        let start = body.find("https://").expect("link in the mail body");
+        let end = body[start..]
+            .find(char::is_whitespace)
+            .map(|offset| start + offset)
+            .unwrap_or(body.len());
+        let mut link = &body[start..end];
+        while matches!(
+            link.as_bytes().last(),
+            Some(b'.' | b',' | b';' | b':' | b')' | b'!')
+        ) {
+            link = &link[..link.len() - 1];
+        }
+        link
+    }
+
+    /// The `token` query parameter of a URL.
+    pub fn token_of(url: &str) -> String {
+        let after = url.split("token=").nth(1).expect("token parameter");
+        after.split('&').next().expect("token value").to_owned()
+    }
+}

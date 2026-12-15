@@ -93,7 +93,7 @@ pub async fn instance(data: FedData) -> ApiResult<Json<InstancePublic>> {
         registration_open: false,
         language: config.locale().tag().to_owned(),
         timezone: config.instance.timezone.clone(),
-        smtp_enabled: false,
+        smtp_enabled: config.smtp.is_some(),
         declaration: crate::api::legal::declaration(config),
         legal: crate::api::legal::legal_public(config),
     }))

@@ -12,7 +12,9 @@ use crate::api::public::{
     club_public, event_public, note_public, Address, ClubRef, EventLocation, Location,
 };
 use crate::api::{parse_json, parse_paging, ApiError, ApiResult, Page};
-use crate::db::accounts::{hash_password, set_password, validate_password, verify_password};
+use crate::db::accounts::{
+    find_account_by_email, hash_password, set_password_in_tx, validate_password, verify_password,
+};
 use crate::db::actors::count_followers;
 use crate::db::events::find_event_by_uuid;
 use crate::db::models::{Actor, Event, Note};
@@ -1070,9 +1072,9 @@ pub struct PasswordChange {
 
 /// `PUT /api/v1/me/password` – verifies the current password, applies the
 /// password policy to the new one (§5.11.2) and revokes all other sessions;
-/// `204`.
+/// M-08 (§5.11.7) is queued in the same transaction; `204`.
 ///
-/// Spec: §5.10.3, §5.10.5, §5.11.2
+/// Spec: §5.10.3, §5.10.5, §5.11.2, §5.11.7
 #[utoipa::path(
     put,
     path = "/api/v1/me/password",
@@ -1104,10 +1106,162 @@ pub async fn change_password(
     let hash = hash_password(&input.new)
         .await
         .map_err(|_| ApiError::Internal)?;
-    set_password(&data.db, account.id, &hash, Some(&session.id_hash))
+    // §5.11.7 (ADR 0019): the password change and the M-08 mail are written
+    // in one transaction, so a crash can lose neither.
+    let mut tx = data.db.begin().await.map_err(|_| ApiError::Internal)?;
+    set_password_in_tx(&mut tx, account.id, &hash, Some(&session.id_hash))
         .await
         .map_err(|_| ApiError::Internal)?;
+    let date = data
+        .config
+        .locale()
+        .mail_date(chrono::Utc::now(), &data.config.instance.timezone);
+    let reset_link = data.config.web_forgot_password_url();
+    let p = crate::mail::MailParams {
+        date: &date,
+        reset_link: &reset_link,
+        ..crate::mail::params_of(&data, |_| ())
+    };
+    let mail = crate::mail::render(
+        data.config.locale(),
+        crate::mail::MailId::M08,
+        &account.email,
+        &p,
+    );
+    let queued = if crate::mail::smtp_enabled(&data) {
+        crate::mail::insert_job(&mut *tx, &mail).await
+    } else {
+        crate::mail::insert_pending(&mut *tx, &mail).await
+    };
+    queued.map_err(|_| ApiError::Internal)?;
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /api/v1/me/email` body (§5.10.5).
+///
+/// Spec: §5.10.5
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmailChange {
+    pub email: String,
+    pub password: String,
+}
+
+/// Validates an email address (§5.10.5: also the login): non-empty, one
+/// `@` with a non-empty local and domain part, no whitespace, at most 254
+/// characters; stored lowercased (§5.3).
+///
+/// Spec: §5.3 `account`, §5.10.5
+fn validate_email(email: &str) -> Result<(), &'static str> {
+    let email = email.trim();
+    if email.is_empty() || email.chars().count() > 254 {
+        return Err("invalid_format");
+    }
+    if email.chars().any(char::is_whitespace) {
+        return Err("invalid_format");
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return Err("invalid_format");
+    };
+    if local.is_empty() || domain.is_empty() || !domain.contains('.') {
+        return Err("invalid_format");
+    }
+    Ok(())
+}
+
+/// `PUT /api/v1/me/email` – `{email, password}` (§5.10.5): `202` always
+/// after a correct password. A `change_email` token (24 h, §5.11.2) is
+/// created and M-01 (§5.11.7) goes to the new address in the same
+/// transaction; the old address stays until the new one is verified
+/// (`POST /auth/verify-email`, then M-09). If the new address is already
+/// registered, M-12 (§5.11.7, at most one per address per 24 h) goes to it
+/// and nothing changes (§5.10.5).
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.2, §5.11.7, §5.8 AC-31
+#[utoipa::path(
+    put,
+    path = "/api/v1/me/email",
+    request_body = EmailChange,
+    responses(
+        (status = 202, description = "M-01 queued to the new address (or M-12 if taken)"),
+        (status = 401, description = "wrong password", body = serde_json::Value),
+        (status = 422, description = "invalid email address", body = serde_json::Value)
+    )
+)]
+pub async fn change_email(
+    session: Session,
+    data: FedData,
+    req: Request<Body>,
+) -> ApiResult<StatusCode> {
+    let input: EmailChange = parse_json(req).await?;
+    let account = &session.account;
+    if !verify_password(&input.password, &account.pw_hash).await {
+        return Err(ApiError::InvalidCredentials);
+    }
+    let new_email = input.email.trim().to_lowercase();
+    if let Err(code) = validate_email(&new_email) {
+        return Err(ApiError::validation("email", code));
+    }
+    if new_email == account.email {
+        // Already the address of this account: nothing changes (§5.10.5).
+        return Ok(StatusCode::ACCEPTED);
+    }
+    if let Some(taken) = find_account_by_email(&data.db, &new_email)
+        .await
+        .map_err(|_| ApiError::Internal)?
+    {
+        if taken.id != account.id {
+            // §5.10.5: M-12 to the taken address instead, nothing changes.
+            let reset_link = data.config.web_forgot_password_url();
+            let p = crate::mail::MailParams {
+                reset_link: &reset_link,
+                ..crate::mail::params_of(&data, |_| ())
+            };
+            let mail = crate::mail::render(
+                data.config.locale(),
+                crate::mail::MailId::M12,
+                &new_email,
+                &p,
+            );
+            crate::mail::queue_m12(&data, &mail)
+                .await
+                .map_err(|_| ApiError::Internal)?;
+            return Ok(StatusCode::ACCEPTED);
+        }
+        return Ok(StatusCode::ACCEPTED);
+    }
+    // M-01 with a change_email token to the new address (§5.10.5), in one
+    // transaction with the token (ADR 0019).
+    let mut tx = data.db.begin().await.map_err(|_| ApiError::Internal)?;
+    let (token, _) = crate::db::tokens::create_token(
+        &mut *tx,
+        account.id,
+        crate::db::tokens::CHANGE_EMAIL,
+        Some(&new_email),
+        crate::db::tokens::VERIFY_VALIDITY,
+    )
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let link = data.config.web_verify_email_url(&token);
+    let p = crate::mail::MailParams {
+        link: &link,
+        ..crate::mail::params_of(&data, |_| ())
+    };
+    let mail = crate::mail::render(
+        data.config.locale(),
+        crate::mail::MailId::M01,
+        &new_email,
+        &p,
+    );
+    let queued = if crate::mail::smtp_enabled(&data) {
+        crate::mail::insert_job(&mut *tx, &mail).await
+    } else {
+        crate::mail::insert_pending(&mut *tx, &mail).await
+    };
+    queued.map_err(|_| ApiError::Internal)?;
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 /// `GET /api/v1/me/export` – one JSON document with the account, the club

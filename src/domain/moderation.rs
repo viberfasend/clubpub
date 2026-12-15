@@ -2,6 +2,9 @@
 //! by the admin API (§5.10.3, issue #30): suspend/unsuspend/delete of a
 //! club, domain blocks. Every action writes an `audit_log` entry naming the
 //! acting account (API) or `account_id` NULL with `detail = 'cli'` (CLI).
+//! The mails of §5.11.7 (M-05 suspend, M-06 unsuspend, M-10 delete) are
+//! queued in the same transaction as the status change, so the CLI and the
+//! admin API send them alike (ADR 0019).
 //!
 //! - Suspend: `403` on the AS2 URLs/inbox (§5.2, done), hidden from API and
 //!   feeds (selection filters on `active`), no new deliveries (the worker
@@ -51,6 +54,40 @@ fn now_str() -> String {
     chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// Queues a moderation mail inside the given transaction – the mail is
+/// never lost if the process dies between the status change and the send
+/// (§5.11.7, ADR 0019): M-05 suspend and M-06 unsuspend (§5.11.7) with
+/// `reason`, M-10 delete with the local date.
+///
+/// Spec: §5.11.7, ADR 0019
+async fn queue_moderation_mail(
+    data: &FedData,
+    tx: &mut sqlx::SqliteTransaction<'_>,
+    kind: crate::mail::MailId,
+    to: &str,
+    club: &str,
+    reason: &str,
+) -> DomainResult<()> {
+    let date = data
+        .config
+        .locale()
+        .mail_date(chrono::Utc::now(), &data.config.instance.timezone);
+    let p = crate::mail::MailParams {
+        club,
+        reason,
+        date: &date,
+        ..crate::mail::params_of(data, |_| ())
+    };
+    let mail = crate::mail::render(data.config.locale(), kind, to, &p);
+    if crate::mail::smtp_enabled(data) {
+        crate::mail::insert_job(&mut **tx, &mail).await
+    } else {
+        crate::mail::insert_pending(&mut **tx, &mail).await
+    }
+    .map_err(DomainError::internal)?;
+    Ok(())
+}
+
 /// Unix milliseconds (for the `Delete` activity id, §5.4.5).
 fn unix_ms() -> u64 {
     std::time::SystemTime::now()
@@ -73,10 +110,12 @@ async fn club_by_slug(data: &FedData, slug: &str) -> DomainResult<Actor> {
 
 /// Suspends a club (`active` → `suspended`, §5.11.5): status `suspended`
 /// with reason; AS2 `403`, WebFinger `404`, hidden from API/feeds, no new
-/// deliveries, nothing federated. Audit entry names the acting account
-/// (`detail = "api"`) or the CLI (`detail = "cli"`).
+/// deliveries, nothing federated. M-05 (§5.11.7) goes to the club's
+/// address in the same transaction as the status change (ADR 0019). Audit
+/// entry names the acting account (`detail = "api"`) or the CLI
+/// (`detail = "cli"`).
 ///
-/// Spec: §5.11.5, §5.2, §5.10.5
+/// Spec: §5.11.5, §5.2, §5.10.5, §5.11.7
 pub async fn suspend_club(
     data: &FedData,
     slug: &str,
@@ -87,6 +126,7 @@ pub async fn suspend_club(
     if club.status != "active" {
         return Err(DomainError::InvalidState); // only active → suspended (§5.11.5)
     }
+    let mut tx = data.db.begin().await.map_err(DomainError::internal)?;
     let updated = sqlx::query_as::<_, Actor>(
         "UPDATE actor SET status = 'suspended', status_reason = ?, updated_at = ?
          WHERE id = ? RETURNING *",
@@ -94,9 +134,27 @@ pub async fn suspend_club(
     .bind(reason)
     .bind(now_str())
     .bind(club.id)
-    .fetch_one(&data.db)
+    .fetch_one(&mut *tx)
     .await
     .map_err(DomainError::internal)?;
+    // M-05 to the club's address (§5.11.7), same transaction (ADR 0019).
+    let account = sqlx::query_scalar::<_, String>("SELECT email FROM account WHERE actor_id = ?")
+        .bind(club.id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(DomainError::internal)?;
+    if let Some(address) = account {
+        queue_moderation_mail(
+            data,
+            &mut tx,
+            crate::mail::MailId::M05,
+            &address,
+            &club.name,
+            reason,
+        )
+        .await?;
+    }
+    tx.commit().await.map_err(DomainError::internal)?;
     audit::log(
         &data.db,
         actor.map(|a| a.account_id),
@@ -110,9 +168,10 @@ pub async fn suspend_club(
 }
 
 /// Unsuspends a club (`suspended` → `active`, reason cleared; §5.11.5:
-/// unsuspend restores everything, no replay). Audit entry.
+/// unsuspend restores everything, no replay). M-06 (§5.11.7) goes to the
+/// club's address in the same transaction. Audit entry.
 ///
-/// Spec: §5.11.5, §5.10.5
+/// Spec: §5.11.5, §5.10.5, §5.11.7
 pub async fn unsuspend_club(
     data: &FedData,
     slug: &str,
@@ -122,6 +181,7 @@ pub async fn unsuspend_club(
     if club.status != "suspended" {
         return Err(DomainError::InvalidState); // only suspended → active (§5.11.5)
     }
+    let mut tx = data.db.begin().await.map_err(DomainError::internal)?;
     let updated = sqlx::query_as::<_, Actor>(
         "UPDATE actor SET status = 'active', status_reason = NULL, approved_at = COALESCE(approved_at, ?), updated_at = ?
          WHERE id = ? RETURNING *",
@@ -129,9 +189,27 @@ pub async fn unsuspend_club(
     .bind(now_str())
     .bind(now_str())
     .bind(club.id)
-    .fetch_one(&data.db)
+    .fetch_one(&mut *tx)
     .await
     .map_err(DomainError::internal)?;
+    // M-06 to the club's address (§5.11.7), same transaction (ADR 0019).
+    let account = sqlx::query_scalar::<_, String>("SELECT email FROM account WHERE actor_id = ?")
+        .bind(club.id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(DomainError::internal)?;
+    if let Some(address) = account {
+        queue_moderation_mail(
+            data,
+            &mut tx,
+            crate::mail::MailId::M06,
+            &address,
+            &club.name,
+            "",
+        )
+        .await?;
+    }
+    tx.commit().await.map_err(DomainError::internal)?;
     audit::log(
         &data.db,
         actor.map(|a| a.account_id),
@@ -188,38 +266,59 @@ pub async fn delete_club(
     enqueue_activity(data, &club, &delete, &targets)
         .await
         .map_err(DomainError::internal)?;
-    // Purge (§5.11.5); sessions cascade from account. The `actor` row stays
-    // (status `deleted`), so the club's inbox items are deleted explicitly.
-    // Reactions to the club's objects go first (§5.13.2).
+    // Purge (§5.11.5). Reactions to the club's objects go first (§5.13.2).
+    // The `actor` row stays (status `deleted`), so the club's inbox items are
+    // deleted explicitly. The rest of the purge runs in one transaction
+    // together with the M-10 mail (§5.11.7) to the last address – the
+    // address is purged with the account, so the mail must be queued first.
     crate::db::reactions::remove_for_club(&data.db, &data.config.base_url(), club.id)
         .await
         .map_err(DomainError::internal)?;
     crate::db::inbox_items::delete_for_club(&data.db, club.id)
         .await
         .map_err(DomainError::internal)?;
+    let mut tx = data.db.begin().await.map_err(DomainError::internal)?;
+    let last_address =
+        sqlx::query_scalar::<_, String>("SELECT email FROM account WHERE actor_id = ?")
+            .bind(club.id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(DomainError::internal)?;
+    if let Some(address) = &last_address {
+        queue_moderation_mail(
+            data,
+            &mut tx,
+            crate::mail::MailId::M10,
+            address,
+            &club.name,
+            "",
+        )
+        .await?;
+    }
+    // Sessions cascade from account.
     sqlx::query("DELETE FROM event WHERE actor_id = ?")
         .bind(club.id)
-        .execute(&data.db)
+        .execute(&mut *tx)
         .await
         .map_err(DomainError::internal)?;
     sqlx::query("DELETE FROM note WHERE actor_id = ?")
         .bind(club.id)
-        .execute(&data.db)
+        .execute(&mut *tx)
         .await
         .map_err(DomainError::internal)?;
     sqlx::query("DELETE FROM follower WHERE local_actor_id = ?")
         .bind(club.id)
-        .execute(&data.db)
+        .execute(&mut *tx)
         .await
         .map_err(DomainError::internal)?;
     sqlx::query("DELETE FROM inbox_queue WHERE target_actor_id = ?")
         .bind(club.id)
-        .execute(&data.db)
+        .execute(&mut *tx)
         .await
         .map_err(DomainError::internal)?;
     sqlx::query("DELETE FROM account WHERE actor_id = ?")
         .bind(club.id)
-        .execute(&data.db)
+        .execute(&mut *tx)
         .await
         .map_err(DomainError::internal)?;
     sqlx::query(
@@ -227,9 +326,10 @@ pub async fn delete_club(
     )
     .bind(now_str())
     .bind(club.id)
-    .execute(&data.db)
+    .execute(&mut *tx)
     .await
     .map_err(DomainError::internal)?;
+    tx.commit().await.map_err(DomainError::internal)?;
     audit::log(
         &data.db,
         actor.map(|a| a.account_id),

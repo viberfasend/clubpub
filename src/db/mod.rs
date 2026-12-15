@@ -17,6 +17,7 @@ pub mod queue;
 pub mod reactions;
 pub mod retention;
 pub mod startup;
+pub mod tokens;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::SqlitePool;
@@ -90,11 +91,14 @@ mod tests {
                 "inbox_item",
                 "inbox_queue",
                 "instance",
+                "mail_job",
                 "note",
                 "object_reaction",
+                "pending_mail",
                 "received_activity",
                 "remote_actor",
-                "session"
+                "session",
+                "token"
             ]
         );
 
@@ -370,11 +374,14 @@ mod tests {
                 "inbox_item",
                 "inbox_queue",
                 "instance",
+                "mail_job",
                 "note",
                 "object_reaction",
+                "pending_mail",
                 "received_activity",
                 "remote_actor",
-                "session"
+                "session",
+                "token"
             ]
         );
 

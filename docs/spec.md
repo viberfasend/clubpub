@@ -1,6 +1,6 @@
 # ClubPub – Clubs in the Fediverse: Tech Stack and MVP Specification
 
-Last updated: 2026-12-13 · Author: Andreas
+Last updated: 2026-12-15 · Author: Andreas
 
 > This document is the **single source of truth** for ClubPub.
 > Code, tests and ADRs refer to its sections (`§5.5` etc.).
@@ -77,6 +77,11 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-15 | §5.5.2 | Decided with issue #28: "live" for `inReplyTo` = own, not deleted event or note of an *active* club; clubs that are not `active` receive no items (discarded, no replay on unsuspend); `Public` spellings; `Update{Note}` replaces only the stored content, never the routing. |
 | 2026-12-15 | §5.11.4 | Incoming remote Note content is limited to 10 000 characters of the sanitized HTML (truncated and sanitized again, the item is kept); remote actor names are stored as plain text with markup stripped. |
 | 2026-12-15 | §5.10.5, §5.3 | `inbox_item.object_json` holds the remote Note reduced to `id`, `url?`, `content?` (sanitized), `inReplyTo?`; `object_url` is the Note's `url` (absolute http(s)) else absent; `author.url` is omitted (the `remote_actor` cache stores no `url`). Inbox items are part of the data export (§5.13.2). |
+| 2026-12-15 | §4.1 | Pilot table updated: host health (AC-15) and reactions (AC-16), built ahead of the MVP, are part of the pilot; mails, password reset by mail and email change are built ahead of the MVP too (registration stays closed), `[smtp]` is honoured; AC-15, AC-16 and AC-31 (partly) removed from the deferred list. |
+| 2026-12-15 | §5.3 | New table `mail_job` (durable mail queue, §5.11.7); `pending_mail` gains `kind` (`m01`–`m12`); new indexes `token(expires_at)`, `mail_job(status, next_attempt_at)` and `mail_job(kind, to_address, created_at)`. |
+| 2026-12-15 | §5.11.7 | Mail sending made concrete and restart-safe: every mail is written to `mail_job` in the same transaction as the change that triggers it; a mail worker beside the delivery worker sends it; retries after 1, 5 and 24 minutes, then the failure is logged without the address and the mail is kept as `pending_mail`; `sent` jobs are purged after 24 h (M-12 throttle survives a restart). |
+| 2026-12-15 | §5.13.2 | Retention of `mail_job` (`sent` 24 h) added; `pending_mail` row covers mails without SMTP and after failed sends. |
+| 2026-12-15 | §5.10.5 | Clarified with the implementation: `POST /auth/verify-email` answers `409 invalid_state` when the new address was taken by another account between the change request and the verification. |
 
 ### 0.3 Open questions
 
@@ -235,28 +240,30 @@ the pilot leaves parts out, it does not change behaviour.
 | Area | In the pilot | Deferred to the MVP |
 |---|---|---|
 | F-01 Group actor | complete: discovery, receive pipeline, follow/unfollow, remote actor updates and deletes (§5.2, §5.4.1, §5.5.4) | – |
-| Delivery | §5.6 without host health | host health (Q-03, AC-15) |
+| Delivery | §5.6 complete; host health (Q-03, AC-15) was built ahead of the MVP | – |
 | F-02 Events, F-09 relay | complete (§5.4.3, §5.5.3, §5.6, §5.11.3) | – |
 | F-03 Announcements | create and delete | – |
 | F-04, F-05 Map data and feeds | complete (§5.9) | – |
 | F-06 Inbox | complete: incoming `Create{Note}` is routed to inbox items (§5.5.2, AC-05) and `Like`/`Announce`/`Undo` are counted (§5.5.1, AC-16) | – |
-| F-07 Accounts | clubs created by the admin with `clubpub club create` (status `active`); login, logout, sessions, CSRF, password change (§5.10.2, §5.11.2) | self-registration, email verification, approval flow, password reset by mail, mails (§5.11.1, §5.11.7) |
-| F-08 Moderation | CLI: `club suspend`, `club unsuspend`, `club delete`, `domain-block add/remove`; behaviour as in §5.11.5 including `Delete{Group}`; audit log entries for these commands | report form, incoming `Flag` (answered `202` and discarded), admin API for approvals and reports (§5.10.3: `approve`/`reject`, `reports`, `resolve`; the other admin endpoints are built ahead of the MVP, issue #30) |
-| F-10 API | OpenAPI; public endpoints except `POST /reports`; `auth/login`, `auth/logout`, `auth/me`; club endpoints for profile, events, announcements, password, inbox; data export; admin endpoints for clubs, domain blocks, hosts and audit log (issue #30, ahead of the MVP) | registration, verification and reset endpoints, email endpoints, admin endpoints for approvals, reports and mail |
+| F-07 Accounts | clubs created by the admin with `clubpub club create` (status `active`); login, logout, sessions, CSRF, password change (§5.10.2, §5.11.2); password reset by mail and email change, built ahead of the MVP like AC-15/AC-16, including mail delivery (§5.11.7) and the mails it triggers (M-01, M-05 to M-10, M-12) | self-registration, email verification of registrations, approval flow (§5.11.1, M-02 to M-04) |
+| F-08 Moderation | CLI: `club suspend`, `club unsuspend`, `club delete`, `domain-block add/remove`; behaviour as in §5.11.5 including `Delete{Group}`; audit log entries for these commands; the mails of §5.11.7 (M-05, M-06, M-10) go out with these actions | report form, incoming `Flag` (answered `202` and discarded), admin API for approvals, reports and mail (§5.10.3: `approve`/`reject`, `reports`, `resolve`, `GET /admin/mail`; the other admin endpoints are built ahead of the MVP, issue #30), M-11 |
+| F-10 API | OpenAPI; public endpoints except `POST /reports`; `auth/login`, `auth/logout`, `auth/me`, `auth/password/forgot`, `auth/password/reset`, `auth/verify-email`, `PUT /me/email`; club endpoints for profile, events, announcements, password, inbox; data export; admin endpoints for clubs, domain blocks, hosts and audit log (issue #30, ahead of the MVP) | registration endpoint, admin endpoints for approvals, reports and mail |
 | Security and operations | §5.12 complete (SSRF, rate limits, clock); subcommands, backup, `[legal]`, terms of use, retention jobs, install guide, container image, startup order (§5.7) | – |
 | Reference UI | map and list, club page, event page, announcement page, login, club area (profile with map picker, events, announcements, password), `/impressum`, `/datenschutz`, `/nutzungsregeln` | registration, password reset, inbox view, report form, admin pages |
 
-**Configuration in the pilot:** `[smtp]` is ignored and `[instance]
-registration_open` is forced to `false` (NodeInfo `openRegistrations: false`,
-`auth/register` not routed).
+**Configuration in the pilot:** `[smtp]` is honoured (without it, mails are
+stored as `pending_mail`, §5.11.1) and `[instance] registration_open` is
+forced to `false` (NodeInfo `openRegistrations: false`, `auth/register` not
+routed).
 
 **Pilot acceptance:** AC-01 to AC-04, AC-06 to AC-14, AC-17, AC-18, AC-20 (login
 part: Argon2id, uniform failures, lockout), AC-21 to AC-25, AC-26, AC-27 (via
 CLI), AC-28 (via CLI and via the admin API, without the report part), AC-30,
-and the interoperability protocol §5.8.1 steps 1 to 10. Host health (AC-15),
-reactions (AC-16), inbox items (AC-05) and content sanitizing (AC-25) were
-deferred to the MVP and are built ahead of it. Deferred: AC-19, AC-29, AC-31
-(registration, reports, mails).
+AC-31 (partly – the registration and report triggers follow in the MVP), and
+the interoperability protocol §5.8.1 steps 1 to 10. Host health (AC-15),
+reactions (AC-16), inbox items (AC-05), content sanitizing (AC-25) and the
+mail part of AC-31 were deferred to the MVP and are built ahead of it.
+Deferred: AC-19, AC-29 (registration, reports).
 
 **Pilot exit:** the interoperability protocol passes on the staging instance,
 at least three clubs have published events for four weeks, and there is no
@@ -363,7 +370,8 @@ a later migration.
 | `account` | id, actor_id (unique; NULL for admins), email (unique, lowercase), pw_hash (Argon2id PHC string), is_admin, email_verified_at, declaration (verbatim text), declaration_version, terms_version, declared_at, created_at, last_login_at | new |
 | `session` | id_hash (PK, SHA-256 of the cookie value), account_id, created_at, last_seen_at, expires_at | new |
 | `token` | hash (PK), account_id, purpose (`verify_email`, `change_email`, `reset_password`), new_email (only for `change_email`), expires_at, used_at | new |
-| `pending_mail` | id, to_address, subject, body, created_at – without SMTP (§5.11.1) or after failed sends (§5.11.7), purged after 7 days | new |
+| `mail_job` | id, kind (`m01`–`m12`), to_address, subject, body, attempts, next_attempt_at, status (`pending`, `sent`), last_error, created_at – durable mail queue (§5.11.7); `sent` rows are purged after 24 h | new |
+| `pending_mail` | id, kind (`m01`–`m12`), to_address, subject, body, created_at – without SMTP (§5.11.1) or after failed sends (§5.11.7), purged after 7 days | new |
 | `report` | id, source (`visitor`, `club`, `federation`), reporter (remote actor URI or account id, NULL for visitors), contact_email, target_type (`club`, `event`, `note`, `remote_object`), target_ref, reason (`spam`, `illegal`, `not_a_club`, `other`), comment, activity_id (unique, NULL), status (`open`, `resolved`, `dismissed`), resolution, created_at, notified_at, resolved_at, resolved_by | new |
 | `domain_block` | domain (PK), reason (internal), public_note, created_at, created_by | new |
 | `audit_log` | id, at, account_id, action, target, detail – append-only, kept 1 year | new |
@@ -406,6 +414,8 @@ midnight after the last day (exclusive), both in `timezone` converted to UTC.
 `note(actor_id, published) WHERE deleted IS NULL`,
 `delivery_job(status, next_attempt_at)`, `follower(remote_actor_id)`,
 `inbox_item(actor_id, read, received_at)`, `session(expires_at)`,
+`token(expires_at)`, `mail_job(status, next_attempt_at)`,
+`mail_job(kind, to_address, created_at)` (M-12 throttle),
 `object_reaction(object_uri)`.
 
 **Retention:** tombstones (`event.deleted`, `note.deleted`) are kept 90 days
@@ -1573,7 +1583,7 @@ event that starts before now → `fields.start_local = start_in_past`. A
 | Request | Body | Response |
 |---|---|---|
 | `POST /auth/register` | `name`, `slug`, `legal_form`, `register_nr?`, `register_court?`, `category`, `address` (all three fields required), `location?`, `website?`, `email`, `password`, `declaration_accepted: true`, `declaration_version`, `terms_version`, `website_url` (honeypot, must be empty) | `201` `{status: "pending"}` – also when the email is already registered (then nothing is stored and M-12 goes to that address) or the honeypot is filled (nothing stored, no mail) |
-| `POST /auth/verify-email` | `token` | `204` |
+| `POST /auth/verify-email` | `token` | `204`; `409 invalid_state` if the new address was taken by another account between the change request and the verification (§5.11.7) |
 | `POST /auth/login` | `email`, `password` | `200` `Me`, sets the cookie |
 | `POST /auth/logout` | – | `204` |
 | `GET /auth/me` | – | `200` `Me` or `401` |
@@ -1883,9 +1893,21 @@ Bodies (each ends with the signature `– {instance}\n{web.base_url}`):
   address per 24 h.
 
 No mail goes out for a reset request to an unknown address, and the API
-answer is the same either way (§5.11.2). Mail sending runs asynchronously
-after the database change; a failed send is retried 3 times over 30 minutes,
-then logged (without the address) and stored in `pending_mail`.
+answer is the same either way (§5.11.2).
+
+**Queue and sending (restart-safe):** every mail is first written to the
+durable queue `mail_job` (§5.3) **in the same transaction** as the change
+that triggers it, so a crash between the change and the send can lose no
+mail. A mail worker beside the delivery worker (§5.7.1) sends the due jobs
+via `[smtp]`. A failed send is retried 3 times over 30 minutes (after 1, 5
+and 24 minutes); after the third retry the failure is logged **without the
+address** (§5.7.3), the mail is kept as a `pending_mail` row and the job is
+removed. `pending_mail` is what `GET /api/v1/admin/mail` shows (§5.10.3).
+Without `[smtp]` no job is created: the mail is stored as a `pending_mail`
+row directly. Successful jobs keep status `sent` for 24 hours – so the M-12
+throttle of the last 24 h survives a restart – and are then purged
+(§5.13.2). Recipient addresses appear in no application log and live only in
+`mail_job` and `pending_mail` (§5.7.3).
 
 ### 5.12 Inbound limits and security
 
@@ -1956,7 +1978,8 @@ Germany, where the pilot runs.
 | Received activity ids, inbound queue | `received_activity`, `inbox_queue` | 7 days |
 | Tombstones | `event`, `note` | 90 days |
 | Sessions, tokens | `session`, `token` | until expiry |
-| Mails without SMTP | `pending_mail` | 7 days |
+| Mail queue | `mail_job` | `sent` 24 h; failed mails move to `pending_mail` (§5.11.7) |
+| Mails without SMTP or after failed sends | `pending_mail` | 7 days |
 | Audit log | `audit_log` | 1 year |
 | IP addresses | reverse proxy log only | at most 7 days |
 
