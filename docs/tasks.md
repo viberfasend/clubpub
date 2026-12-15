@@ -20,16 +20,17 @@ the pilot defers are marked *(MVP)*.
 | P5 | SSRF with DNS check, rate limits, clock warning | §5.12 | – (unit + integration tests: `tests/ratelimit.rs`) |
 | P6 ([#12](https://github.com/viberfasend/clubpub/issues/12)) | API skeleton, OpenAPI (utoipa), errors, paging, public endpoints, search | §5.10.1, §5.10.3, §5.10.5, §5.10.6 | AC-17 (done) |
 | P7 ([#13](https://github.com/viberfasend/clubpub/issues/13)) | Accounts without registration: `account`, `session`, Argon2id, login/logout/me, lockout, CSRF; club endpoints (profile, events, notes, password, export) – done; location rules | §5.10.2, §5.11.2, §5.11.6, §5.13 | AC-20, AC-21, AC-22, AC-23, AC-24 (all enabled) |
-| P8 ([#14](https://github.com/viberfasend/clubpub/issues/14)) | CLI subcommands (`serve`/`healthcheck`/`backup`/`admin create`/`club …`/`domain-block …`), audit log, moderation effects, `[legal]` + terms, retention job, graceful shutdown – done (reports/Flag/admin API deferred, §4.1) | §5.7.1, §5.11.5, §5.13 | AC-26, AC-27, AC-28 (enabled) |
+| P8 ([#14](https://github.com/viberfasend/clubpub/issues/14)) | CLI subcommands (`serve`/`healthcheck`/`backup`/`admin create`/`club …`/`domain-block …`), audit log, moderation effects, `[legal]` + terms, retention job, graceful shutdown – done (reports/Flag deferred, §4.1; admin API built ahead of the MVP, #30) | §5.7.1, §5.11.5, §5.13 | AC-26, AC-27, AC-28 (enabled) |
 | P9 ([#15](https://github.com/viberfasend/clubpub/issues/15)) | Container image (HEALTHCHECK, non-root), release workflow (musl x86_64/aarch64, GHCR multi-arch), `deploy/` files, `docs/install.md` – done | §5.7.4, §5.7.5 | AC-10 (enabled; stopwatch run manual) |
 | P10 | Release automation: Conventional Commit PR title check, release-plz release PR and tag, release notes from the tag's CHANGELOG section (ADR 0018) – done; open: owner setup (release App, ruleset bypass, required check `pr title`) and the hand-made first tag `v0.1.0` (`docs/maintainers/releasing.md`) | §5.7.5 | – |
 | UI ([#16](https://github.com/viberfasend/clubpub/issues/16)) | Reference UI (separate repository), pilot pages per §4.1 | §5.10.4, §4.1 | – |
 | Staging ([#17](https://github.com/viberfasend/clubpub/issues/17)) | Interoperability protocol steps 1, 2, 5–10 on staging | §5.8.1 | AC-01–AC-06 (real servers) |
 
 Deferred to the MVP: inbox items (AC-05), registration, verification,
-password reset by mail and mails (AC-19, AC-31), report form, `Flag` handling
-and admin API (AC-29). Host health (AC-15) and reactions (AC-16) were also
-deferred and are now built ahead of the MVP.
+password reset by mail and mails (AC-19, AC-31), report form and `Flag`
+handling (AC-29). Host health (AC-15) and reactions (AC-16) were also deferred and
+are now built ahead of the MVP; so is the admin API of §5.10.3 except
+approve/reject (#26), reports/resolve (#29) and mail (#27) ([#30](https://github.com/viberfasend/clubpub/issues/30)).
 
 ## Revision 4: region- and language-neutral core (spec §5.14, ADR 0017)
 
@@ -101,7 +102,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
       delivery client and the library's client (`federation::verifier`,
       `federation::fetch_client`) – §5.12 (P5)
 - [x] `Update{Group}` on profile change (`domain::club::update_club_profile`, id `{actor id}#update-{unix_ms}`, unique per change; category-only changes are local-only) – §5.4.1, §5.4.5, §5.10.5
-- [x] `audit_log` table (migration 8) – CLI moderation writes entries with `detail = 'cli'`; `legal_form`/`register_nr`/`register_court` changes still TODO(§5.10.5 audit) in `domain::club` – §5.10.5, §5.3
+- [x] `audit_log` table (migration 8) – CLI moderation writes entries with `detail = 'cli'`, API entries `detail = 'api'` with the acting account; `legal_form`/`register_nr`/`register_court` changes are recorded with the old and new values (action `register change`) – §5.10.5, §5.11.5, §5.3
 
 ### F-02 Events – §5.4.3, §5.6, §5.11.3
 
@@ -114,7 +115,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [~] Location rules: `bbox` check and group-wise club fallback done – §5.11.6 (`address_source`/`coordinates_source` columns not added yet)
 - [x] Delivery worker: jobs, classification, retry schedule, claiming,
       cleanup, sharedInbox bundling – §5.6, ADR 0004 → **AC-15** (enabled)
-- [x] `host_health` (Q-03; [#31](https://github.com/viberfasend/clubpub/issues/31)): migration 9, `db::hosts`, degraded/probe/unavailable/recovery in `delivery::worker`, inbound recovery in the receive pipeline, retention – §5.6, ADR 0013 → **AC-15** (enabled); `GET /api/v1/admin/hosts` follows with the admin API
+- [x] `host_health` (Q-03; [#31](https://github.com/viberfasend/clubpub/issues/31)): migration 9, `db::hosts`, degraded/probe/unavailable/recovery in `delivery::worker`, inbound recovery in the receive pipeline, retention – §5.6, ADR 0013 → **AC-15** (enabled); `GET /api/v1/admin/hosts` built with the admin API ([#30](https://github.com/viberfasend/clubpub/issues/30))
 
 ### F-03 Announcements – §5.4.4
 
@@ -158,6 +159,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] Suspend/unsuspend via CLI (`domain::moderation`), club state table, no deliveries while suspended – §5.11.5 → **AC-26** (enabled)
 - [x] Delete club via CLI with `Delete{Group}` delivery jobs + purge, slug reserved – §5.11.5 → **AC-27** (enabled)
 - [x] Domain blocks via CLI: inbound 403, pending jobs failed, followers/inbox items removed, audit entries – §5.11.5, §5.12 → **AC-28** (enabled)
+- [x] Admin API: stats, clubs list/detail, suspend/unsuspend/delete, domain blocks, hosts, audit log; admin guard, one audit entry per action (approve/reject, reports/resolve and mail follow with [#26](https://github.com/viberfasend/clubpub/issues/26), [#29](https://github.com/viberfasend/clubpub/issues/29), [#27](https://github.com/viberfasend/clubpub/issues/27)) – §5.10.3, §5.10.5 ([#30](https://github.com/viberfasend/clubpub/issues/30)) → **AC-23**, **AC-26**, **AC-27**, **AC-28** (API variants enabled)
 
 ### F-09 Relay – §5.4.2, §5.5.3
 
@@ -172,7 +174,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] API skeleton: error format (§5.10.6 JSON), paging, OpenAPI via utoipa 5 + utoipa-axum 0.1.3 (ADR 0015), 64 KiB body limit – `src/api/mod.rs` → **AC-17** (enabled)
 - [x] Public endpoints `/api/v1/instance`, `/categories`, `/clubs…`, `/events…`, `/notes…` with §5.9.1 selection and `q` search – `src/api/public.rs` – §5.10.3, §5.10.5
 - [x] Club endpoints `/api/v1/me/*` (club, events incl. cancel, notes, password, export) – `src/api/me.rs` – §5.10.3 → **AC-23**, **AC-24** (enabled)
-- [ ] Admin endpoints ([#30](https://github.com/viberfasend/clubpub/issues/30)) – §5.10.3
+- [x] Admin endpoints except approve/reject, reports/resolve and mail ([#30](https://github.com/viberfasend/clubpub/issues/30); they follow with #26/#29/#27) – §5.10.3
 - [x] Payloads and error codes per §5.10.5, §5.10.6; JSON Merge Patch on `PATCH /me/club`; search `q` – §5.10
 - [x] Data export `GET /api/v1/me/export` (at most once per hour) – §5.13
 
@@ -225,12 +227,12 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-20 | `ac20_passwords_and_login_rate_limit` | enabled |
 | AC-21 | `ac21_session_cookie_lifecycle` | enabled |
 | AC-22 | `ac22_csrf_protection_on_state_changing_requests` | enabled |
-| AC-23 | `ac23_clubs_are_isolated_and_roles_enforced` | enabled |
+| AC-23 | `ac23_clubs_are_isolated_and_roles_enforced` and `ac23_admin_api_routes_enforce_roles` | enabled |
 | AC-24 | `ac24_event_lifecycle_via_api_federates_correctly` | enabled |
 | AC-25 | `ac25_content_is_sanitized_and_limited` | ignored |
-| AC-26 | `ac26_suspended_club_is_hidden_and_not_federated` | enabled |
-| AC-27 | `ac27_deleted_club_sends_delete_group_and_reserves_slug` | enabled |
-| AC-28 | `ac28_domain_block_and_audit_log` | enabled |
+| AC-26 | `ac26_suspended_club_is_hidden_and_not_federated` and `ac26_suspend_via_admin_api_has_the_same_effects_as_the_cli` | enabled |
+| AC-27 | `ac27_deleted_club_sends_delete_group_and_reserves_slug` and `ac27_delete_via_admin_api_purges_and_reserves_slug` | enabled |
+| AC-28 | `ac28_domain_block_and_audit_log` and `ac28_domain_blocks_via_admin_api_write_audit_entries` | enabled |
 | AC-29 | `ac29_reports_from_visitors_and_flags` | ignored |
 | AC-30 | `ac30_startup_backup_and_domain_guard` | enabled |
 | AC-31 | `ac31_mail_triggers_send_one_mail_each` | ignored |
