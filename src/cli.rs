@@ -301,29 +301,113 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     tracing::info!(%listen, "ClubPub started");
     // §5.12: ConnectInfo gives the handlers the peer address for the rate
     // limits (X-Forwarded-For is honoured only from trusted proxies).
-    let server = axum::serve(
-        listener,
-        app.router
-            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    let (stop_http_tx, stop_http_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = std::future::IntoFuture::into_future(
+        axum::serve(
+            listener,
+            app.router
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = stop_http_rx.await;
+        }),
+    );
+    let workers = async move {
+        let _ = tokio::join!(inbox_worker, delivery_worker, mail_worker, retention_worker);
+    };
+    let outcome = run_until_shutdown(
+        server,
+        workers,
+        shutdown_signal(),
+        move || {
+            // Stop accepting and tell the workers to stop claiming (§5.7.1).
+            let _ = stop_http_tx.send(());
+            drop(shutdown_tx);
+        },
+        HTTP_DRAIN,
+        WORKER_DRAIN,
     )
-    .with_graceful_shutdown(shutdown_signal());
-    // HTTP drain: stop accepting, finish requests, at most 10 s (§5.7.1).
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), server).await;
-    // Workers: stop claiming, drain in parallel, at most 15 s (§5.7.1, §5.6).
-    drop(shutdown_tx);
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(15), async {
-        let _ = inbox_worker.await;
-        let _ = delivery_worker.await;
-        let _ = mail_worker.await;
-        let _ = retention_worker.await;
-    })
     .await;
+    if !outcome.http_drained {
+        tracing::warn!("HTTP requests still running after the drain limit, dropped");
+    }
+    if !outcome.workers_drained {
+        tracing::warn!("workers still running after the drain limit, dropped");
+    }
     // Checkpoint the WAL so the data dir is consistent on disk (§5.7.1).
     sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
         .execute(&pool)
         .await?;
+    if let Some(Err(err)) = outcome.ended_without_signal {
+        return Err(anyhow::Error::new(err).context("HTTP server stopped without a signal"));
+    }
+    if outcome.ended_without_signal.is_some() {
+        anyhow::bail!("HTTP server stopped without a signal");
+    }
     tracing::info!("shutdown complete");
     Ok(())
+}
+
+/// Drain limit for running HTTP requests after the shutdown signal (§5.7.1).
+const HTTP_DRAIN: std::time::Duration = std::time::Duration::from_secs(10);
+/// Drain limit for the background workers after the shutdown signal
+/// (§5.7.1, §5.6).
+const WORKER_DRAIN: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Result of [`run_until_shutdown`].
+#[derive(Debug)]
+struct ShutdownOutcome<T> {
+    /// The server finished its requests within the HTTP drain limit.
+    http_drained: bool,
+    /// The workers stopped within the worker drain limit.
+    workers_drained: bool,
+    /// `Some(output)` if the server stopped before any signal (an error).
+    ended_without_signal: Option<T>,
+}
+
+/// Runs the HTTP server and the workers until `signal` fires, then stops
+/// both (`on_signal`) and drains them **in parallel**: the server for at
+/// most `http_drain`, the workers for at most `worker_drain`. Both limits
+/// start at the signal – before it there is no time limit. If the server
+/// stops on its own, the workers are stopped and drained the same way.
+///
+/// Spec: §5.7.1
+async fn run_until_shutdown<S, W, G>(
+    server: S,
+    workers: W,
+    signal: G,
+    on_signal: impl FnOnce(),
+    http_drain: std::time::Duration,
+    worker_drain: std::time::Duration,
+) -> ShutdownOutcome<S::Output>
+where
+    S: std::future::Future,
+    W: std::future::Future,
+    G: std::future::Future<Output = ()>,
+{
+    tokio::pin!(server);
+    let ended_without_signal = tokio::select! {
+        output = &mut server => Some(output),
+        () = signal => None,
+    };
+    on_signal();
+    if ended_without_signal.is_some() {
+        let workers_drained = tokio::time::timeout(worker_drain, workers).await.is_ok();
+        return ShutdownOutcome {
+            http_drained: true,
+            workers_drained,
+            ended_without_signal,
+        };
+    }
+    let (http, workers) = tokio::join!(
+        tokio::time::timeout(http_drain, server),
+        tokio::time::timeout(worker_drain, workers),
+    );
+    ShutdownOutcome {
+        http_drained: http.is_ok(),
+        workers_drained: workers.is_ok(),
+        ended_without_signal: None,
+    }
 }
 
 /// SIGTERM or SIGINT (§5.7.1 graceful shutdown).
@@ -712,6 +796,120 @@ async fn domain_block(path: PathBuf, command: DomainBlockCommands) -> anyhow::Re
 mod tests {
     use super::*;
     use crate::domain::moderation::normalize_domain;
+
+    // §5.7.1: the drain limits start at the signal. Short real durations
+    // stand in for 10 s / 15 s; the regression was a limit that ran from the
+    // start, so the server stopped after 10 s without any signal.
+    use std::time::Duration;
+    use tokio::time::{sleep, Instant};
+
+    #[tokio::test]
+    async fn shutdown_server_runs_past_the_drain_limit_until_the_signal() {
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = async move {
+            let _ = stop_rx.await; // serves until told to stop
+            "drained"
+        };
+        let start = Instant::now();
+        let outcome = run_until_shutdown(
+            server,
+            async {},
+            sleep(Duration::from_millis(400)), // signal well after the limit
+            move || {
+                let _ = stop_tx.send(());
+            },
+            Duration::from_millis(100),
+            Duration::from_millis(100),
+        )
+        .await;
+        assert!(
+            start.elapsed() >= Duration::from_millis(400),
+            "ran until the signal"
+        );
+        assert!(
+            outcome.http_drained && outcome.workers_drained,
+            "{outcome:?}"
+        );
+        assert!(outcome.ended_without_signal.is_none());
+    }
+
+    #[tokio::test]
+    async fn shutdown_drains_are_capped_and_run_in_parallel() {
+        let start = Instant::now();
+        let outcome = run_until_shutdown(
+            std::future::pending::<()>(), // requests that never finish
+            std::future::pending::<()>(), // workers that never stop
+            async {},                     // signal at once
+            || {},
+            Duration::from_millis(200),
+            Duration::from_millis(300),
+        )
+        .await;
+        let elapsed = start.elapsed();
+        assert!(
+            !outcome.http_drained && !outcome.workers_drained,
+            "{outcome:?}"
+        );
+        assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
+        // In sequence it would take 500 ms.
+        assert!(
+            elapsed < Duration::from_millis(450),
+            "parallel: {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_tells_server_and_workers_to_stop_at_the_signal() {
+        let (http_tx, http_rx) = tokio::sync::oneshot::channel::<()>();
+        let (worker_tx, mut worker_rx) = tokio::sync::watch::channel(false);
+        let server = async move {
+            let _ = http_rx.await;
+        };
+        let workers = async move {
+            let _ = worker_rx.changed().await; // returns when the sender is dropped
+        };
+        let start = Instant::now();
+        let outcome = run_until_shutdown(
+            server,
+            workers,
+            async {},
+            move || {
+                let _ = http_tx.send(());
+                drop(worker_tx);
+            },
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(
+            outcome.http_drained && outcome.workers_drained,
+            "{outcome:?}"
+        );
+        assert!(outcome.ended_without_signal.is_none());
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "no waiting for the limits"
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_server_error_without_signal_stops_the_workers() {
+        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+        let workers = async move {
+            let _ = stop_rx.changed().await;
+        };
+        let outcome = run_until_shutdown(
+            async { Err::<(), &str>("accept failed") },
+            workers,
+            std::future::pending::<()>(), // no signal ever
+            move || drop(stop_tx),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(outcome.ended_without_signal, Some(Err("accept failed")));
+        assert!(outcome.workers_drained);
+    }
 
     #[test]
     fn normalize_domain_accepts_plain_hosts_only() {

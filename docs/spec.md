@@ -82,6 +82,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-15 | §5.11.7 | Mail sending made concrete and restart-safe: every mail is written to `mail_job` in the same transaction as the change that triggers it; a mail worker beside the delivery worker sends it; retries after 1, 5 and 24 minutes, then the failure is logged without the address and the mail is kept as `pending_mail`; `sent` jobs are purged after 24 h (M-12 throttle survives a restart). |
 | 2026-12-15 | §5.13.2 | Retention of `mail_job` (`sent` 24 h) added; `pending_mail` row covers mails without SMTP and after failed sends. |
 | 2026-12-15 | §5.10.5 | Clarified with the implementation: `POST /auth/verify-email` answers `409 invalid_state` when the new address was taken by another account between the change request and the verification. |
+| 2026-12-15 | §5.7.1 | Shutdown clarified after a bug (the 10 s HTTP limit ran from the start, so the server stopped 10 s after every start): both drain limits start at the signal and run in parallel; a server error without a signal stops the workers too and exits non-zero. |
 
 ### 0.3 Open questions
 
@@ -966,7 +967,11 @@ ignored (no secure mode in the MVP).
   aborts with a non-zero exit.
 - Graceful shutdown on SIGTERM/SIGINT: stop accepting; finish HTTP requests
   (10 s) and drain the workers (15 s, §5.6) in parallel; checkpoint the WAL;
-  exit. Total at most about 20 s; the systemd unit allows 30 s.
+  exit. Both limits start at the signal – before it, the server and the
+  workers run without any time limit. Total at most about 20 s; the systemd
+  unit allows 30 s. If the HTTP server stops without a signal (an error), the
+  workers are stopped the same way, the WAL is checkpointed and the process
+  exits non-zero.
 
 #### 5.7.2 Configuration
 
