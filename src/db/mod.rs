@@ -90,11 +90,14 @@ mod tests {
                 "inbox_item",
                 "inbox_queue",
                 "instance",
+                "mail_job",
                 "note",
                 "object_reaction",
+                "pending_mail",
                 "received_activity",
                 "remote_actor",
-                "session"
+                "session",
+                "token"
             ]
         );
 
@@ -370,11 +373,14 @@ mod tests {
                 "inbox_item",
                 "inbox_queue",
                 "instance",
+                "mail_job",
                 "note",
                 "object_reaction",
+                "pending_mail",
                 "received_activity",
                 "remote_actor",
-                "session"
+                "session",
+                "token"
             ]
         );
 
