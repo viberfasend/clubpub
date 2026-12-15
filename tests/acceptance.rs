@@ -677,14 +677,414 @@ async fn ac04_mobilizon_user_follows_club_and_sees_events() {
 
 /// AC-05: A reply from Mastodon lands in the club's inbox.
 ///
-/// Spec: §5.8 AC-05, §5.5 Create{Note}, §5.3 `inbox_item`
+/// A signed `Create{Note}` with `inReplyTo` = an own event, sent to the
+/// **shared** inbox → `202`; after the worker runs there is exactly one
+/// `inbox_item` (`kind = reply`), visible via `GET /api/v1/me/inbox`
+/// (checked below in the API part). Also covers: mention via `tag`,
+/// addressed via `to`/`cc`, two clubs mentioned → two items, no match →
+/// nothing, repeated delivery → still one item, private items,
+/// `Update` by another actor → ignored, `Delete` → removed, and the
+/// clarifications of §5.5.2 (tombstones are not live, suspended clubs get
+/// no items).
+///
+/// Spec: §5.8 AC-05, §5.5.1–§5.5.2, §5.3 `inbox_item`, §5.10.5
 #[tokio::test]
-#[ignore = "spec §5.8 AC-05 – feature F-06 not built yet"]
 async fn ac05_reply_from_mastodon_lands_in_club_inbox() {
-    todo!(
-        "send a signed Create{{Note}} with inReplyTo to an own event to /inbox \
-         → 202; afterwards an entry in inbox_item (§5.5)"
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let club2_id = app
+        .insert_club("sv-musterdorf", "SV Musterdorf", "active")
+        .await;
+    let club_ap = "http://vereine.example/v/tv-musterdorf";
+    let club2_ap = "http://vereine.example/v/sv-musterdorf";
+    let event_uuid = "7a1b2c3d-0000-4000-8000-000000000005";
+    app.insert_event(club_id, event_uuid, "Kinderturnen", "2027-01-15T16:00:00Z")
+        .await;
+    let event_id = format!("http://vereine.example/e/{event_uuid}");
+    let fake = common::fake::start().await;
+    let key_id = format!("{}#main-key", fake.actor_id);
+
+    // Sends a signed activity to an inbox and runs the inbound worker once.
+    let send = |path: &'static str, activity: serde_json::Value| {
+        let app = &app;
+        let fake = &fake;
+        let key_id = key_id.clone();
+        async move {
+            let response = app
+                .request(common::fake::signed_post(
+                    path,
+                    common::DOMAIN,
+                    activity.to_string().as_bytes(),
+                    &fake.keypair.private_key,
+                    &key_id,
+                ))
+                .await;
+            assert_eq!(response.status(), StatusCode::ACCEPTED, "{activity}");
+            let data = app.federation.to_request_data();
+            clubpub::federation::activities::process_pending(&data)
+                .await
+                .expect("process_pending");
+        }
+    };
+    // A `Create{Note}` of a fake Mastodon account.
+    let create = |n: u32, note: serde_json::Value| {
+        serde_json::json!({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            "id": format!("{}/statuses/{n}/activity", fake.base_url),
+            "type": "Create",
+            "actor": fake.actor_id,
+            "object": note,
+        })
+    };
+    let note = |n: u32, extra: serde_json::Value| {
+        let mut note = serde_json::json!({
+            "id": format!("{}/statuses/{n}", fake.base_url),
+            "type": "Note",
+            "content": format!("<p>Antwort {n}</p>"),
+            "url": format!("{}/@alice/{n}", fake.base_url),
+        });
+        note.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        note
+    };
+    // The inbox items of a club straight from the database.
+    let items = |club: i64| {
+        let db = app.state.db.clone();
+        async move {
+            sqlx::query_as::<_, (i64, String, String, String, bool)>(
+                "SELECT id, kind, object_id, object_json, private
+                 FROM inbox_item WHERE actor_id = ? ORDER BY id",
+            )
+            .bind(club)
+            .fetch_all(&db)
+            .await
+            .unwrap()
+        }
+    };
+    let count = || async {
+        let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM inbox_item")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        n
+    };
+
+    // A reply via the shared inbox → exactly one item, kind = reply.
+    send(
+        "/inbox",
+        create(
+            1,
+            note(
+                1,
+                serde_json::json!({
+                    "inReplyTo": event_id,
+                    "to": ["https://www.w3.org/ns/activitystreams#Public"],
+                    "cc": [club_ap],
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(count().await, 1);
+    let rows = items(club_id).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, "reply", "kind (§5.5.2)");
+    assert_eq!(rows[0].2, format!("{}/statuses/1", fake.base_url));
+    assert!(!rows[0].4, "public reply");
+    let object: serde_json::Value = serde_json::from_str(&rows[0].3).unwrap();
+    assert_eq!(object["content"], "<p>Antwort 1</p>");
+    assert_eq!(object["inReplyTo"], event_id);
+    assert_eq!(object["url"], format!("{}/@alice/1", fake.base_url));
+    assert!(items(club2_id).await.is_empty(), "routed to the owner only");
+
+    // Repeated delivery of the same activity id → still one item
+    // (duplicate at receipt §5.5.4 step 7, unique key §5.3).
+    send(
+        "/inbox",
+        create(
+            1,
+            note(
+                1,
+                serde_json::json!({
+                    "inReplyTo": event_id,
+                    "to": ["https://www.w3.org/ns/activitystreams#Public"],
+                }),
+            ),
+        ),
+    )
+    .await;
+    // A replayed queue entry after a crash must not double the item either.
+    let activity_json = {
+        let payload = create(
+            1,
+            note(
+                1,
+                serde_json::json!({
+                    "inReplyTo": event_id,
+                    "to": ["https://www.w3.org/ns/activitystreams#Public"],
+                }),
+            ),
+        );
+        payload.to_string()
+    };
+    sqlx::query("INSERT INTO inbox_queue (activity_json, target_actor_id) VALUES (?, NULL)")
+        .bind(&activity_json)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let data = app.federation.to_request_data();
+    clubpub::federation::activities::process_pending(&data)
+        .await
+        .unwrap();
+    assert_eq!(count().await, 1, "idempotent worker (§5.5.4 step 8)");
+
+    // A mention via tag → kind = mention.
+    send(
+        "/v/tv-musterdorf/inbox",
+        create(
+            2,
+            note(
+                2,
+                serde_json::json!({
+                    "to": ["https://www.w3.org/ns/activitystreams#Public"],
+                    "tag": [{ "type": "Mention", "href": club_ap }],
+                }),
+            ),
+        ),
+    )
+    .await;
+    let rows = items(club_id).await;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].1, "mention", "tag Mention routes (§5.5.2)");
+
+    // Addressed via cc without Public → private item; as:Public counts too.
+    send(
+        "/inbox",
+        create(3, note(3, serde_json::json!({ "cc": [club_ap] }))),
+    )
+    .await;
+    let rows = items(club_id).await;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2].1, "mention");
+    assert!(rows[2].4, "no Public in to/cc → private (§5.5.2)");
+    send(
+        "/inbox",
+        create(
+            4,
+            note(4, serde_json::json!({ "to": ["as:Public", club_ap] })),
+        ),
+    )
+    .await;
+    let rows = items(club_id).await;
+    assert_eq!(rows.len(), 4);
+    assert!(!rows[3].4, "as:Public is Public [Conv]");
+
+    // Two clubs mentioned → one item each (§5.5.4 routing note).
+    send(
+        "/inbox",
+        create(
+            5,
+            note(
+                5,
+                serde_json::json!({
+                    "to": ["https://www.w3.org/ns/activitystreams#Public"],
+                    "tag": [
+                        { "type": "Mention", "href": club_ap },
+                        { "type": "Mention", "href": club2_ap }
+                    ],
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(items(club_id).await.len(), 5);
+    assert_eq!(items(club2_id).await.len(), 1, "one item per club");
+
+    // A Note matching no club → discarded (202 above), nothing stored.
+    send(
+        "/inbox",
+        create(
+            6,
+            note(6, serde_json::json!({ "to": ["https://other.example/x"] })),
+        ),
+    )
+    .await;
+    assert_eq!(count().await, 6);
+
+    // A reply to a tombstoned event is not live → discarded.
+    sqlx::query("UPDATE event SET deleted = '2026-12-15T00:00:00Z' WHERE uuid = ?")
+        .bind(event_uuid)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    send(
+        "/inbox",
+        create(7, note(7, serde_json::json!({ "inReplyTo": event_id }))),
+    )
+    .await;
+    assert_eq!(count().await, 6, "tombstone is not live (§5.5.2)");
+    sqlx::query("UPDATE event SET deleted = NULL WHERE uuid = ?")
+        .bind(event_uuid)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+    // A suspended club receives no items (§5.5.2, decided with issue #28).
+    let suspended_id = app
+        .insert_club("tsv-musterdorf", "TSV Musterdorf", "suspended")
+        .await;
+    let suspended_ap = "http://vereine.example/v/tsv-musterdorf";
+    send(
+        "/inbox",
+        create(
+            8,
+            note(
+                8,
+                serde_json::json!({
+                    "to": ["https://www.w3.org/ns/activitystreams#Public"],
+                    "tag": [{ "type": "Mention", "href": suspended_ap }],
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert!(
+        items(suspended_id).await.is_empty(),
+        "suspended club gets no items"
     );
+    assert_eq!(count().await, 6);
+
+    // Update by the same actor replaces the stored content (§5.5.1).
+    let updated = note(
+        9,
+        serde_json::json!({
+            "id": format!("{}/statuses/2", fake.base_url),
+            "content": "<p>Bearbeitet</p>",
+        }),
+    );
+    let update = serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{}/statuses/9/activity", fake.base_url),
+        "type": "Update",
+        "actor": fake.actor_id,
+        "object": updated,
+    });
+    send("/inbox", update).await;
+    let rows = items(club_id).await;
+    let edited = rows.iter().find(|r| r.2.ends_with("/statuses/2")).unwrap();
+    let object: serde_json::Value = serde_json::from_str(&edited.3).unwrap();
+    assert_eq!(object["content"], "<p>Bearbeitet</p>", "Update{{Note}}");
+
+    // An Update by another actor is ignored.
+    let other = common::fake::start().await;
+    let other_key_id = format!("{}#main-key", other.actor_id);
+    let hijack = serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{}/statuses/100/activity", other.base_url),
+        "type": "Update",
+        "actor": other.actor_id,
+        "object": {
+            "id": format!("{}/statuses/2", fake.base_url),
+            "type": "Note",
+            "content": "<p>Hijack</p>",
+        },
+    });
+    let response = app
+        .request(common::fake::signed_post(
+            "/inbox",
+            common::DOMAIN,
+            hijack.to_string().as_bytes(),
+            &other.keypair.private_key,
+            &other_key_id,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let data = app.federation.to_request_data();
+    clubpub::federation::activities::process_pending(&data)
+        .await
+        .unwrap();
+    let rows = items(club_id).await;
+    let edited = rows.iter().find(|r| r.2.ends_with("/statuses/2")).unwrap();
+    let object: serde_json::Value = serde_json::from_str(&edited.3).unwrap();
+    assert_eq!(
+        object["content"], "<p>Bearbeitet</p>",
+        "other actor ignored"
+    );
+
+    // Delete of the Note → the sender's items for it are removed (§5.5.1).
+    let delete = serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{}/statuses/2#delete", fake.base_url),
+        "type": "Delete",
+        "actor": fake.actor_id,
+        "object": { "id": format!("{}/statuses/2", fake.base_url), "type": "Tombstone" },
+    });
+    send("/inbox", delete).await;
+    let rows = items(club_id).await;
+    assert!(
+        !rows.iter().any(|r| r.2.ends_with("/statuses/2")),
+        "Delete removes the item"
+    );
+
+    // The author's self-Delete purges its remaining items (§5.5.1).
+    let self_delete = serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{}/#delete", fake.base_url),
+        "type": "Delete",
+        "actor": fake.actor_id,
+        "object": fake.actor_id,
+    });
+    send("/inbox", self_delete).await;
+    assert_eq!(count().await, 0, "self-Delete purges the inbox items");
+
+    // --- API part: the reply is visible via GET /api/v1/me/inbox ----------
+    // (a fresh reply; the sender above deleted itself)
+    app.insert_account(
+        Some(club_id),
+        "vorstand@musterdorf.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+    let login = app
+        .login("vorstand@musterdorf.example", "s3cure!Enough#2027")
+        .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let cookie = common::TestApp::session_cookie(&login).expect("session cookie");
+    send(
+        "/inbox",
+        create(
+            20,
+            note(
+                20,
+                serde_json::json!({
+                    "inReplyTo": event_id,
+                    "to": ["https://www.w3.org/ns/activitystreams#Public"],
+                    "cc": [club_ap],
+                }),
+            ),
+        ),
+    )
+    .await;
+    let response = app.authed_get("/api/v1/me/inbox", &cookie).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = common::body_json(response).await;
+    assert_eq!(page["total"], 1, "{page}");
+    let item = &page["items"][0];
+    assert_eq!(item["kind"], "reply");
+    assert_eq!(item["private"], false);
+    assert_eq!(item["read"], false);
+    assert_eq!(item["author"]["id"], fake.actor_id);
+    assert_eq!(item["author"]["name"], "Alice Test");
+    assert_eq!(item["object_id"], format!("{}/statuses/20", fake.base_url));
+    assert_eq!(item["object_url"], format!("{}/@alice/20", fake.base_url));
+    assert_eq!(item["content_html"], "<p>Antwort 20</p>");
+    assert_eq!(item["in_reply_to"]["type"], "event");
+    assert_eq!(item["in_reply_to"]["uuid"], event_uuid);
+    assert_eq!(item["in_reply_to"]["name"], "Kinderturnen");
 }
 
 /// AC-06: Updating and deleting an event reaches Mastodon and Mobilizon.
@@ -2627,6 +3027,97 @@ async fn ac23_clubs_are_isolated_and_roles_enforced() {
         .await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
     assert_eq!(common::body_json(r).await["error"], "club_suspended");
+
+    // Inbox items are isolated too (§5.10.3): club B's item id is a plain
+    // 404 for club A – not a 403 that would confirm its existence.
+    sqlx::query(
+        "INSERT INTO inbox_item (activity_id, object_id, actor_id, kind, remote_actor_id, object_json)
+         VALUES ('https://m/s/1/activity', 'https://m/s/1', ?, 'mention',
+                 'https://mastodon.example/users/bob', '{\"id\":\"https://m/s/1\"}')",
+    )
+    .bind(club_b)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let (item_id,): (i64,) = sqlx::query_as("SELECT id FROM inbox_item WHERE actor_id = ?")
+        .bind(club_b)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let uri = format!("/api/v1/me/inbox/{item_id}");
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            &uri,
+            &cookie_a,
+            serde_json::json!({ "read": true }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = app
+        .authed_json(
+            axum::http::Method::DELETE,
+            &uri,
+            &cookie_a,
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    // Club B can mark and delete its own item; A's list stays empty.
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            &uri,
+            &cookie_b,
+            serde_json::json!({ "read": true }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(common::body_json(r).await["read"], true);
+    let r = app
+        .authed_get("/api/v1/me/inbox?unread=true", &cookie_a)
+        .await;
+    assert_eq!(common::body_json(r).await["total"], 0);
+    let r = app.authed_get("/api/v1/me/inbox", &cookie_b).await;
+    assert_eq!(common::body_json(r).await["total"], 1);
+    let r = app
+        .authed_json(
+            axum::http::Method::DELETE,
+            &uri,
+            &cookie_b,
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    // A suspended club may read its inbox but not change it (§5.10.3).
+    sqlx::query(
+        "INSERT INTO inbox_item (activity_id, object_id, actor_id, kind, remote_actor_id, object_json)
+         VALUES ('https://m/s/2/activity', 'https://m/s/2', ?, 'mention',
+                 'https://mastodon.example/users/bob', '{\"id\":\"https://m/s/2\"}')",
+    )
+    .bind(club_c)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let (item_id,): (i64,) = sqlx::query_as("SELECT id FROM inbox_item WHERE actor_id = ?")
+        .bind(club_c)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let r = app.authed_get("/api/v1/me/inbox", &cookie_c).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(common::body_json(r).await["total"], 1);
+    let uri = format!("/api/v1/me/inbox/{item_id}");
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            &uri,
+            &cookie_c,
+            serde_json::json!({ "read": true }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(common::body_json(r).await["error"], "club_suspended");
 }
 
 /// AC-24: create, edit, cancel, delete via the API produce the activities
@@ -2869,13 +3360,269 @@ async fn ac24_event_lifecycle_via_api_federates_correctly() {
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }
 
-/// AC-25: Scripts and handlers are removed from club, event, note and inbox content; limits enforced.
+/// AC-25: Scripts and handlers are removed from club, event, note and inbox
+/// content; limits enforced.
 ///
-/// Spec: §5.8 AC-25, §5.11.4
+/// Hostile remote HTML (`<script>`, `onclick`, `javascript:` links,
+/// `<img onerror>`, `style`) is stored clean in `inbox_item`; local input
+/// is plain text and comes back escaped; every limit of §5.11.4 answers
+/// `422 validation_failed` with the §5.10.6 field code.
+///
+/// Spec: §5.8 AC-25, §5.11.4, §5.10.6, §5.4 (incoming whitelist)
 #[tokio::test]
-#[ignore = "spec §5.8 AC-25 – content sanitizing not built yet"]
 async fn ac25_content_is_sanitized_and_limited() {
-    todo!("write together with the feature (spec §5.11.4)");
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let club_ap = "http://vereine.example/v/tv-musterdorf";
+    app.insert_account(
+        Some(club_id),
+        "vorstand@musterdorf.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+    let login = app
+        .login("vorstand@musterdorf.example", "s3cure!Enough#2027")
+        .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let cookie = common::TestApp::session_cookie(&login).expect("session cookie");
+
+    // --- Remote side: hostile HTML is stored sanitized (§5.11.4) ---------
+    let fake = common::fake::start().await;
+    let key_id = format!("{}#main-key", fake.actor_id);
+    let hostile = "<p>Schönes <strong>Event</strong>!</p>\
+                   <script>alert('xss')</script>\
+                   <p onclick=\"evil()\" style=\"color:red\">handler</p>\
+                   <a href=\"javascript:alert(1)\">bad link</a> \
+                   <a href=\"https://good.example/x\">good link</a> \
+                   <img src=x onerror=alert(2)> \
+                   <style>body{}</style>";
+    let create = serde_json::json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{}/statuses/1/activity", fake.base_url),
+        "type": "Create",
+        "actor": fake.actor_id,
+        "to": ["https://www.w3.org/ns/activitystreams#Public"],
+        "object": {
+            "id": format!("{}/statuses/1", fake.base_url),
+            "type": "Note",
+            "content": hostile,
+            "tag": [{ "type": "Mention", "href": club_ap }],
+        },
+    });
+    let response = app
+        .request(common::fake::signed_post(
+            "/inbox",
+            common::DOMAIN,
+            create.to_string().as_bytes(),
+            &fake.keypair.private_key,
+            &key_id,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let data = app.federation.to_request_data();
+    clubpub::federation::activities::process_pending(&data)
+        .await
+        .unwrap();
+    let (object_json,): (String,) =
+        sqlx::query_as("SELECT object_json FROM inbox_item WHERE actor_id = ?")
+            .bind(club_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    let object: serde_json::Value = serde_json::from_str(&object_json).unwrap();
+    let html = object["content"].as_str().expect("content");
+    for banned in [
+        "<script",
+        "alert('xss')",
+        "onclick",
+        "javascript:",
+        "onerror",
+        "<img",
+        "<style",
+        "style=",
+    ] {
+        assert!(!html.contains(banned), "{banned} survived in {html}");
+    }
+    assert!(
+        html.contains("<p>Schönes <strong>Event</strong>!</p>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<a href=\"https://good.example/x\" rel=\"nofollow noopener noreferrer\">"),
+        "{html}"
+    );
+
+    // --- Local side: plain text comes back escaped, never raw HTML ------
+    let event = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/events",
+            &cookie,
+            serde_json::json!({
+                "name": "Sommerfest 2027",
+                "description": "<script>alert(1)</script><p onmouseover=\"x()\">Text",
+                "start_local": "2027-06-12T14:00",
+            }),
+        )
+        .await;
+    assert_eq!(event.status(), StatusCode::CREATED);
+    let event = common::body_json(event).await;
+    let html = event["description_html"].as_str().expect("html");
+    assert!(!html.contains("<script"), "{html}");
+    assert!(html.contains("&lt;script&gt;"), "{html}");
+    assert!(
+        !html.contains("<p onmouseover"),
+        "the <p> the club typed is text, not a tag: {html}"
+    );
+
+    let note = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/notes",
+            &cookie,
+            serde_json::json!({ "content": "<script>alert(2)</script> Hallo!" }),
+        )
+        .await;
+    assert_eq!(note.status(), StatusCode::CREATED);
+    let note = common::body_json(note).await;
+    let html = note["content_html"].as_str().expect("html");
+    assert!(!html.contains("<script"), "{html}");
+    assert!(html.contains("&lt;script&gt;"), "{html}");
+
+    let club = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            "/api/v1/me/club",
+            &cookie,
+            serde_json::json!({ "summary": "<script>alert(3)</script> Turnen" }),
+        )
+        .await;
+    assert_eq!(club.status(), StatusCode::OK);
+    let club = common::body_json(club).await;
+    let html = club["summary_html"].as_str().expect("html");
+    assert!(!html.contains("<script"), "{html}");
+    assert!(html.contains("&lt;script&gt;"), "{html}");
+
+    // --- Local side: every limit of §5.11.4 → 422 with the field code ----
+    let mut field_codes: Vec<(axum::http::Method, &str, serde_json::Value, &str, &str)> = vec![
+        // event name 3–200, no < >
+        (
+            axum::http::Method::POST,
+            "/api/v1/me/events",
+            serde_json::json!({ "name": "ab", "start_local": "2027-06-12T14:00" }),
+            "name",
+            "too_short",
+        ),
+        (
+            axum::http::Method::POST,
+            "/api/v1/me/events",
+            serde_json::json!({ "name": "x".repeat(201), "start_local": "2027-06-12T14:00" }),
+            "name",
+            "too_long",
+        ),
+        (
+            axum::http::Method::POST,
+            "/api/v1/me/events",
+            serde_json::json!({ "name": "a<b", "start_local": "2027-06-12T14:00" }),
+            "name",
+            "invalid_format",
+        ),
+        // event description 5000
+        (
+            axum::http::Method::POST,
+            "/api/v1/me/events",
+            serde_json::json!({ "name": "Sommerfest", "description": "x".repeat(5001),
+                                 "start_local": "2027-06-12T14:00" }),
+            "description",
+            "too_long",
+        ),
+        // location name 150
+        (
+            axum::http::Method::POST,
+            "/api/v1/me/events",
+            serde_json::json!({ "name": "Sommerfest", "location_name": "x".repeat(151),
+                                 "start_local": "2027-06-12T14:00" }),
+            "location_name",
+            "too_long",
+        ),
+        // announcement 1–500
+        (
+            axum::http::Method::POST,
+            "/api/v1/me/notes",
+            serde_json::json!({ "content": "" }),
+            "content",
+            "too_short",
+        ),
+        (
+            axum::http::Method::POST,
+            "/api/v1/me/notes",
+            serde_json::json!({ "content": "x".repeat(501) }),
+            "content",
+            "too_long",
+        ),
+        // club summary 500
+        (
+            axum::http::Method::PATCH,
+            "/api/v1/me/club",
+            serde_json::json!({ "summary": "x".repeat(501) }),
+            "summary",
+            "too_long",
+        ),
+    ];
+    // At the limits themselves everything is accepted (§5.11.4).
+    let ok = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/events",
+            &cookie,
+            serde_json::json!({ "name": "x".repeat(200), "description": "y".repeat(5000),
+                                 "location_name": "z".repeat(150),
+                                 "start_local": "2027-06-12T14:00" }),
+        )
+        .await;
+    assert_eq!(ok.status(), StatusCode::CREATED);
+    let ok = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/notes",
+            &cookie,
+            serde_json::json!({ "content": "x".repeat(500) }),
+        )
+        .await;
+    assert_eq!(ok.status(), StatusCode::CREATED);
+    let ok = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            "/api/v1/me/club",
+            &cookie,
+            serde_json::json!({ "summary": "x".repeat(500) }),
+        )
+        .await;
+    assert_eq!(ok.status(), StatusCode::OK);
+
+    for (method, uri, body, field, code) in field_codes.drain(..) {
+        let response = app.authed_json(method, uri, &cookie, body).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        let doc = common::body_json(response).await;
+        assert_eq!(doc["error"], "validation_failed", "{uri}");
+        assert_eq!(doc["fields"][field], code, "{uri}: {doc}");
+    }
+
+    // The remote actor's name is stored as plain text (§5.11.4): the fake
+    // server's "Alice Test" arrives without markup, and a name with markup
+    // is stripped on the federation path (unit-tested in domain::text).
+    let (name,): (Option<String>,) = sqlx::query_as("SELECT name FROM remote_actor WHERE id = ?")
+        .bind(&fake.actor_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(name.as_deref(), Some("Alice Test"));
+    let response = app.authed_get("/api/v1/me/inbox", &cookie).await;
+    let page = common::body_json(response).await;
+    assert_eq!(page["items"][0]["author"]["name"], "Alice Test");
 }
 
 /// AC-26: a suspended club answers `403` (AS2) / is hidden from WebFinger,
