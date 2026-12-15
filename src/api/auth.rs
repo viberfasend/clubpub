@@ -1,12 +1,14 @@
-//! Authentication endpoints (§5.10.3): `POST /api/v1/auth/login`,
-//! `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`. Sessions are server-side
+//! Authentication endpoints (§5.10.3): `POST /api/v1/auth/register`,
+//! `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`,
+//! `GET /api/v1/auth/me`. Sessions are server-side
 //! rows; the cookie `__Host-session` carries a random 256-bit value, only its
 //! SHA-256 is stored (§5.11.2, ADR 0011). Failed logins are counted per
 //! normalised email (SHA-256 key) in memory: the 6th failure within 15 min
 //! gives `429` for 15 min, for known and unknown emails alike (uniform
-//! failures, dummy hash). Registration is not routed in the pilot (§4.1).
+//! failures, dummy hash). Registration per §5.11.1: pending club + account +
+//! verification mail (M-01), 3 per IP per hour (§5.11.2).
 //!
-//! Spec: §5.10.2, §5.10.3, §5.10.5, §5.11.2, §4.1, ADR 0011
+//! Spec: §5.10.2, §5.10.3, §5.10.5, §5.11.1, §5.11.2, ADR 0011
 
 use crate::api::{ApiError, ApiResult};
 use crate::db::accounts::{
@@ -53,6 +55,23 @@ pub const RESET_REQUESTS_LIMIT: usize = 3;
 ///
 /// Spec: §5.11.2
 pub const RESET_REQUESTS_WINDOW: Duration = Duration::from_secs(3600);
+
+/// Registrations allowed per IP per hour (§5.11.2); the next one within the
+/// hour gets `429 rate_limited` with `Retry-After`.
+///
+/// Spec: §5.11.2
+pub const REGISTRATIONS_LIMIT: usize = 3;
+
+/// Window of the registration rate limit (§5.11.2): 1 h.
+///
+/// Spec: §5.11.2
+pub const REGISTRATIONS_WINDOW: Duration = Duration::from_secs(3600);
+
+/// At most 50 verified pending clubs (§5.11.1 step 2); further
+/// registrations get `429 pending_limit_reached`.
+///
+/// Spec: §5.11.1
+pub const PENDING_LIMIT: i64 = 50;
 
 /// Sliding-window rate limit per address, keyed by the SHA-256 of the
 /// lowercased address (no plain addresses in memory keys, §5.7.3): used
@@ -773,10 +792,10 @@ pub async fn password_reset(data: FedData, req: Request<Body>) -> ApiResult<Stat
 /// `POST /api/v1/auth/verify-email` – `{token}` (§5.10.5): a
 /// `change_email` token sets the new address (§5.10.5) and queues M-09
 /// (§5.11.7) to the old one in the same transaction; a `verify_email`
-/// token sets `email_verified_at` (§5.11.1; the admin notification M-02
-/// belongs to registration, #26); `204`.
+/// token sets `email_verified_at` and notifies the admin (M-02, §5.11.1
+/// step 2, with the §5.10.5 `flags`); `204`.
 ///
-/// Spec: §5.10.3, §5.10.5, §5.11.1, §5.11.7, §5.8 AC-31
+/// Spec: §5.10.3, §5.10.5, §5.11.1, §5.11.7, §5.8 AC-19, AC-31
 #[utoipa::path(
     post,
     path = "/api/v1/auth/verify-email",
@@ -819,17 +838,46 @@ pub async fn verify_email(data: FedData, req: Request<Body>) -> ApiResult<Status
         return Err(ApiError::InvalidToken);
     }
     if purpose == VERIFY_EMAIL {
-        // §5.11.1 step 2 for registrations (#26 builds the flow around
-        // it); the account simply counts as verified.
+        // §5.11.1 step 2: the registration counts as verified; the admin
+        // is notified (M-02, §5.11.7) in the same transaction (ADR 0019) –
+        // only for registrations, i.e. accounts with a club.
         let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let mut tx = data.db.begin().await.map_err(|_| ApiError::Internal)?;
         sqlx::query(
             "UPDATE account SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?",
         )
         .bind(&now)
         .bind(account.id)
-        .execute(&data.db)
+        .execute(&mut *tx)
         .await
         .map_err(|_| ApiError::Internal)?;
+        if let Some(actor_id) = account.actor_id {
+            let club = find_actor_by_id(&data.db, actor_id)
+                .await
+                .map_err(|_| ApiError::Internal)?;
+            if let Some(club) = club {
+                let flag_strings = crate::api::admin::club_flags(&data.config, &club);
+                let flags: Vec<&str> = flag_strings.iter().map(String::as_str).collect();
+                let locality = club.locality.clone().unwrap_or_default();
+                let admin_link = data.config.web_admin_club_url(club.id);
+                let p = crate::mail::MailParams {
+                    club: &club.name,
+                    slug: &club.slug,
+                    locality: &locality,
+                    flags: &flags,
+                    admin_link: &admin_link,
+                    ..crate::mail::params_of(&data, |_| ())
+                };
+                let mail = crate::mail::render(
+                    data.config.locale(),
+                    crate::mail::MailId::M02,
+                    &data.config.admin_email,
+                    &p,
+                );
+                queue_mail_in_tx(&data, &mut tx, &mail).await?;
+            }
+        }
+        tx.commit().await.map_err(|_| ApiError::Internal)?;
         return Ok(StatusCode::NO_CONTENT);
     }
     // change_email (§5.10.5): set the new address, M-09 to the old one.
@@ -869,4 +917,424 @@ pub async fn verify_email(data: FedData, req: Request<Body>) -> ApiResult<Status
     queue_mail_in_tx(&data, &mut tx, &mail).await?;
     tx.commit().await.map_err(|_| ApiError::Internal)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `address` part of [`RegisterInput`] (§5.10.5: all three fields required).
+///
+/// Spec: §5.10.5, §5.11.1
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterAddressInput {
+    pub street: Option<String>,
+    pub postal_code: Option<String>,
+    pub locality: Option<String>,
+}
+
+/// `location` part of [`RegisterInput`] (§5.10.5): `lat`/`lon`, both or
+/// none (§5.11.6).
+///
+/// Spec: §5.10.5, §5.11.6
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterLocationInput {
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+}
+
+/// `POST /api/v1/auth/register` body (§5.10.5). `website_url` is the
+/// honeypot and must be empty; unknown fields → `400 unknown_field`.
+///
+/// Spec: §5.10.5, §5.11.1
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterInput {
+    pub name: Option<String>,
+    pub slug: Option<String>,
+    pub legal_form: Option<String>,
+    pub register_nr: Option<String>,
+    pub register_court: Option<String>,
+    pub category: Option<String>,
+    pub address: Option<RegisterAddressInput>,
+    pub location: Option<RegisterLocationInput>,
+    pub website: Option<String>,
+    pub email: Option<String>,
+    pub password: Option<String>,
+    pub declaration_accepted: Option<bool>,
+    pub declaration_version: Option<String>,
+    pub terms_version: Option<String>,
+    pub website_url: Option<String>,
+}
+
+/// Response of `POST /api/v1/auth/register` (§5.10.5): always
+/// `{status: "pending"}`.
+///
+/// Spec: §5.10.5
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct RegisterOutput {
+    pub status: String,
+}
+
+/// Validates the slug of a registration (§5.3 Slugs): 3–40 characters of
+/// `[a-z0-9-]`, starting with a letter, no trailing or double hyphen;
+/// lowercased. Returns the §5.10.6 field code.
+///
+/// Spec: §5.3, §5.10.6
+fn validate_slug_shape(config: &crate::config::Config, raw: &str) -> Result<String, &'static str> {
+    let slug = raw.trim().to_lowercase();
+    let len = slug.chars().count();
+    if !(3..=40).contains(&len) {
+        return Err("invalid_format");
+    }
+    let mut chars = slug.chars();
+    let first = chars.next().unwrap_or_default();
+    if !first.is_ascii_lowercase() {
+        return Err("invalid_format");
+    }
+    for c in chars {
+        if !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+            return Err("invalid_format");
+        }
+    }
+    if slug.starts_with('-') || slug.ends_with('-') || slug.contains("--") {
+        return Err("invalid_format");
+    }
+    if config.reserved_slugs().contains(&slug) {
+        return Err("slug_reserved");
+    }
+    Ok(slug)
+}
+
+/// Validates a registration (§5.11.1, §5.10.5) and returns the field codes
+/// of §5.10.6 (dotted for nested fields, e.g. `address.postal_code`); an
+/// empty map means valid. The postal code and the coordinates are **not**
+/// refused when they lie outside the region – they are flagged for the
+/// admin (§5.11.1 step 1, §5.10.5 `flags`).
+///
+/// Spec: §5.11.1, §5.10.5, §5.10.6
+fn validate_registration(
+    config: &crate::config::Config,
+    input: &RegisterInput,
+) -> std::collections::BTreeMap<String, String> {
+    let mut fields = std::collections::BTreeMap::new();
+    let name = input.name.as_deref().unwrap_or("").trim();
+    if name.is_empty() {
+        fields.insert("name".to_owned(), "required".to_owned());
+    } else if name.chars().count() > crate::domain::club::MAX_CLUB_NAME {
+        fields.insert("name".to_owned(), "too_long".to_owned());
+    }
+    let slug = input.slug.as_deref().unwrap_or("");
+    let slug = match validate_slug_shape(config, slug) {
+        Ok(slug) => slug,
+        Err(code) => {
+            fields.insert("slug".to_owned(), code.to_owned());
+            String::new()
+        }
+    };
+    let legal_form = input.legal_form.as_deref().unwrap_or("");
+    if !matches!(legal_form, "registered" | "unregistered") {
+        fields.insert("legal_form".to_owned(), "invalid_choice".to_owned());
+    }
+    if legal_form == "registered" {
+        for (field, value) in [
+            ("register_nr", input.register_nr.as_deref()),
+            ("register_court", input.register_court.as_deref()),
+        ] {
+            if value.map(str::trim).unwrap_or("").is_empty() {
+                fields.insert(field.to_owned(), "required".to_owned());
+            }
+        }
+    }
+    let category = input.category.as_deref().unwrap_or("");
+    if crate::domain::category::Category::from_slug(category).is_none() {
+        fields.insert("category".to_owned(), "invalid_choice".to_owned());
+    }
+    let address = input.address.as_ref();
+    for field in ["street", "postal_code", "locality"] {
+        let value = address
+            .and_then(|a| match field {
+                "street" => a.street.as_deref(),
+                "postal_code" => a.postal_code.as_deref(),
+                _ => a.locality.as_deref(),
+            })
+            .map(str::trim)
+            .unwrap_or("");
+        if value.is_empty() {
+            fields.insert(format!("address.{field}"), "required".to_owned());
+        }
+    }
+    if let Some(location) = &input.location {
+        if location.lat.is_none() || location.lon.is_none() {
+            fields.insert("location".to_owned(), "incomplete_location".to_owned());
+        }
+    }
+    if let Some(website) = input.website.as_deref().filter(|w| !w.trim().is_empty()) {
+        match url::Url::parse(website) {
+            Ok(url) if url.scheme() == "https" => {}
+            Ok(_) => {
+                fields.insert("website".to_owned(), "must_be_https".to_owned());
+            }
+            Err(_) => {
+                fields.insert("website".to_owned(), "invalid_format".to_owned());
+            }
+        }
+    }
+    let email = input.email.as_deref().unwrap_or("").trim().to_lowercase();
+    if email.is_empty() || !email.contains('@') || email.contains(char::is_whitespace) {
+        fields.insert("email".to_owned(), "invalid_format".to_owned());
+    }
+    if let Some(password) = input.password.as_deref() {
+        if let Err(code) =
+            crate::db::accounts::validate_password(password, Some(name), Some(&slug), Some(&email))
+        {
+            fields.insert("password".to_owned(), code.to_owned());
+        }
+    }
+    if input.declaration_accepted != Some(true) {
+        fields.insert("declaration_accepted".to_owned(), "must_be_true".to_owned());
+    }
+    // Stale texts (§5.10.6 `outdated`): the declaration version must match
+    // the current one (§5.11.1); the terms version only when terms are
+    // configured (§5.13).
+    let declaration = crate::api::legal::declaration(config);
+    if input.declaration_version.as_deref() != Some(declaration.version.as_str()) {
+        fields.insert("declaration_version".to_owned(), "outdated".to_owned());
+    }
+    if let Ok(Some((terms_version, _))) = crate::api::legal::load_terms(config) {
+        if input.terms_version.as_deref() != Some(terms_version.as_str()) {
+            fields.insert("terms_version".to_owned(), "outdated".to_owned());
+        }
+    }
+    fields
+}
+
+/// `POST /api/v1/auth/register` (§5.11.1, §5.10.5): creates the `pending`
+/// club (invisible everywhere, AC-19) with its account and a verification
+/// token (24 h, §5.11.2) and queues M-01 in the same transaction (ADR 0019).
+/// `201 {status: "pending"}` – also when the email is already registered
+/// (nothing stored, M-12 to that address, §5.11.7 throttle) or the honeypot
+/// is filled (nothing stored, no mail). `403 registration_closed` when
+/// registration is disabled; `429 rate_limited` from the 4th registration
+/// per IP per hour (§5.11.2); `429 pending_limit_reached` at 50 verified
+/// pending clubs (§5.11.1 step 2). Addresses outside the region are flagged
+/// for the admin, not refused (§5.11.1, §5.10.5 `flags`).
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.1, §5.11.2, §5.11.7, §5.8 AC-19
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/register",
+    request_body = RegisterInput,
+    responses(
+        (status = 201, description = "registered (pending)", body = RegisterOutput),
+        (status = 403, description = "registration closed", body = serde_json::Value),
+        (status = 422, description = "validation failed", body = serde_json::Value),
+        (status = 429, description = "rate limited or pending limit reached", body = serde_json::Value)
+    )
+)]
+pub async fn register(
+    data: FedData,
+    peer: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
+    req: Request<Body>,
+) -> ApiResult<(StatusCode, Json<RegisterOutput>)> {
+    // `[instance] registration_open = false` disables register (§5.11.1).
+    if !data.config.instance.registration_open {
+        return Err(ApiError::RegistrationClosed);
+    }
+    // §5.11.2: 3 registrations per IP per hour, keyed by the IP (in memory
+    // only, §5.7.3). The client IP comes from ConnectInfo; loopback without
+    // it (tests).
+    let ip = peer
+        .map(|p| p.0.ip())
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    if let Some(secs) = data.registration_attempts.record_and_check(
+        &ip.to_string(),
+        REGISTRATIONS_LIMIT,
+        REGISTRATIONS_WINDOW,
+    ) {
+        return Err(ApiError::RateLimited(Some(secs)));
+    }
+    let input: RegisterInput = crate::api::parse_json(req).await?;
+    // Honeypot (§5.10.5): filled → nothing stored, no mail, same answer.
+    if input
+        .website_url
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return Ok((
+            StatusCode::CREATED,
+            Json(RegisterOutput {
+                status: "pending".to_owned(),
+            }),
+        ));
+    }
+    // Already registered email (§5.10.5): nothing stored, M-12 to that
+    // address (§5.11.7), same answer.
+    let email = input.email.as_deref().unwrap_or("").trim().to_lowercase();
+    if !email.is_empty()
+        && crate::db::accounts::find_account_by_email(&data.db, &email)
+            .await
+            .map_err(|_| ApiError::Internal)?
+            .is_some()
+    {
+        let reset_link = data.config.web_forgot_password_url();
+        let p = crate::mail::MailParams {
+            reset_link: &reset_link,
+            ..crate::mail::params_of(&data, |_| ())
+        };
+        let mail = crate::mail::render(data.config.locale(), crate::mail::MailId::M12, &email, &p);
+        crate::mail::queue_m12(&data, &mail)
+            .await
+            .map_err(|_| ApiError::Internal)?;
+        return Ok((
+            StatusCode::CREATED,
+            Json(RegisterOutput {
+                status: "pending".to_owned(),
+            }),
+        ));
+    }
+    // §5.11.1 step 2: at most 50 verified pending clubs.
+    let pending_verified = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM actor
+         JOIN account ON account.actor_id = actor.id
+         WHERE actor.kind = 'group' AND actor.status = 'pending'
+           AND account.email_verified_at IS NOT NULL",
+    )
+    .fetch_one(&data.db)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    if pending_verified >= PENDING_LIMIT {
+        return Err(ApiError::PendingLimitReached);
+    }
+    // Validation (§5.10.6 field codes) before anything is stored.
+    let fields = validate_registration(&data.config, &input);
+    if !fields.is_empty() {
+        return Err(ApiError::ValidationFailed(fields));
+    }
+    let name = input.name.as_deref().unwrap_or("").trim().to_owned();
+    let slug = validate_slug_shape(&data.config, input.slug.as_deref().unwrap_or(""))
+        .map_err(|code| ApiError::validation("slug", code))?;
+    // Slug unique across every status (§5.3): pending and active are
+    // obvious; a rejected slug is reserved until 30 days after rejection,
+    // a deleted one never reused.
+    if crate::db::actors::find_actor_by_slug(&data.db, &slug)
+        .await
+        .map_err(|_| ApiError::Internal)?
+        .is_some()
+    {
+        return Err(ApiError::validation("slug", "slug_taken"));
+    }
+    let legal_form = input.legal_form.as_deref().unwrap_or("");
+    let register_nr = input
+        .register_nr
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let register_court = input
+        .register_court
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let category = input.category.as_deref().unwrap_or("");
+    let address = input.address.as_ref().expect("validated: address set");
+    let street = address.street.as_deref().unwrap_or("").trim().to_owned();
+    let postal_code = address
+        .postal_code
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let locality = address.locality.as_deref().unwrap_or("").trim().to_owned();
+    let (lat, lon) = match &input.location {
+        Some(location) => {
+            let lat = location.lat.expect("validated: location complete");
+            let lon = location.lon.expect("validated: location complete");
+            // §5.11.6: rounded to 6 decimals; the bbox check happens at the
+            // admin view (flags), not here (§5.11.1: flagged, not refused).
+            (
+                Some((lat * 1e6).round() / 1e6),
+                Some((lon * 1e6).round() / 1e6),
+            )
+        }
+        None => (None, None),
+    };
+    let website = input
+        .website
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let password = input.password.as_deref().unwrap_or("");
+    // The declaration is stored verbatim with version and time (§5.11.1) –
+    // the accepted text is the current one (validated above).
+    let current_declaration = crate::api::legal::declaration(&data.config);
+    let declaration = current_declaration.text;
+    let declaration_version = input.declaration_version.clone().unwrap_or_default();
+    let terms_version = input.terms_version.clone().unwrap_or_default();
+
+    // Key pair for HTTP Signatures (§5.3, §5.5) [Conv]; hashing in
+    // `spawn_blocking` (§5.11.2).
+    let keys = crate::federation::actors::generate_keypair().map_err(|_| ApiError::Internal)?;
+    let hash = crate::db::accounts::hash_password(password)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    let new_club = crate::db::actors::NewClub {
+        slug: &slug,
+        name: &name,
+        status: "pending",
+        summary: None,
+        category: Some(category),
+        legal_form: Some(legal_form),
+        register_nr,
+        register_court,
+        website,
+        street: Some(&street),
+        postal_code: Some(&postal_code),
+        locality: Some(&locality),
+        lat,
+        lon,
+        keys: &keys,
+    };
+    // Club + account + verification token + M-01 in one transaction
+    // (§5.11.1 step 1, ADR 0019).
+    let mut tx = data.db.begin().await.map_err(|_| ApiError::Internal)?;
+    let club = crate::db::actors::insert_club(&mut *tx, &data.config, &new_club)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let account = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO account
+            (actor_id, email, pw_hash, is_admin, declaration, declaration_version, terms_version, declared_at)
+         VALUES (?, ?, ?, 0, ?, ?, ?, ?) RETURNING id",
+    )
+    .bind(club.id)
+    .bind(&email)
+    .bind(&hash)
+    .bind(&declaration)
+    .bind(&declaration_version)
+    .bind(&terms_version)
+    .bind(&now)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let (token, _) = crate::db::tokens::create_token(
+        &mut *tx,
+        account,
+        crate::db::tokens::VERIFY_EMAIL,
+        None,
+        crate::db::tokens::VERIFY_VALIDITY,
+    )
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let link = data.config.web_verify_email_url(&token);
+    let p = crate::mail::MailParams {
+        link: &link,
+        ..crate::mail::params_of(&data, |_| ())
+    };
+    let mail = crate::mail::render(data.config.locale(), crate::mail::MailId::M01, &email, &p);
+    queue_mail_in_tx(&data, &mut tx, &mail).await?;
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(RegisterOutput {
+            status: "pending".to_owned(),
+        }),
+    ))
 }

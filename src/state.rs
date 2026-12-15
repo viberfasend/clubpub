@@ -57,6 +57,9 @@ pub struct AppState {
     /// hour (§5.11.2), keyed by SHA-256 of the lowercased address (no
     /// addresses in memory keys beyond the hash, §5.7.3).
     pub reset_requests: Arc<crate::api::auth::AddressRateLimit>,
+    /// In-memory rate limit of registrations: 3 per IP per hour (§5.11.2),
+    /// keyed by the client IP (in memory only, §5.7.3).
+    pub registration_attempts: Arc<crate::api::auth::AddressRateLimit>,
     /// Last data-export time per account (in memory; `GET /me/export` at
     /// most once per hour, §5.10.3/§5.13.2).
     pub export_times: Arc<std::sync::Mutex<std::collections::HashMap<i64, std::time::Instant>>>,
@@ -83,6 +86,7 @@ impl AppState {
             login_lockout: Arc::new(crate::api::auth::LoginLockout::new()),
             mail_transport: Arc::new(std::sync::RwLock::new(None)),
             reset_requests: Arc::new(crate::api::auth::AddressRateLimit::default()),
+            registration_attempts: Arc::new(crate::api::auth::AddressRateLimit::default()),
             export_times: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }

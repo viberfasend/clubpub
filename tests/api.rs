@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use common::DOMAIN;
 
 /// `GET /api/v1/instance` – metadata incl. language, declaration from the
-/// locale, `registration_open: false` in the pilot (§4.1).
+/// locale, `registration_open` from `[instance]` (§5.10.5).
 ///
 /// Spec: §5.10.3, §5.10.5, §4.1
 #[tokio::test]
@@ -24,8 +24,8 @@ async fn instance_endpoint() {
     assert_eq!(doc["region"], "Saarland");
     assert_eq!(doc["bbox"][0], 6.35);
     assert_eq!(
-        doc["registration_open"], false,
-        "pilot forces closed (§4.1)"
+        doc["registration_open"], true,
+        "registration is built (#26); the value follows [instance] (§5.10.5)"
     );
     assert_eq!(doc["smtp_enabled"], false);
     assert!(doc["declaration"]["version"].as_str().unwrap().len() == 12);
@@ -595,4 +595,267 @@ async fn admin_login_and_failed_admin_login_write_audit_entries() {
         .await
         .unwrap();
     assert_eq!(n, 2, "only the two admin entries exist");
+}
+
+// ---------------------------------------------------------------------------
+// Registration (§5.11.1, #26)
+// ---------------------------------------------------------------------------
+
+/// The current self-declaration version (§5.10.5: the UI sends back what
+/// `GET /api/v1/instance` shows).
+async fn declaration_version_of(app: &common::TestApp) -> String {
+    let doc = common::body_json(app.get("/api/v1/instance").await).await;
+    doc["declaration"]["version"].as_str().unwrap().to_owned()
+}
+
+/// A valid registration payload (§5.10.5).
+fn registration(slug: &str, email: &str, declaration_version: &str) -> serde_json::Value {
+    serde_json::json!({
+        "name": "TV Testdorf",
+        "slug": slug,
+        "legal_form": "registered",
+        "register_nr": "1234",
+        "register_court": "Saarbrücken",
+        "category": "sports",
+        "address": {"street": "Musterstraße 1", "postal_code": "66111", "locality": "Saarbrücken"},
+        "email": email,
+        "password": "s3cure!Enough#2027",
+        "declaration_accepted": true,
+        "declaration_version": declaration_version,
+        "terms_version": "",
+        "website_url": "",
+    })
+}
+
+#[tokio::test]
+async fn register_validates_fields_and_honeypot() {
+    let app = common::app().await;
+    let version = declaration_version_of(&app).await;
+
+    // Honeypot filled → 201, but nothing stored and no mail (§5.10.5).
+    let mut honeypot = registration("tv-honig", "honig@example.org", &version);
+    honeypot["website_url"] = "https://spam.example".into();
+    let response = app.post_json("/api/v1/auth/register", honeypot).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let stored: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM actor WHERE slug = 'tv-honig'")
+        .fetch_optional(&app.state.db)
+        .await
+        .unwrap();
+    assert!(stored.is_none(), "honeypot: nothing stored");
+    assert!(app.pending_mails().await.is_empty(), "honeypot: no mail");
+
+    // Field errors of §5.10.6, dotted for nested fields; outside-region
+    // postal codes are flagged, not refused (§5.11.1).
+    let mut bad = registration("TV", "vorstand@bad.example", &version);
+    bad["slug"] = "TV".into();
+    bad["legal_form"] = "ev".into();
+    bad["category"] = "nope".into();
+    bad["address"]["street"] = "".into();
+    bad["website"] = "http://example.org".into();
+    bad["location"] = serde_json::json!({"lat": 49.2});
+    bad["declaration_accepted"] = false.into();
+    bad["declaration_version"] = "stale".into();
+    bad["password"] = "short".into();
+    let response = app.post_json("/api/v1/auth/register", bad).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = common::body_json(response).await;
+    assert_eq!(body["error"], "validation_failed");
+    for (field, code) in [
+        ("slug", "invalid_format"),
+        ("legal_form", "invalid_choice"),
+        ("category", "invalid_choice"),
+        ("address.street", "required"),
+        ("website", "must_be_https"),
+        ("location", "incomplete_location"),
+        ("declaration_accepted", "must_be_true"),
+        ("declaration_version", "outdated"),
+        ("password", "password_too_short"),
+    ] {
+        assert_eq!(body["fields"][field], code, "field {field}");
+    }
+
+    // A slug that only differs in case is normalised, a reserved one is
+    // refused (§5.3); an unknown field → 400 unknown_field (§5.10.1).
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            serde_json::json!({"website_url": "", "extra": true}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(common::body_json(response).await["error"], "unknown_field");
+}
+
+#[tokio::test]
+async fn register_slug_rules() {
+    let app = common::app().await;
+    let version = declaration_version_of(&app).await;
+
+    // Reserved slug (§5.3: `register` among the fixed list).
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            registration("register", "a@example.org", &version),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        common::body_json(response).await["fields"]["slug"],
+        "slug_reserved"
+    );
+
+    // Uppercase is normalised to lowercase and stored.
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            registration("TV-Gross", "gross@example.org", &version),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let (slug,): (String,) = sqlx::query_as("SELECT slug FROM actor WHERE slug = 'tv-gross'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(slug, "tv-gross");
+}
+
+#[tokio::test]
+async fn register_duplicate_email_sends_m12_and_stores_nothing() {
+    let app = common::app().await;
+    let version = declaration_version_of(&app).await;
+    let club_id = app.insert_club("tv-da", "TV Da", "active").await;
+    app.insert_account(
+        Some(club_id),
+        "vorstand@da.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+
+    // Same address (case-insensitive) → 201 like any registration, but
+    // nothing is stored and M-12 goes to that address (§5.10.5, §5.11.7).
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            registration("tv-neu", "VORSTAND@da.example", &version),
+        )
+        .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::CREATED,
+        "does not reveal the registration"
+    );
+    let stored: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM actor WHERE slug = 'tv-neu'")
+        .fetch_optional(&app.state.db)
+        .await
+        .unwrap();
+    assert!(stored.is_none());
+    let rows = app.pending_mails().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, "m12");
+    assert_eq!(rows[0].to_address, "vorstand@da.example");
+
+    // At most one M-12 per address per 24 h (§5.11.7).
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            registration("tv-neu2", "vorstand@da.example", &version),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(app.pending_mails().await.len(), 1, "M-12 throttled");
+}
+
+#[tokio::test]
+async fn register_closed_gives_403() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::base_config(dir.path());
+    config.instance.registration_open = false;
+    let app = common::app_with_config(config).await;
+    let version = declaration_version_of(&app).await;
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            registration("tv-zu", "zu@example.org", &version),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        common::body_json(response).await["error"],
+        "registration_closed"
+    );
+}
+
+#[tokio::test]
+async fn register_rate_limit_3_per_ip_per_hour() {
+    let app = common::app().await;
+    let version = declaration_version_of(&app).await;
+    for i in 0..3 {
+        let response = app
+            .post_json(
+                "/api/v1/auth/register",
+                registration(&format!("tv-r{i}"), &format!("r{i}@example.org"), &version),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+    }
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            registration("tv-r4", "r4@example.org", &version),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        response.headers().contains_key("retry-after"),
+        "429 carries Retry-After (§5.10.6)"
+    );
+    let body = common::body_json(response).await;
+    assert_eq!(body["error"], "rate_limited");
+}
+
+#[tokio::test]
+async fn register_pending_limit_50_verified_pending_clubs() {
+    let app = common::app().await;
+    // 50 *verified* pending clubs, inserted directly (§5.11.1 step 2).
+    let keys = common::test_keypair();
+    for i in 0..50 {
+        let slug = format!("voll-{i:03}");
+        let club = clubpub::db::actors::NewClub {
+            slug: &slug,
+            name: "Voll example",
+            status: "pending",
+            summary: None,
+            category: Some("other"),
+            legal_form: None,
+            register_nr: None,
+            register_court: None,
+            website: None,
+            street: None,
+            postal_code: None,
+            locality: None,
+            lat: None,
+            lon: None,
+            keys: &keys,
+        };
+        let actor_id = app.insert_club_full(&club).await;
+        app.insert_account(
+            Some(actor_id),
+            &format!("voll{i}@example.org"),
+            "s3cure!Enough#2027",
+            false,
+        )
+        .await;
+    }
+    let version = declaration_version_of(&app).await;
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            registration("tv-51", "r51@example.org", &version),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(response.headers().contains_key("retry-after"));
+    let body = common::body_json(response).await;
+    assert_eq!(body["error"], "pending_limit_reached");
 }
