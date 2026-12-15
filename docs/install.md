@@ -39,8 +39,9 @@ cp ../docs/terms.example.md terms.md   # review/adapt it (legal review, Q-06)
 
 ## 4. Web UI (1 min)
 
-The backend serves no HTML (ADR 0009). The reference UI (`clubpub-web`, a
-separate repository) is a Node server, not a folder of files (spec Q-05); it does not ship a
+The backend serves no HTML (ADR 0009). The reference UI
+([`viberfasend/clubpub-web`](https://github.com/viberfasend/clubpub-web)) is
+a Node server, not a folder of files (spec Q-05); it does not ship a
 container image yet, so this Compose stack does not start it. For a quick
 start you can leave `deploy/web/` empty – the API and feeds still work.
 Caddy serves any static UI you put into `deploy/web/`.
