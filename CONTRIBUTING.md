@@ -130,6 +130,11 @@ licence compatible with AGPL-3.0 ([ADR 0003](docs/adr/0003-license-agpl.md)).
   tests run with `python3 -m unittest discover -s scripts/tests`.
 - **Dependency review** fails a pull request that adds a dependency with a
   known vulnerability or a licence outside the list in `deny.toml`.
+- **CodeQL** does not analyse `tests/` and `examples/`: test fixtures such as
+  literal passwords are not shipped and would only produce false positives.
+  `#[cfg(test)]` modules inside `src/` are analysed; a maintainer dismisses
+  their fixture alerts as "used in tests". Production code never contains
+  literal credentials.
 
 **Pull requests from forks.** Workflows for pull requests from external
 contributors only start after a maintainer approves the run (repository
