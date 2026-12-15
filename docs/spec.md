@@ -72,6 +72,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-14 | §2.2 | MSRV declared (`rust-version = "1.94"`, set by sqlx 0.9) and checked in CI. |
 | 2026-12-14 | §5.5.1 | Reactions (AC-16): own, not deleted objects only; duplicates ignored; `Undo` matched by activity id or by (object, actor, kind); reactions removed with the object (also on club purge). |
 | 2026-12-15 | §5.14 | Local demo stack (`demo/`: Compose, Caddy, static demo UI) removed; the reference UI lives in its own repository (ADR 0009). The demo seed becomes `examples/demo_seed.rs`; the Saarland pilot values are referenced from `config.example.toml`. |
+| 2026-12-15 | §4.1, §5.10.3, §5.10.5, §5.11.5 | Admin API built ahead of the MVP (issue #30) except `approve`/`reject` (#26), `reports`/`resolve` (#29) and `GET /admin/mail` (#27). Open points written down: `GET /admin/stats` returns `open_reports: 0` until #29; `DELETE /admin/clubs/{id}` has no body; the `status` values and sort order of `GET /admin/clubs`; paging and sort order of hosts and audit log; `DomainBlock.created_by` shows the account email; `AdminClub.flags`; audit `detail` values (`api`, `cli`); blocking an already blocked domain → `409`. |
 
 ### 0.3 Open questions
 
@@ -236,8 +237,8 @@ the pilot leaves parts out, it does not change behaviour.
 | F-04, F-05 Map data and feeds | complete (§5.9) | – |
 | F-06 Inbox | incoming `Create{Note}`, `Like`, `Announce` and their `Undo` are answered `202` and discarded | inbox items, reactions and counters (§5.5.2, AC-05, AC-16) |
 | F-07 Accounts | clubs created by the admin with `clubpub club create` (status `active`); login, logout, sessions, CSRF, password change (§5.10.2, §5.11.2) | self-registration, email verification, approval flow, password reset by mail, mails (§5.11.1, §5.11.7) |
-| F-08 Moderation | CLI: `club suspend`, `club unsuspend`, `club delete`, `domain-block add/remove`; behaviour as in §5.11.5 including `Delete{Group}`; audit log entries for these commands | report form, incoming `Flag` (answered `202` and discarded), admin API (§5.10.3 admin endpoints) |
-| F-10 API | OpenAPI; public endpoints except `POST /reports`; `auth/login`, `auth/logout`, `auth/me`; club endpoints for profile, events, announcements, password; data export | registration, verification and reset endpoints, inbox and email endpoints, admin endpoints |
+| F-08 Moderation | CLI: `club suspend`, `club unsuspend`, `club delete`, `domain-block add/remove`; behaviour as in §5.11.5 including `Delete{Group}`; audit log entries for these commands | report form, incoming `Flag` (answered `202` and discarded), admin API for approvals and reports (§5.10.3: `approve`/`reject`, `reports`, `resolve`; the other admin endpoints are built ahead of the MVP, issue #30) |
+| F-10 API | OpenAPI; public endpoints except `POST /reports`; `auth/login`, `auth/logout`, `auth/me`; club endpoints for profile, events, announcements, password; data export; admin endpoints for clubs, domain blocks, hosts and audit log (issue #30, ahead of the MVP) | registration, verification and reset endpoints, inbox and email endpoints, admin endpoints for approvals, reports and mail |
 | Security and operations | §5.12 complete (SSRF, rate limits, clock); subcommands, backup, `[legal]`, terms of use, retention jobs, install guide, container image, startup order (§5.7) | – |
 | Reference UI | map and list, club page, event page, announcement page, login, club area (profile with map picker, events, announcements, password), `/impressum`, `/datenschutz`, `/nutzungsregeln` | registration, password reset, inbox view, report form, admin pages |
 
@@ -247,7 +248,8 @@ registration_open` is forced to `false` (NodeInfo `openRegistrations: false`,
 
 **Pilot acceptance:** AC-01 to AC-04, AC-06 to AC-14, AC-17, AC-18, AC-20 (login
 part: Argon2id, uniform failures, lockout), AC-21 to AC-24, AC-26, AC-27
-(via CLI), AC-28 (via CLI, without admin API), AC-30, and the interoperability
+(via CLI), AC-28 (via CLI and via the admin API, without the report part),
+AC-30, and the interoperability
 protocol §5.8.1 steps 1, 2, 5 to 10. Deferred: AC-05, AC-15, AC-16, AC-19,
 AC-25 (only the outgoing part is in the pilot), AC-29, AC-31, protocol steps 3
 and 4.
@@ -1399,21 +1401,30 @@ one category; an event inherits it unless it sets its own. Output to Mobilizon u
 | `PUT /api/v1/me/email` | `{email, password}`; new verification |
 | `GET /api/v1/me/export` | Data export as JSON (§5.13); at most once per hour |
 
-**Admin** (role admin)
+**Admin** (role admin; `account.is_admin`; admin sessions per §5.11.2: 2 h idle, 12 h absolute. Without a session → `401 unauthenticated`; a club session → `403 forbidden` on every admin route (AC-23). Admins have no actor, so `/api/v1/me/…` answers `403 forbidden` for them.)
 
 | Method, path | Purpose |
 |---|---|
-| `GET /api/v1/admin/stats` | Pending clubs, open reports, failing hosts |
+| `GET /api/v1/admin/stats` | `AdminStats` (§5.10.5): pending clubs, open reports, failing hosts |
 | `GET /api/v1/admin/clubs?status=` | Clubs by status, including declaration and register data |
 | `GET /api/v1/admin/clubs/{id}` | Detail; `{id}` = `actor.id` |
-| `POST /api/v1/admin/clubs/{id}/approve`, `/reject`, `/suspend`, `/unsuspend` | With `reason` for reject and suspend |
-| `DELETE /api/v1/admin/clubs/{id}` | Club deletion |
-| `GET /api/v1/admin/reports`, `GET /api/v1/admin/reports/{id}` | Reports |
-| `POST /api/v1/admin/reports/{id}/resolve` | `{resolution, status, forward}` |
+| `POST /api/v1/admin/clubs/{id}/approve`, `/reject` | With `reason` for reject; follows with the registration flow (§5.11.1, not built yet) |
+| `POST /api/v1/admin/clubs/{id}/suspend`, `/unsuspend` | With `reason` for suspend; no body for unsuspend |
+| `DELETE /api/v1/admin/clubs/{id}` | Club deletion (no body) |
+| `GET /api/v1/admin/reports`, `GET /api/v1/admin/reports/{id}` | Reports; follows with the report form (§5.11.5, not built yet) |
+| `POST /api/v1/admin/reports/{id}/resolve` | `{resolution, status, forward}`; not built yet |
 | `GET`, `POST /api/v1/admin/domain-blocks`; `DELETE /api/v1/admin/domain-blocks/{domain}` | Domain blocks |
 | `GET /api/v1/admin/hosts` | `host_health` entries |
-| `GET /api/v1/admin/audit-log` | Read-only |
-| `GET /api/v1/admin/mail` | `pending_mail` (no SMTP or failed sends) |
+| `GET /api/v1/admin/audit-log` | Read-only, newest first |
+| `GET /api/v1/admin/mail` | `pending_mail` (no SMTP or failed sends); follows with the mail queue (§5.11.7, not built yet) |
+
+Routes whose feature does not exist yet (approve/reject, reports, resolve,
+mail) are not routed until it does. List endpoints use the shared paging of
+§5.10.1 (`page`/`per_page`, default 20, max 100): clubs are sorted newest
+first (`created_at` descending, then `id` descending), hosts by `domain`
+ascending, audit entries newest first (`id` descending). `status` on the
+club list is one of `pending`, `active`, `suspended`, `rejected`, `deleted`;
+absent means all clubs; any other value → `400 invalid_parameter`.
 
 #### 5.10.4 Requirements for a web UI
 
@@ -1570,17 +1581,35 @@ self-declaration wording of §5.11.1, a constant in code with a version string
 
 | Resource | Fields |
 |---|---|
+| `AdminStats` | `pending_clubs` (int), `open_reports` (int; `0` until reports exist, §5.11.5), `failing_hosts` (int; `host_health` rows with `consecutive_failures > 0`) |
 | `AdminClub` | `ClubOwn` + `id`, `email`, `email_verified_at?`, `declaration`, `declaration_version`, `terms_version`, `declared_at`, `flags: ["postal_code_outside_region", …]`, `created_at` |
 | `AdminReport` | all `report` columns; `target` resolved to `ClubRef`/`EventPublic`/`NotePublic` or the remote URI |
 | `DomainBlock` | `domain`, `reason`, `public_note?`, `created_at`, `created_by` |
-| `HostHealth` | all `host_health` columns plus `pending_jobs` |
+| `HostHealth` | all `host_health` columns plus `pending_jobs` (count of `delivery_job` rows with `status = 'pending'` for the host) |
 | `AuditEntry` | `id`, `at`, `account_email`, `action`, `target`, `detail` |
 | `PendingMail` | `id`, `to_address`, `subject`, `body`, `created_at` |
+
+`AdminClub` is built from the club's account where one exists (deleted clubs
+have none); `email` is `null` then. `flags` lists the warnings of §5.11.1 that
+were **not** refused at registration, only flagged: `postal_code_outside_region`
+when the postal code does not match `[instance] postal_code_pattern` (only
+when a pattern is set) and `location_outside_region` when the coordinates lie
+outside `[instance] bbox` (only when a bbox is set); `[]` otherwise.
+
+`DomainBlock.created_by` is the email of the account that created the block
+(the column stores the account id as text; CLI entries show `cli`).
 
 Admin actions: `approve` (no body), `reject` and `suspend` (`{reason}`,
 required, max 1000), `unsuspend` (no body), `resolve` (`{status: "resolved" |
 "dismissed", resolution, forward: bool}`), `POST /admin/domain-blocks`
-(`{domain, reason, public_note?}`; `domain` is a plain host name, lowercased).
+(`{domain, reason, public_note?}`; `domain` is a plain host name, lowercased,
+validated like the CLI command; `reason` required, max 1000). Body-less admin
+requests (`unsuspend`, `DELETE`) send the CSRF `Content-Type` with an empty
+body like all others (§5.10.2). `DELETE /admin/clubs/{id}` and
+`DELETE /admin/domain-blocks/{domain}` have no body and answer `204`.
+Blocking a domain that is already blocked → `409 invalid_state`; the other
+transitions outside the club state machine of §5.11.5 → `409 invalid_state`;
+an unknown `{id}` or `{domain}` → `404`.
 
 #### 5.10.6 Error codes
 
@@ -1734,7 +1763,15 @@ description 5000, announcement 500, club summary 500 characters.
   the club), block, unblock, resolve report, changes of `legal_form`,
   `register_nr` or `register_court`, admin login, failed admin login, and the
   CLI commands `admin create` and `admin reset-password`. Append-only; the
-  entry survives deletion of the account (§5.3).
+  entry survives deletion of the account (§5.3). Entries name the acting
+  account (`account_id`, shown as `account_email` in the API); CLI entries
+  have `account_id` NULL and `detail = 'cli'`, API moderation entries
+  `detail = 'api'`. The old and new values of a `legal_form`/`register_nr`/
+  `register_court` change go into `detail` (action `register change`,
+  target = club slug); a failed admin login stores the
+  email address used as `target` with `account_id` NULL. `detail` never
+  contains passwords, tokens or session values; the suspend reason lives in
+  `actor.status_reason`, not in `detail`.
 
 #### 5.11.6 Locations
 
