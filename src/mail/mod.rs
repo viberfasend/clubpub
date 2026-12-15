@@ -12,6 +12,13 @@ use crate::config::Config;
 use crate::federation::FedData;
 use crate::locale::Locale;
 
+pub mod worker;
+
+/// RFC 3339 UTC now (storage convention §5.3).
+fn now_str() -> String {
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
 /// The twelve mail templates of §5.11.7.
 ///
 /// Spec: §5.11.7
@@ -50,6 +57,13 @@ impl MailId {
             MailId::M11 => "m11",
             MailId::M12 => "m12",
         }
+    }
+
+    /// Parses a storage code of the `kind` column (§5.3).
+    ///
+    /// Spec: §5.3 `mail_job`/`pending_mail`
+    pub fn from_kind(kind: &str) -> Option<MailId> {
+        MailId::ALL.into_iter().find(|id| id.as_str() == kind)
     }
 
     /// All templates (for tests).
@@ -181,4 +195,223 @@ where
     };
     overrides(&mut p);
     p
+}
+
+/// Sending transport of a mail (§5.11.7, ADR 0019): SMTP in production, a
+/// recording implementation in tests. It is part of the application state,
+/// so tests can inspect what was sent.
+///
+/// Spec: §5.11.7, ADR 0019
+#[async_trait::async_trait]
+pub trait MailTransport: Send + Sync {
+    /// Sends one mail. An error means the send failed; the worker retries
+    /// it per §5.11.7.
+    async fn send(&self, mail: &OutgoingMail) -> anyhow::Result<()>;
+}
+
+/// SMTP transport via `lettre` (ADR 0019), built once at startup from
+/// `[smtp]`. `relay()` uses STARTTLS on the submission port (default 587)
+/// when the server offers it.
+///
+/// Spec: §5.11.7, §5.7.2 `[smtp]`, ADR 0019
+pub struct SmtpMailTransport {
+    transport: lettre::AsyncSmtpTransport<lettre::Tokio1Executor>,
+    from: String,
+}
+
+impl SmtpMailTransport {
+    /// Builds the transport from `[smtp]`; fails on an invalid host or
+    /// sender address (startup aborts, §5.7.1).
+    ///
+    /// Spec: §5.7.2, §5.7.1
+    pub fn new(smtp: &crate::config::SmtpConfig) -> anyhow::Result<Self> {
+        use std::str::FromStr as _;
+        let transport = lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::relay(&smtp.host)?
+            .port(smtp.port)
+            .credentials(lettre::transport::smtp::authentication::Credentials::new(
+                smtp.username.clone(),
+                smtp.password.clone(),
+            ))
+            .build();
+        let from = lettre::message::Mailbox::from_str(&smtp.from)
+            .map_err(|err| anyhow::anyhow!("invalid [smtp] from: {err}"))?;
+        Ok(Self {
+            transport,
+            from: to_string(&from),
+        })
+    }
+}
+
+/// `Mailbox` as the RFC 5322 string the `Message` builder takes.
+fn to_string(mailbox: &lettre::message::Mailbox) -> String {
+    match &mailbox.name {
+        Some(name) => format!("{name} <{}>", mailbox.email),
+        None => mailbox.email.to_string(),
+    }
+}
+
+#[async_trait::async_trait]
+impl MailTransport for SmtpMailTransport {
+    /// Sends one plain-text UTF-8 mail (§5.11.7) with sender `[smtp] from`.
+    ///
+    /// Spec: §5.11.7
+    async fn send(&self, mail: &OutgoingMail) -> anyhow::Result<()> {
+        use lettre::message::{header::ContentType, Mailbox, Message};
+        use lettre::AsyncTransport as _;
+        use std::str::FromStr as _;
+        let message = Message::builder()
+            .from(Mailbox::from_str(&self.from)?)
+            .to(Mailbox::from_str(&mail.to)?)
+            .subject(&mail.subject)
+            .header(ContentType::TEXT_PLAIN)
+            .body(mail.body.clone())?;
+        self.transport.send(message).await?;
+        Ok(())
+    }
+}
+
+/// Records mails in memory instead of sending them (tests; the state can
+/// be inspected by the test through the shared `Arc`).
+///
+/// Spec: §5.11.7 (test transport)
+#[derive(Default)]
+pub struct TestMailTransport {
+    /// Mails "sent" so far.
+    pub sent: std::sync::Mutex<Vec<OutgoingMail>>,
+}
+
+#[async_trait::async_trait]
+impl MailTransport for TestMailTransport {
+    async fn send(&self, mail: &OutgoingMail) -> anyhow::Result<()> {
+        self.sent
+            .lock()
+            .map_err(|_| anyhow::anyhow!("test transport lock"))?
+            .push(mail.clone());
+        Ok(())
+    }
+}
+
+/// Whether mails are sent via SMTP (`[smtp]` configured): queued to
+/// `mail_job`; otherwise they are stored as `pending_mail` directly
+/// (§5.11.1, §5.11.7).
+///
+/// Spec: §5.11.1, §5.11.7
+pub fn smtp_enabled(data: &FedData) -> bool {
+    data.mail_transport
+        .read()
+        .map(|transport| transport.is_some())
+        .unwrap_or(false)
+}
+
+/// The configured transport, if any (tests inject a `TestMailTransport`).
+///
+/// Spec: §5.11.7, ADR 0019
+pub fn transport_of(data: &FedData) -> Option<std::sync::Arc<dyn MailTransport>> {
+    data.mail_transport
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+/// Builds and stores the SMTP transport from `[smtp]` (none without the
+/// section); called at startup (§5.7.1 – an invalid `[smtp]` aborts).
+///
+/// Spec: §5.7.1, §5.7.2, §5.11.7
+pub fn init_transport(state: &crate::AppState, config: &Config) -> anyhow::Result<()> {
+    if let Some(smtp) = &config.smtp {
+        let transport = SmtpMailTransport::new(smtp)?;
+        if let Ok(mut guard) = state.mail_transport.write() {
+            *guard = Some(std::sync::Arc::new(transport));
+        }
+    }
+    Ok(())
+}
+
+/// Inserts a mail into the durable queue `mail_job` (§5.11.7, ADR 0019);
+/// the mail worker sends it. Works with a pool or a transaction (the
+/// insert belongs into the same transaction as the triggering change).
+///
+/// Spec: §5.11.7, §5.3 `mail_job`
+pub async fn insert_job<'e>(
+    executor: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+    mail: &OutgoingMail,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO mail_job (kind, to_address, subject, body, next_attempt_at)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(mail.kind.as_str())
+    .bind(&mail.to)
+    .bind(&mail.subject)
+    .bind(&mail.body)
+    .bind(now_str())
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// Stores a mail as a `pending_mail` row (§5.11.1, §5.11.7): without
+/// `[smtp]` or after failed sends; the admin passes the link on
+/// (`GET /api/v1/admin/mail`, §5.10.3).
+///
+/// Spec: §5.11.1, §5.11.7, §5.3 `pending_mail`
+pub async fn insert_pending<'e>(
+    executor: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+    mail: &OutgoingMail,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO pending_mail (kind, to_address, subject, body) VALUES (?, ?, ?, ?)")
+        .bind(mail.kind.as_str())
+        .bind(&mail.to)
+        .bind(&mail.subject)
+        .bind(&mail.body)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
+/// Queues a mail per §5.11.7: `mail_job` with SMTP, `pending_mail` without.
+/// For a change that must be atomic with its mail, call [`insert_job`] /
+/// [`insert_pending`] inside the transaction instead.
+///
+/// Spec: §5.11.1, §5.11.7
+pub async fn queue(data: &FedData, mail: &OutgoingMail) -> crate::Result<()> {
+    if smtp_enabled(data) {
+        insert_job(&data.db, mail).await?;
+    } else {
+        insert_pending(&data.db, mail).await?;
+    }
+    Ok(())
+}
+
+/// Whether an M-12 went to this address within the last 24 h (§5.11.7: at
+/// most one M-12 per address per 24 h) – answered from the database, so it
+/// survives a restart (ADR 0019).
+///
+/// Spec: §5.11.7
+pub async fn m12_recent(pool: &sqlx::SqlitePool, address: &str) -> Result<bool, sqlx::Error> {
+    let day_ago = (chrono::Utc::now() - chrono::Duration::hours(24))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let recent: Option<(i64,)> = sqlx::query_as(
+        "SELECT 1 FROM mail_job WHERE kind = 'm12' AND to_address = ? AND created_at > ?
+         UNION ALL SELECT 1 FROM pending_mail WHERE kind = 'm12' AND to_address = ? AND created_at > ?
+         LIMIT 1",
+    )
+    .bind(address.to_lowercase())
+    .bind(&day_ago)
+    .bind(address.to_lowercase())
+    .bind(&day_ago)
+    .fetch_optional(pool)
+    .await?;
+    Ok(recent.is_some())
+}
+
+/// Queues M-12 (§5.11.7): at most one per address per 24 h.
+///
+/// Spec: §5.11.7
+pub async fn queue_m12(data: &FedData, mail: &OutgoingMail) -> crate::Result<()> {
+    if m12_recent(&data.db, &mail.to).await? {
+        return Ok(()); // throttled (§5.11.7)
+    }
+    queue(data, mail).await
 }

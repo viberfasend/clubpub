@@ -52,6 +52,17 @@ pub async fn cleanup(pool: &SqlitePool) -> anyhow::Result<()> {
     crate::db::hosts::purge_idle(pool, &days_ago(30)).await?;
     // Audit log 1 year (§5.13.2).
     crate::db::audit::purge_older_than(pool, &days_ago(365)).await?;
+    // Mails: sent mail jobs 24 h (M-12 throttle window, §5.11.7), pending
+    // mails 7 days, expired tokens (§5.13.2).
+    sqlx::query("DELETE FROM mail_job WHERE status = 'sent' AND created_at < ?")
+        .bind(days_ago(1))
+        .execute(pool)
+        .await?;
+    sqlx::query("DELETE FROM pending_mail WHERE created_at < ?")
+        .bind(days_ago(7))
+        .execute(pool)
+        .await?;
+    crate::db::tokens::purge_expired(pool).await?;
     Ok(())
 }
 

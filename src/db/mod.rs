@@ -17,6 +17,7 @@ pub mod queue;
 pub mod reactions;
 pub mod retention;
 pub mod startup;
+pub mod tokens;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::SqlitePool;

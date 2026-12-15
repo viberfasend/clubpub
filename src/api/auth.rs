@@ -43,6 +43,51 @@ pub const LOGIN_FAILURES_LIMIT: usize = 6;
 /// Spec: §5.11.2
 pub const LOGIN_FAILURES_WINDOW: Duration = Duration::from_secs(15 * 60);
 
+/// Password reset requests allowed per address per hour (§5.11.2); the
+/// next one within the hour gets `429 rate_limited`.
+///
+/// Spec: §5.11.2
+pub const RESET_REQUESTS_LIMIT: usize = 3;
+
+/// Window of the reset request limit (§5.11.2): 1 h.
+///
+/// Spec: §5.11.2
+pub const RESET_REQUESTS_WINDOW: Duration = Duration::from_secs(3600);
+
+/// Sliding-window rate limit per address, keyed by the SHA-256 of the
+/// lowercased address (no plain addresses in memory keys, §5.7.3): used
+/// for password reset requests – 3 per address per hour (§5.11.2).
+///
+/// Spec: §5.11.2, §5.7.3
+#[derive(Default)]
+pub struct AddressRateLimit {
+    hits: Mutex<HashMap<String, VecDeque<Instant>>>,
+}
+
+impl AddressRateLimit {
+    /// Records one request for `key` and returns `Some(seconds to wait)`
+    /// when the limit is reached → `429 rate_limited` with `Retry-After`
+    /// (§5.10.6); the caller then does not act on the request.
+    ///
+    /// Spec: §5.11.2, §5.10.6
+    pub fn record_and_check(&self, key: &str, limit: usize, window: Duration) -> Option<u64> {
+        let now = Instant::now();
+        let Ok(mut hits) = self.hits.lock() else {
+            return None;
+        };
+        let times = hits.entry(key.to_owned()).or_default();
+        times.push_back(now);
+        times.retain(|t| now.saturating_duration_since(*t) <= window);
+        if times.len() > limit {
+            // Wait until the oldest counted request leaves the window.
+            let first = *times.front()?;
+            let remaining = window.saturating_sub(now.saturating_duration_since(first));
+            return Some(remaining.as_secs().max(1));
+        }
+        None
+    }
+}
+
 /// In-memory failed-login counters keyed by SHA-256 of the lowercased email
 /// (no addresses in logs or the database, §5.7.3), plus a per-IP counter
 /// (§5.11.2 "additionally per IP"). Expired entries are swept.

@@ -202,6 +202,8 @@ async fn fed_data(
     pool: sqlx::SqlitePool,
 ) -> anyhow::Result<crate::federation::FedData> {
     let state = crate::AppState::new(config, pool);
+    // §5.11.7/§5.7.1: an invalid [smtp] aborts the command.
+    crate::mail::init_transport(&state, &state.config)?;
     let federation = crate::federation::config(state).await?;
     Ok(federation.to_request_data())
 }
@@ -278,6 +280,10 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         app.federation.clone(),
         shutdown_rx.clone(),
     ));
+    let mail_worker = tokio::spawn(crate::mail::worker::run_with_shutdown(
+        app.federation.clone(),
+        shutdown_rx.clone(),
+    ));
     let retention_worker = tokio::spawn(crate::db::retention::run(pool.clone(), shutdown_rx));
     let listener = tokio::net::TcpListener::bind(listen)
         .await
@@ -298,6 +304,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(15), async {
         let _ = inbox_worker.await;
         let _ = delivery_worker.await;
+        let _ = mail_worker.await;
         let _ = retention_worker.await;
     })
     .await;

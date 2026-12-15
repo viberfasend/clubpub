@@ -52,6 +52,8 @@ pub async fn build(config: Config) -> anyhow::Result<App> {
     db::startup::run(&pool, &config).await?;
     db::actors::ensure_relay(&pool, &config).await?;
     let state = AppState::new(config, pool);
+    // §5.11.7/§5.7.1: an invalid [smtp] aborts the startup.
+    crate::mail::init_transport(&state, &state.config)?;
     let federation = federation::config(state).await?;
     let router = web::routes::router(federation.clone());
     Ok(App { router, federation })
