@@ -26,11 +26,12 @@ the pilot defers are marked *(MVP)*.
 | UI ([#16](https://github.com/viberfasend/clubpub/issues/16)) | Reference UI (separate repository), pilot pages per §4.1 | §5.10.4, §4.1 | – |
 | Staging ([#17](https://github.com/viberfasend/clubpub/issues/17)) | Interoperability protocol steps 1, 2, 5–10 on staging | §5.8.1 | AC-01–AC-06 (real servers) |
 
-Deferred to the MVP: inbox items (AC-05), registration, verification,
-password reset by mail and mails (AC-19, AC-31), report form and `Flag`
-handling (AC-29). Host health (AC-15) and reactions (AC-16) were also deferred and
-are now built ahead of the MVP; so is the admin API of §5.10.3 except
-approve/reject (#26), reports/resolve (#29) and mail (#27) ([#30](https://github.com/viberfasend/clubpub/issues/30)).
+Deferred to the MVP: registration, verification, password reset by mail
+and mails (AC-19, AC-31), report form and `Flag` handling (AC-29). Host
+health (AC-15), reactions (AC-16) and inbox items with content sanitizing
+(AC-05, AC-25) were also deferred and are now built ahead of the MVP; so is
+the admin API of §5.10.3 except approve/reject (#26), reports/resolve (#29)
+and mail (#27) ([#30](https://github.com/viberfasend/clubpub/issues/30)).
 
 ## Revision 4: region- and language-neutral core (spec §5.14, ADR 0017)
 
@@ -136,9 +137,9 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 
 ### F-06 Inbox – §5.5.2
 
-- [ ] `inbox_item` (unique per activity and club; [#28](https://github.com/viberfasend/clubpub/issues/28)) with routing against all clubs and sanitizing – §5.5.2, §5.5.4 → **AC-05**, **AC-25**
+- [x] `inbox_item` (unique per activity and club; [#28](https://github.com/viberfasend/clubpub/issues/28)) with routing against all active clubs, sanitizing and the 10 000-character limit, `Update{Note}`/`Delete`, purges – §5.5.1–§5.5.2, §5.11.4 → **AC-05**, **AC-25** (enabled)
 - [x] `object_reaction` (migration 10, `db::reactions`), `Like`/`Announce`/`Undo` in the inbound worker, counters recounted per change, purge on actor self-`Delete`, object deletion and club purge ([#28](https://github.com/viberfasend/clubpub/issues/28)) – §5.5.1 → **AC-16** (enabled)
-- [ ] Inbox endpoints ([#28](https://github.com/viberfasend/clubpub/issues/28)) – §5.10.3
+- [x] Inbox endpoints `GET`/`PATCH`/`DELETE /api/v1/me/inbox` with `?unread=true`, AC-23 isolation, OpenAPI, export ([#28](https://github.com/viberfasend/clubpub/issues/28); the report endpoint stays open for #29) – §5.10.3, §5.10.5
 
 ### F-07 Registration and accounts – §5.11.1, §5.11.2
 
@@ -209,7 +210,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-02 | `ac02_new_event_appears_within_one_minute_with_date_and_place` | enabled |
 | AC-03 | `ac03_mobilizon_instance_follows_relay_and_lists_event` | enabled |
 | AC-04 | `ac04_mobilizon_user_follows_club_and_sees_events` | enabled |
-| AC-05 | `ac05_reply_from_mastodon_lands_in_club_inbox` | ignored |
+| AC-05 | `ac05_reply_from_mastodon_lands_in_club_inbox` | enabled |
 | AC-06 | `ac06_updating_and_deleting_an_event_is_delivered` | enabled |
 | AC-07 | `ac07_map_shows_active_clubs_and_upcoming_events_filterable` | enabled |
 | AC-08 | `ac08_ical_feed_can_be_subscribed` | enabled |
@@ -229,7 +230,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-22 | `ac22_csrf_protection_on_state_changing_requests` | enabled |
 | AC-23 | `ac23_clubs_are_isolated_and_roles_enforced` and `ac23_admin_api_routes_enforce_roles` | enabled |
 | AC-24 | `ac24_event_lifecycle_via_api_federates_correctly` | enabled |
-| AC-25 | `ac25_content_is_sanitized_and_limited` | ignored |
+| AC-25 | `ac25_content_is_sanitized_and_limited` | enabled |
 | AC-26 | `ac26_suspended_club_is_hidden_and_not_federated` and `ac26_suspend_via_admin_api_has_the_same_effects_as_the_cli` | enabled |
 | AC-27 | `ac27_deleted_club_sends_delete_group_and_reserves_slug` and `ac27_delete_via_admin_api_purges_and_reserves_slug` | enabled |
 | AC-28 | `ac28_domain_block_and_audit_log` and `ac28_domain_blocks_via_admin_api_write_audit_entries` | enabled |
