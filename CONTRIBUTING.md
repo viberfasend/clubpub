@@ -7,7 +7,6 @@ Thanks for your interest! ClubPub is at an early stage, so feedback on the
 
 ## Ways to help
 
-- **Try the [demo](demo/)** and tell us what is unclear.
 - **Interoperability reports:** if you run Mastodon, Mobilizon or another
   Fediverse server and can test against a ClubPub instance, use the
   *Interoperability report* issue template.

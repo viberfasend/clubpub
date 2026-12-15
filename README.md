@@ -9,7 +9,7 @@ subscribe to them in their calendar. No app, no account, no ads.
 It starts with the clubs (*Vereine*) of the Saarland, Germany – but nothing
 in the core is tied to a country or language: region, time zone, language and
 legal texts are configuration ([spec §5.14](docs/spec.md#514-region-and-language-neutrality)).
-English and German are built in; the demo shows the Saarland in German.
+English and German are built in; the Saarland pilot runs in German.
 
 [![CI](https://github.com/viberfasend/clubpub/actions/workflows/ci.yml/badge.svg)](https://github.com/viberfasend/clubpub/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
@@ -51,22 +51,32 @@ flowchart LR
 ClubPub is a **backend**: a single program that speaks
 [ActivityPub](https://www.w3.org/TR/activitypub/) with other servers, serves
 feeds, and offers a JSON API for a web interface. Any web interface can sit in
-front of it; this repository contains a [demo UI](demo/) to try it out.
+front of it; the reference web UI lives in its own repository (ADR 0009).
 
-## Try it in two minutes
+## Try it locally
 
-Requirements: Docker with Compose, port 80 free.
+Requirements: a Rust toolchain (see `rust-version` in `Cargo.toml`).
 
 ```sh
-git clone https://github.com/viberfasend/clubpub.git
-cd clubpub/demo
-docker compose up -d --build      # first build takes a few minutes
-docker compose run --rm seed      # six demo clubs with events
+git clone https://github.com/viberfasend/clubpub.git && cd clubpub
+cp config.example.toml config.toml
+# in config.toml: domain = "localhost", debug = true,
+# and [web] base_url = "http://localhost"
+cargo run --example demo_seed -- config.toml   # six demo clubs with events
+cargo run -- config.toml                       # listens on 127.0.0.1:8080
 ```
 
-Open <http://localhost>. See [`demo/README.md`](demo/README.md) for what to
-look at and the limits of a local setup. To run ClubPub on a public server,
-see [`docs/install.md`](docs/install.md).
+Then look at the protocol side and the API:
+
+```sh
+curl -s 'http://127.0.0.1:8080/.well-known/webfinger?resource=acct:tv-musterdorf@localhost'
+curl -s -H 'Accept: application/activity+json' http://127.0.0.1:8080/v/tv-musterdorf
+curl -s http://127.0.0.1:8080/api/v1/events
+curl -s http://127.0.0.1:8080/events.ics
+```
+
+Federation with Mastodon or Mobilizon needs a public domain with TLS. To run
+ClubPub on a public server, see [`docs/install.md`](docs/install.md).
 
 ## Status
 
@@ -144,5 +154,4 @@ The workflow is **spec first, then test, then code** – see
 
 [AGPL-3.0-only](LICENSE). If you run a modified version as a service, you
 must publish your changes. Dependency licences are reviewed in
-[ADR 0003](docs/adr/0003-license-agpl.md). Map data in the demo ©
-OpenStreetMap contributors (ODbL).
+[ADR 0003](docs/adr/0003-license-agpl.md).

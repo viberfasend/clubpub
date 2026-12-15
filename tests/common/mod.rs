@@ -38,7 +38,7 @@ pub struct TestApp {
 ///
 /// The core is region- and language-neutral (§5.14): tests that need a
 /// region or a language configure them explicitly – this base config sets
-/// the German pilot values (like `demo/config/clubpub.toml`), so most
+/// the German pilot values (as commented in `config.example.toml`), so most
 /// tests keep their expectations.
 pub fn base_config(data_dir: impl Into<std::path::PathBuf>) -> Config {
     Config {

@@ -51,7 +51,8 @@ pub struct Config {
 /// `[instance]` section: metadata of the instance. The defaults are neutral
 /// (§5.14, ADR 0017): language `en`, timezone `UTC`, no region, country,
 /// bounding box or postal-code rule – an instance sets them in its
-/// configuration (e.g. the demo pilot in `demo/config/clubpub.toml`).
+/// configuration (e.g. the Saarland pilot values commented in
+/// `config.example.toml`).
 ///
 /// Spec: §5.7.2 Configuration, §5.14
 #[derive(Debug, Clone, Deserialize)]

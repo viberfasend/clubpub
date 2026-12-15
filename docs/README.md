@@ -9,7 +9,7 @@ built, and every acceptance criterion has a test.
 | [`tasks.md`](tasks.md) | Task list with status, ordered by the pilot plan. |
 | [`adr/`](adr/) | Architecture Decision Records: context, decision and consequences of each significant choice. |
 | [`terms.example.md`](terms.example.md) | Template for an instance's terms of use (German). |
-| [`images/`](images/) | Screenshots of the demo. |
+| [`images/`](images/) | Screenshots of the former demo UI (replaced by the reference UI, ADR 0009). |
 | [`maintainers/pr-review.md`](maintainers/pr-review.md) | Maintainer checklist for reviewing pull requests, including security checks for untrusted contributions. |
 | [`maintainers/releasing.md`](maintainers/releasing.md) | How releases are made: release PR, tag, first release, one-time setup of the release automation. |
 

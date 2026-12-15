@@ -3,4 +3,3 @@ data
 config.toml
 .git
 *.sqlite*
-demo/seed/target

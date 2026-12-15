@@ -20,7 +20,7 @@ pub enum Locale {
     /// English (default).
     #[default]
     En,
-    /// German (demo pilot).
+    /// German (Saarland pilot).
     De,
 }
 
