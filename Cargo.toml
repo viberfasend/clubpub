@@ -2,6 +2,8 @@
 name = "clubpub"
 version = "0.1.0"
 edition = "2021"
+# MSRV (spec §2.2): set by the newest dependency (sqlx 0.9); checked in CI (`msrv`).
+rust-version = "1.94"
 description = "ActivityPub platform for clubs – every club is a Group actor in the Fediverse"
 license = "AGPL-3.0-only"
 repository = "https://github.com/viberfasend/clubpub"

@@ -1,7 +1,7 @@
 //! Daily retention job (§5.13.2): sessions until expiry, received
 //! activities and inbox queue 7 days, delivery jobs `done` 24 h / `failed`
 //! 7 days, tombstones 90 days, remote actors 30 days after `last_used_at`,
-//! audit log 1 year. Runs daily in the server process.
+//! idle `host_health` rows 30 days, audit log 1 year. Runs daily in the server process.
 //!
 //! Spec: §5.13.2, §5.7.1
 
@@ -48,6 +48,8 @@ pub async fn cleanup(pool: &SqlitePool) -> anyhow::Result<()> {
         .bind(days_ago(30))
         .execute(pool)
         .await?;
+    // Host health: idle rows without failures after 30 days (§5.13.2).
+    crate::db::hosts::purge_idle(pool, &days_ago(30)).await?;
     // Audit log 1 year (§5.13.2).
     crate::db::audit::purge_older_than(pool, &days_ago(365)).await?;
     Ok(())

@@ -604,6 +604,10 @@ pub async fn delete_event(data: &FedData, club: &Actor, uuid: &str) -> DomainRes
         .map_err(DomainError::internal)?;
 
     let event_ap_id = format!("{}/e/{}", data.config.base_url(), event.uuid);
+    // Reactions live until the object is deleted (§5.13.2).
+    crate::db::reactions::remove_by_object(&data.db, &event_ap_id)
+        .await
+        .map_err(DomainError::internal)?;
     let delete = crate::federation::activities::delete_activity(club, &event_ap_id, &now);
     // Club followers and relay followers (§5.6), signed by the club, which is
     // the activity's `actor` – a relay signature would be rejected.

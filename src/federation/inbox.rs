@@ -28,7 +28,9 @@ use crate::db::blocks::domain_blocked;
 use crate::db::queue::store_received;
 use crate::error::{Error, Result};
 use crate::federation::actors::{club_access, ClubAccess};
-use crate::federation::remote_actor::{find_remote_actor, touch_remote_actor, RemoteActor};
+use crate::federation::remote_actor::{
+    find_remote_actor, now_rfc3339, touch_remote_actor, RemoteActor,
+};
 use crate::federation::signatures::{
     precheck_signature, signature_header_value, url_host, verify_signature, SignatureError,
 };
@@ -223,6 +225,8 @@ async fn receive_pipeline(
     )
     .await?;
     touch_remote_actor(&data.db, &remote.row.id).await?;
+    // §5.6 host health: a validly signed request shows the host is alive.
+    crate::db::hosts::record_success(&data.db, &actor_host, &now_rfc3339()).await?;
     // §5.12: per-domain limit only after the signature is verified.
     if let Some(response) = data.rate_limiter.check_signing_domain(&actor_host) {
         return Ok(response);

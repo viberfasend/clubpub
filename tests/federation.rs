@@ -1641,6 +1641,96 @@ async fn delivery_worker_classifies_retries_and_purges_on_410() {
     assert_eq!(fake.received.lock().expect("lock").len(), 1);
 }
 
+/// Spec: §5.6 host health (recovery, recipients) – a validly signed inbound
+/// request from a degraded or unavailable host clears its state and
+/// releases its waiting jobs; while a host is unavailable, no new delivery
+/// jobs are created for it.
+#[tokio::test]
+async fn host_health_inbound_recovery_and_no_jobs_for_unavailable_hosts() {
+    use clubpub::db::hosts;
+
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let fake = common::fake::start().await;
+    let db = &app.state.db;
+    let data = app.federation.to_request_data();
+
+    // A follower on the fake host; the host is degraded and unavailable.
+    sqlx::query(
+        "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, shared_inbox, follow_activity_id)
+         VALUES (?, ?, ?, ?, 'http://localhost/x/follows/1')",
+    )
+    .bind(club_id)
+    .bind(&fake.actor_id)
+    .bind(&fake.inbox_url)
+    .bind(&fake.shared_inbox_url)
+    .execute(db)
+    .await
+    .unwrap();
+    for _ in 0..hosts::DEGRADED_AFTER {
+        hosts::record_failure(db, "localhost", "2026-12-01T10:00:00Z")
+            .await
+            .unwrap();
+    }
+    hosts::record_failure(db, "localhost", "2026-12-10T10:00:00Z")
+        .await
+        .unwrap();
+    assert!(hosts::host_unavailable(db, "localhost").await.unwrap());
+
+    // No new jobs for an unavailable host.
+    let club = clubpub::db::actors::find_actor_by_id(db, club_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let activity = serde_json::json!({"id": format!("{DEBUG_CLUB}#update-1"), "type": "Update"});
+    let created =
+        clubpub::federation::activities::enqueue_activity(&data, &club, &activity, &[club_id])
+            .await
+            .unwrap();
+    assert_eq!(created, 0, "unavailable host gets no new jobs");
+
+    // A waiting job from before; then a validly signed inbound request.
+    clubpub::db::queue::enqueue_delivery_job(
+        db,
+        club_id,
+        &format!("{DEBUG_CLUB}#old"),
+        &fake.shared_inbox_url,
+        "{}",
+    )
+    .await
+    .unwrap();
+    let body = follow_json(&fake, DEBUG_CLUB, 1);
+    let response = app
+        .request(signed_follow(&fake, "/v/tv-musterdorf/inbox", &body))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let health = hosts::find(db, "localhost").await.unwrap().unwrap();
+    assert_eq!(health.consecutive_failures, 0);
+    assert!(health.unavailable_since.is_none() && health.next_probe_at.is_none());
+    let (next,): (String,) = sqlx::query_as("SELECT next_attempt_at FROM delivery_job")
+        .fetch_one(db)
+        .await
+        .unwrap();
+    let wait = (chrono::DateTime::parse_from_rfc3339(&next)
+        .unwrap()
+        .with_timezone(&chrono::Utc)
+        - chrono::Utc::now())
+    .num_seconds();
+    assert!(
+        (-1..=600).contains(&wait),
+        "released within 10 min: {wait}s"
+    );
+
+    // Recovered: new jobs are created again.
+    let created =
+        clubpub::federation::activities::enqueue_activity(&data, &club, &activity, &[club_id])
+            .await
+            .unwrap();
+    assert_eq!(created, 1);
+}
+
 // ---------------------------------------------------------------------------
 // GET /e/{uuid} (spec §5.2 status table + content negotiation)
 // ---------------------------------------------------------------------------

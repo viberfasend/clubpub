@@ -82,6 +82,10 @@ pub async fn delete_note(data: &FedData, club: &Actor, uuid: &str) -> DomainResu
         .map_err(DomainError::internal)?;
 
     let note_ap_id = format!("{}/n/{uuid}", data.config.base_url());
+    // Reactions live until the object is deleted (§5.13.2).
+    crate::db::reactions::remove_by_object(&data.db, &note_ap_id)
+        .await
+        .map_err(DomainError::internal)?;
     let delete = crate::federation::activities::delete_note_activity(club, &note_ap_id, &now);
     crate::federation::activities::enqueue_activity(data, club, &delete, &[club.id])
         .await

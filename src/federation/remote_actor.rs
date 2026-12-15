@@ -273,8 +273,8 @@ pub async fn touch_remote_actor(pool: &SqlitePool, id: &str) -> Result<(), sqlx:
     Ok(())
 }
 
-/// Deletes the `remote_actor` row and all follower rows of that actor
-/// (self-`Delete`, §5.5.1; also called on a fetched `410` via
+/// Deletes the `remote_actor` row, all follower rows and all reactions of
+/// that actor (self-`Delete`, §5.5.1; also called on a fetched `410` via
 /// [`Object::delete`]).
 ///
 /// Spec: §5.5.1 (Delete), §5.5.4 steps 3 and 6
@@ -283,6 +283,7 @@ pub async fn delete_remote_actor(pool: &SqlitePool, id: &str) -> Result<(), sqlx
         .bind(id)
         .execute(pool)
         .await?;
+    crate::db::reactions::remove_by_actor(pool, id).await?;
     sqlx::query("DELETE FROM remote_actor WHERE id = ?")
         .bind(id)
         .execute(pool)

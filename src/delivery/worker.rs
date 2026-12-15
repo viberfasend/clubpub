@@ -13,12 +13,17 @@
 //! §5.7.2). A daily cleanup deletes `done`
 //! jobs older than 24 h and `failed` jobs older than 7 days.
 //!
-//! TODO(§5.6 host health): no host health tracking yet (ADR 0013 comes later).
+//! Host health (ADR 0013, `db::hosts`): a `5xx` or network error counts as a
+//! host failure, a `2xx` as a host success; other results are neutral. Jobs
+//! of a degraded host wait (`list_due_jobs`), its probe advances
+//! `next_probe_at` when claimed, and waiting jobs older than 3 days are
+//! failed on every poll.
 //!
-//! Spec: §5.6 Delivery, ADR 0004
+//! Spec: §5.6 Delivery, ADR 0004, ADR 0013
 
 use crate::db::actors::find_actor_by_id;
 use crate::db::blocks::domain_blocked;
+use crate::db::hosts;
 use crate::db::queue::{
     claim_job, cleanup_inbox, cleanup_jobs, delete_followers_by_inbox, list_due_jobs,
     mark_job_done, mark_job_failed, mark_job_retry,
@@ -150,6 +155,32 @@ pub fn classify(status: Option<u16>, retry_after: Option<Duration>) -> DeliveryO
     DeliveryOutcome::Retry(None) // 5xx
 }
 
+/// What one delivery result means for the target host (§5.6 host health).
+///
+/// Spec: §5.6 Delivery (host health)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostSignal {
+    /// `2xx`: clears the host's failure state.
+    Success,
+    /// `5xx`, timeout, DNS, TLS or connect error.
+    Failure,
+    /// Everything else (`3xx`, `4xx` incl. 408/425/429, or no request sent):
+    /// the host is not penalised and not cleared.
+    Neutral,
+}
+
+/// Maps an HTTP status (or `None` for a network error) to a [`HostSignal`].
+///
+/// Spec: §5.6 Delivery (host health: definition of a host failure)
+pub fn host_signal(status: Option<u16>) -> HostSignal {
+    match status {
+        None => HostSignal::Failure,
+        Some(s) if (200..300).contains(&s) => HostSignal::Success,
+        Some(s) if (500..600).contains(&s) => HostSignal::Failure,
+        Some(_) => HostSignal::Neutral,
+    }
+}
+
 /// Parses the `Retry-After` header (seconds or HTTP date) [Conv].
 ///
 /// Spec: §5.6 Delivery (classification: 408/425/429)
@@ -234,6 +265,10 @@ pub async fn cleanup(data: &FedData) -> Result<()> {
 /// Spec: §5.6 Delivery (claiming, signing, timeouts, classification, retry)
 pub async fn process_due_jobs(data: &FedData) -> Result<usize> {
     let now = now_rfc3339();
+    // §5.6 maximum job age: waiting jobs of degraded hosts are never
+    // attempted, so they are failed here once older than 3 days.
+    let expired_before = add_seconds(&now, -(MAX_JOB_AGE.as_secs() as i64));
+    hosts::fail_expired_waiting_jobs(&data.db, &expired_before).await?;
     let jobs = list_due_jobs(&data.db, &now, BATCH_LIMIT).await?;
     if jobs.is_empty() {
         return Ok(0);
@@ -246,15 +281,13 @@ pub async fn process_due_jobs(data: &FedData) -> Result<usize> {
         // Claim: attempts + 1, due again after the claim window (§5.6).
         let claimed_until = add_seconds(&now, CLAIM_WINDOW.as_secs() as i64);
         claim_job(&data.db, &job, &claimed_until).await?;
-        let host = job
-            .host
-            .clone()
-            .or_else(|| {
-                Url::parse(&job.inbox_url)
-                    .ok()
-                    .and_then(|u| u.host_str().map(|h| h.to_lowercase()))
-            })
-            .unwrap_or_default();
+        let host = job_host(&job);
+        // A job of a degraded host is only listed as its probe (§5.6).
+        if let Some(health) = hosts::find(&data.db, &host).await? {
+            if health.degraded() {
+                hosts::mark_probe_sent(&data.db, &host, &now).await?;
+            }
+        }
         let host_sem =
             {
                 let mut map = hosts.lock().expect("hosts lock");
@@ -287,8 +320,11 @@ pub async fn process_due_jobs(data: &FedData) -> Result<usize> {
 async fn deliver_one(data: &FedData, job: &crate::db::models::DeliveryJob) {
     let result = deliver(data, job).await;
     let now = now_rfc3339();
+    if let Ok((_, signal)) = &result {
+        record_host_signal(data, &job_host(job), *signal, &now).await;
+    }
     match result {
-        Ok(outcome) => match outcome {
+        Ok((outcome, _)) => match outcome {
             DeliveryOutcome::Done => {
                 let _ = mark_job_done(&data.db, job.id).await;
             }
@@ -308,6 +344,46 @@ async fn deliver_one(data: &FedData, job: &crate::db::models::DeliveryJob) {
             tracing::debug!(job = job.id, %err, "delivery error");
             schedule_retry(data, job, &now, None, &err.to_string()).await;
         }
+    }
+}
+
+/// Lowercased host of the job's inbox without port (`delivery_job.host`, or
+/// parsed from `inbox_url` for legacy rows) – the `host_health` key.
+///
+/// Spec: §5.6 Delivery (host health), §5.3 `delivery_job.host`
+fn job_host(job: &crate::db::models::DeliveryJob) -> String {
+    job.host
+        .clone()
+        .or_else(|| {
+            Url::parse(&job.inbox_url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_lowercase()))
+        })
+        .unwrap_or_default()
+}
+
+/// Updates `host_health` for one delivery result (§5.6 host health).
+///
+/// Spec: §5.6 Delivery (host health)
+async fn record_host_signal(data: &FedData, host: &str, signal: HostSignal, now: &str) {
+    if host.is_empty() {
+        return;
+    }
+    let result = match signal {
+        HostSignal::Success => hosts::record_success(&data.db, host, now).await.map(|was| {
+            if was {
+                tracing::info!(host, "host recovered, waiting deliveries released");
+            }
+        }),
+        HostSignal::Failure => hosts::record_failure(&data.db, host, now).await.map(|row| {
+            if row.consecutive_failures == hosts::DEGRADED_AFTER {
+                tracing::warn!(host, "host degraded, deliveries wait for the probe");
+            }
+        }),
+        HostSignal::Neutral => Ok(()),
+    };
+    if let Err(err) = result {
+        tracing::warn!(host, %err, "could not update host health");
     }
 }
 
@@ -340,18 +416,26 @@ async fn schedule_retry(
     let _ = mark_job_retry(&data.db, job.id, &retry_at, error).await;
 }
 
-/// Signs and sends one job; classifies the response. Blocked domains and
-/// non-`https` inboxes (unless debug) are rejected without a request.
+/// Signs and sends one job; classifies the response and its meaning for the
+/// host. Blocked domains and non-`https` inboxes (unless debug) are rejected
+/// without a request (host signal neutral).
 ///
-/// Spec: §5.6 Delivery (signing, timeouts, classification), §5.12
-async fn deliver(data: &FedData, job: &crate::db::models::DeliveryJob) -> Result<DeliveryOutcome> {
+/// Spec: §5.6 Delivery (signing, timeouts, classification, host health), §5.12
+async fn deliver(
+    data: &FedData,
+    job: &crate::db::models::DeliveryJob,
+) -> Result<(DeliveryOutcome, HostSignal)> {
+    let refused = (
+        DeliveryOutcome::Failed {
+            purge_followers: false,
+        },
+        HostSignal::Neutral,
+    );
     let actor = find_actor_by_id(&data.db, job.actor_id)
         .await?
         .ok_or(Error::NotFound)?;
     let Some(private_key_pem) = actor.private_key_pem.clone() else {
-        return Ok(DeliveryOutcome::Failed {
-            purge_followers: false,
-        });
+        return Ok(refused);
     };
     let inbox = Url::parse(&job.inbox_url)
         .map_err(|err| Error::BadRequest(format!("bad inbox url: {err}")))?;
@@ -361,17 +445,13 @@ async fn deliver(data: &FedData, job: &crate::db::models::DeliveryJob) -> Result
     };
     // §5.12: blocked domains are not contacted; non-https only in debug.
     if domain_blocked(&data.db, inbox.host_str().unwrap_or("")).await? {
-        return Ok(DeliveryOutcome::Failed {
-            purge_followers: false,
-        });
+        return Ok(refused);
     }
     if let Err(reason) =
         crate::federation::verifier::check_delivery_target(&inbox, data.config.debug).await
     {
         tracing::warn!(job = job.id, %reason, "delivery target refused");
-        return Ok(DeliveryOutcome::Failed {
-            purge_followers: false,
-        });
+        return Ok(refused);
     }
     let mut path = inbox.path().to_owned();
     if let Some(query) = inbox.query() {
@@ -413,10 +493,14 @@ async fn deliver(data: &FedData, job: &crate::db::models::DeliveryJob) -> Result
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok())
                 .and_then(parse_retry_after);
-            Ok(classify(Some(status), retry_after))
+            Ok((
+                classify(Some(status), retry_after),
+                host_signal(Some(status)),
+            ))
         }
-        // Timeout, DNS, TLS, connect and other network errors → retry (§5.6).
-        Err(_) => Ok(classify(None, None)),
+        // Timeout, DNS, TLS, connect and other network errors → retry and a
+        // host failure (§5.6).
+        Err(_) => Ok((classify(None, None), host_signal(None))),
     }
 }
 
@@ -497,6 +581,18 @@ mod tests {
         assert_eq!(classify(Some(500), None), DeliveryOutcome::Retry(None));
         assert_eq!(classify(Some(503), None), DeliveryOutcome::Retry(None));
         assert_eq!(classify(None, None), DeliveryOutcome::Retry(None)); // timeout/network
+    }
+
+    #[test]
+    fn host_signal_matches_spec() {
+        assert_eq!(host_signal(Some(200)), HostSignal::Success);
+        assert_eq!(host_signal(Some(202)), HostSignal::Success);
+        assert_eq!(host_signal(Some(500)), HostSignal::Failure);
+        assert_eq!(host_signal(Some(503)), HostSignal::Failure);
+        assert_eq!(host_signal(None), HostSignal::Failure); // timeout/network
+        for neutral in [301, 400, 404, 408, 410, 425, 429] {
+            assert_eq!(host_signal(Some(neutral)), HostSignal::Neutral, "{neutral}");
+        }
     }
 
     #[test]

@@ -8,10 +8,12 @@ pub mod audit;
 pub mod blocks;
 pub mod events;
 pub mod feeds;
+pub mod hosts;
 pub mod models;
 pub mod notes;
 pub mod outbox;
 pub mod queue;
+pub mod reactions;
 pub mod retention;
 pub mod startup;
 
@@ -83,9 +85,11 @@ mod tests {
                 "domain_block",
                 "event",
                 "follower",
+                "host_health",
                 "inbox_queue",
                 "instance",
                 "note",
+                "object_reaction",
                 "received_activity",
                 "remote_actor",
                 "session"
@@ -360,9 +364,11 @@ mod tests {
                 "domain_block",
                 "event",
                 "follower",
+                "host_health",
                 "inbox_queue",
                 "instance",
                 "note",
+                "object_reaction",
                 "received_activity",
                 "remote_actor",
                 "session"

@@ -68,6 +68,9 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-13 | all, §5.14 | **Revision 4: region- and language-neutral core** (ADR 0017). Locales `en` and `de` bundled, selected by `[instance] language` (default `en`); neutral defaults (timezone `UTC`, no region, country, bounding box or postal-code rule); feed routes in English (`/map.geojson`, `/events.ics`, `/events.rss`); `[web]` defaults in English; `legal_form` `registered`/`unregistered`; self-declaration from a file; German law moved to §5.13.1 as an example jurisdiction. The Saarland pilot keeps German via configuration. |
 | 2026-12-13 | §5.3, §5.4.3 | Postponed events keep `previous_start_time` and emit `previousStartTime` [FEP-8a8e]; the date line names the old date. |
 | 2026-12-13 | §5.7.5 | Release process (ADR 0018): Conventional Commit PR titles, release PR and tag by release-plz, release notes from the tag's `CHANGELOG.md` section; tags no longer required to be signed (created by the release App); no crates.io publishing for now. |
+| 2026-12-14 | §5.6 | Host health clarified for the implementation (AC-15): key = inbox host without port, row created on the first host failure, probe = oldest due job (claiming advances `next_probe_at`), unavailable hosts probed only while jobs exist, waiting jobs of degraded hosts failed after 3 days, recovery resets all columns and spreads waiting jobs over 10 minutes. |
+| 2026-12-14 | §2.2 | MSRV declared (`rust-version = "1.94"`, set by sqlx 0.9) and checked in CI. |
+| 2026-12-14 | §5.5.1 | Reactions (AC-16): own, not deleted objects only; duplicates ignored; `Undo` matched by activity id or by (object, actor, kind); reactions removed with the object (also on club purge). |
 
 ### 0.3 Open questions
 
@@ -161,6 +164,11 @@ the comparison as rationale.
   PMTiles file covering only the instance region (pilot: Saarland); both are
   served by the reverse proxy, not by the backend.
 - **Delivery format:** one static binary (musl). No embedded static files.
+- **Minimum supported Rust version (MSRV):** declared as `rust-version` in
+  `Cargo.toml` (currently 1.94, set by sqlx 0.9) and checked in CI by
+  `cargo check --locked --all-targets` with exactly that toolchain. It is
+  raised only when a dependency or a needed language feature requires it;
+  releases are built with the current stable toolchain.
 
 ## 3. Performance
 
@@ -679,8 +687,8 @@ Activity ids: `Create` = `{object id}#create`, `Update{Event}` =
 | `Create{Note}` matching the routing rules (§5.5.2) | Club | Into `inbox_item` |
 | `Update{Note}` | Inbox item | Replace the stored object if same `id` and same actor |
 | `Delete` of a Note/Tombstone | Inbox item | Delete the inbox item of the same actor |
-| `Like`, `Announce` of an own object | Event, note | Insert `object_reaction`, update counter |
-| `Undo{Like}`, `Undo{Announce}` | Event, note | Delete `object_reaction`, update counter |
+| `Like`, `Announce` of an own object | Event, note | Insert `object_reaction`, update counter; only for own, not deleted events and notes (`object` as URI or embedded object with `id`); a repeated reaction of the same kind by the same actor is ignored |
+| `Undo{Like}`, `Undo{Announce}` | Event, note | Delete `object_reaction`, update counter; matched by the reaction's activity id, or for an embedded reaction with an unknown id by (object, actor, kind); only the actor's own reactions |
 | `Update{Person/Group/Service/Application/Organization}` | – | Update `remote_actor` if known |
 | `Delete` of an actor by itself | – | Purge the sender's followers, inbox items, reactions and `remote_actor` (§5.5.4 steps 3 and 6) |
 | `Flag` | Club, event or note | `report` with `source=federation` (§5.11.5) |
@@ -851,18 +859,31 @@ ignored (no secure mode in the MVP).
 - **Host health (Q-03):** table `host_health`.
   - A host failure is a `5xx`, timeout, DNS, TLS or connect error. A `2xx`
     resets `consecutive_failures` and clears `unavailable_since`.
+  - The key (`domain`) is the lowercased host of the inbox URL without port,
+    the same value as `delivery_job.host`. A row is created on the first host
+    failure; a host without a row is healthy.
   - **Degraded:** after 5 consecutive host failures across all jobs, pending
     jobs for the host wait; one probe job is sent per `next_probe_at` (1 h,
-    then 6 h, then every 24 h; `probe_count` selects the step). Waiting jobs
-    do not use up attempts.
+    then 6 h, then every 24 h; `probe_count` selects the step). The probe is
+    the oldest due job of the host; claiming it increments `probe_count` and
+    moves `next_probe_at` to the next step, so a crash cannot send two
+    probes. Waiting jobs are not claimed and do not use up attempts; a probe
+    uses one attempt like any other delivery. Jobs already claimed in the
+    worker run that crossed the threshold are still sent.
   - **Unavailable:** 7 days after `first_failure_at` without any success, the
-    host becomes unavailable (`unavailable_since`): no new jobs are created
-    for it; the daily probe continues.
+    host becomes unavailable (`unavailable_since`, set on the next host
+    failure): no new jobs are created for it; the daily probe continues as
+    long as a pending job exists, otherwise only an inbound request (below)
+    recovers the host.
   - **Maximum job age:** independent of host state, a job older than 3 days
-    (`created_at`) becomes `failed`.
-  - **Recovery:** any successful delivery, or any validly signed inbound
-    request from the host, clears the state; waiting jobs become due, spread
-    over 10 minutes.
+    (`created_at`) becomes `failed`; waiting jobs of a degraded host are
+    failed by the worker on every poll once they are older than 3 days.
+  - **Recovery:** any successful delivery (`2xx`), or any validly signed
+    inbound request from the host (§5.5.4 after step 6), clears the state
+    (`consecutive_failures`, `probe_count`, `first_failure_at`,
+    `next_probe_at`, `unavailable_since`; `last_success_at` = now); if the
+    host was degraded, its pending jobs become due at a random time within
+    the next 10 minutes.
   - This is Mastodon's 7-day rule combined with Lemmy's per-host backoff
     [Conv: Mastodon `DeliveryFailureTracker`, Lemmy].
 - **Cleanup:** daily, `done` jobs older than 24 h and `failed` jobs older than
