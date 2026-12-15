@@ -32,11 +32,12 @@ pub struct NewClub<'a> {
 }
 
 /// Inserts a club actor (`kind = 'group'`). The `ap_id` is `{base_url}/v/{slug}`.
-/// `category` must be a §5.9.6 slug.
+/// `category` must be a §5.9.6 slug. Accepts a pool or a transaction (the
+/// registration inserts actor and account in one, §5.11.1).
 ///
 /// Spec: §5.3 `actor`, §5.2 URL scheme, §5.9.6 Categories
 pub async fn insert_club(
-    pool: &SqlitePool,
+    executor: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
     config: &Config,
     club: &NewClub<'_>,
 ) -> Result<Actor, crate::error::Error> {
@@ -71,7 +72,7 @@ pub async fn insert_club(
     .bind(club.status)
     .bind(&club.keys.private_key)
     .bind(&club.keys.public_key)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
     .map_err(crate::error::Error::from)
 }

@@ -1,7 +1,8 @@
 //! Admin endpoints under `/api/v1/admin/*` (§5.10.3, issue #30): stats,
-//! clubs, domain blocks, hosts and the audit log. The endpoints whose
-//! features do not exist yet – approve/reject (registration, §5.11.1),
-//! reports/resolve (§5.11.5) and mail (§5.11.7) – are not routed (§5.10.3).
+//! clubs, approve/reject of registrations (§5.11.1, #26), domain blocks,
+//! hosts and the audit log. The endpoints whose
+//! features do not exist yet – reports/resolve (§5.11.5) and mail (§5.11.7)
+//! – are not routed (§5.10.3).
 //!
 //! The [`AdminSession`] guard implements AC-23: without a session →
 //! `401 unauthenticated`, a club session → `403 forbidden` on every admin
@@ -197,7 +198,7 @@ pub struct AdminClub {
 /// `[instance] bbox` (both checked only when configured, §5.11.6, §5.14).
 ///
 /// Spec: §5.10.5, §5.11.1, §5.11.6
-fn club_flags(config: &crate::config::Config, club: &Actor) -> Vec<String> {
+pub(crate) fn club_flags(config: &crate::config::Config, club: &Actor) -> Vec<String> {
     let mut flags = Vec::new();
     if let Some(postal_code) = &club.postal_code {
         if let Some(re) = config.postal_code_regex() {
@@ -449,6 +450,59 @@ fn actor_of(admin: &AdminSession) -> Option<ModerationActor> {
     Some(ModerationActor {
         account_id: admin.account.id,
     })
+}
+
+/// `POST /api/v1/admin/clubs/{id}/approve` – no body (§5.10.5); via
+/// `domain::moderation` (§5.11.1 step 3: `pending` → `active` with
+/// `approved_at`, M-03 to the club, audit entry). `409 invalid_state`
+/// outside the state machine, `404` unknown id.
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.1, §5.11.7, §5.8 AC-19
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/clubs/{id}/approve",
+    params(("id" = String, Path, description = "actor.id")),
+    responses((status = 200, body = AdminClub), (status = 404, description = "not found", body = serde_json::Value), (status = 409, description = "invalid state", body = serde_json::Value))
+)]
+pub async fn approve_club(
+    admin: AdminSession,
+    data: FedData,
+    Path(id): Path<String>,
+) -> ApiResult<Json<AdminClub>> {
+    let club = club_by_id(&data, parse_id(&id)?).await?;
+    let updated = moderation::approve_club(&data, &club.slug, actor_of(&admin))
+        .await
+        .map_err(map_domain)?;
+    Ok(Json(admin_club(&data, &updated).await?))
+}
+
+/// `POST /api/v1/admin/clubs/{id}/reject` – `{reason}` required, max 1000
+/// (§5.10.5); via `domain::moderation` (§5.11.1 step 4: `pending` →
+/// `rejected`, M-04 with the reason, data purged, slug released after 30
+/// days, audit entry).
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.1, §5.11.7, §5.8 AC-19
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/clubs/{id}/reject",
+    params(("id" = String, Path, description = "actor.id")),
+    request_body = serde_json::Value,
+    responses((status = 200, body = AdminClub), (status = 404, description = "not found", body = serde_json::Value), (status = 409, description = "invalid state", body = serde_json::Value), (status = 422, description = "reason required/too long", body = serde_json::Value))
+)]
+pub async fn reject_club(
+    admin: AdminSession,
+    data: FedData,
+    Path(id): Path<String>,
+    req: Request<Body>,
+) -> ApiResult<Json<AdminClub>> {
+    let club = club_by_id(&data, parse_id(&id)?).await?;
+    let input: ReasonInput = parse_json(req).await?;
+    let reason = validate_reason(input.reason)?;
+    moderation::reject_club(&data, &club.slug, &reason, actor_of(&admin))
+        .await
+        .map_err(map_domain)?;
+    let updated = club_by_id(&data, club.id).await?;
+    Ok(Json(admin_club(&data, &updated).await?))
 }
 
 /// `POST /api/v1/admin/clubs/{id}/suspend` – via `domain::moderation`
