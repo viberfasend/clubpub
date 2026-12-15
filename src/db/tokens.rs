@@ -6,7 +6,6 @@
 //! Spec: §5.3 `token`, §5.11.2, §5.10.5
 
 use crate::db::accounts::hex_sha256;
-use sqlx::SqlitePool;
 use std::time::Duration;
 
 /// Validity of a password reset token: 1 h (§5.11.2).
@@ -51,8 +50,8 @@ fn in_str(duration: Duration) -> String {
 /// (§5.11.2). Returns the raw value for the link and the stored hash.
 ///
 /// Spec: §5.3 `token`, §5.11.2
-pub async fn create_token(
-    pool: &SqlitePool,
+pub async fn create_token<'e>(
+    executor: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
     account_id: i64,
     purpose: &str,
     new_email: Option<&str>,
@@ -71,79 +70,58 @@ pub async fn create_token(
     .bind(purpose)
     .bind(new_email.map(|e| e.to_lowercase()))
     .bind(in_str(validity))
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok((value, hash))
-}
-
-/// Outcome of consuming a token (single use, §5.11.2): the claimed token,
-/// or why it was refused.
-///
-/// Spec: §5.11.2, §5.10.6
-#[derive(Debug)]
-pub enum ConsumedToken {
-    /// Claimed: the token was unused and unexpired, and is now used.
-    Used {
-        account_id: i64,
-        purpose: String,
-        new_email: Option<String>,
-    },
-    /// Known but past its expiry → `422 token_expired` (§5.10.6).
-    Expired,
-    /// Unknown or already used → `422 invalid_token` (§5.10.6).
-    Invalid,
-}
-
-/// Consumes a token atomically (single use, §5.11.2): `used_at` is set only
-/// if it was still `NULL`, so two concurrent requests cannot both succeed.
-///
-/// Spec: §5.3 `token`, §5.11.2
-pub async fn consume_token(pool: &SqlitePool, value: &str) -> Result<ConsumedToken, sqlx::Error> {
-    let hash = hex_sha256(value.as_bytes());
-    // Atomic claim (single use): only a still-unused token can be marked.
-    let claimed = sqlx::query("UPDATE token SET used_at = ? WHERE hash = ? AND used_at IS NULL")
-        .bind(now_str())
-        .bind(&hash)
-        .execute(pool)
-        .await?
-        .rows_affected()
-        == 1;
-    let Some(row) = sqlx::query_as::<_, (i64, String, Option<String>, String)>(
-        "SELECT account_id, purpose, new_email, expires_at FROM token WHERE hash = ?",
-    )
-    .bind(&hash)
-    .fetch_optional(pool)
-    .await?
-    else {
-        return Ok(ConsumedToken::Invalid);
-    };
-    let (account_id, purpose, new_email, expires_at) = row;
-    let expired = chrono::DateTime::parse_from_rfc3339(&expires_at)
-        .map(|e| e.with_timezone(&chrono::Utc) <= chrono::Utc::now())
-        .unwrap_or(true);
-    if expired {
-        return Ok(ConsumedToken::Expired);
-    }
-    if !claimed {
-        // Someone else consumed it first (single use, §5.11.2).
-        return Ok(ConsumedToken::Invalid);
-    }
-    Ok(ConsumedToken::Used {
-        account_id,
-        purpose,
-        new_email,
-    })
 }
 
 /// Deletes expired tokens (retention: "until expiry", §5.13.2).
 ///
 /// Spec: §5.13.2
-pub async fn purge_expired(pool: &SqlitePool) -> Result<u64, sqlx::Error> {
+pub async fn purge_expired(pool: &sqlx::SqlitePool) -> Result<u64, sqlx::Error> {
     let result = sqlx::query("DELETE FROM token WHERE expires_at < ?")
         .bind(now_str())
         .execute(pool)
         .await?;
     Ok(result.rows_affected())
+}
+
+/// Looks up a token by its raw value without consuming it (the caller
+/// classifies unknown/used/expired per §5.10.6 and validates its request
+/// before claiming).
+///
+/// Spec: §5.3 `token`, §5.11.2, §5.10.6
+pub async fn find_token(
+    pool: &sqlx::SqlitePool,
+    value: &str,
+) -> Result<Option<crate::db::models::Token>, sqlx::Error> {
+    let hash = hex_sha256(value.as_bytes());
+    sqlx::query_as::<_, crate::db::models::Token>("SELECT * FROM token WHERE hash = ?")
+        .bind(&hash)
+        .fetch_optional(pool)
+        .await
+}
+
+/// Atomically claims a token (single use, §5.11.2): `used_at` is set only
+/// while it is still `NULL` and unexpired, so of two concurrent requests
+/// only one succeeds. Returns the claimed row.
+///
+/// Spec: §5.3 `token`, §5.11.2
+pub async fn claim_token(
+    pool: &sqlx::SqlitePool,
+    value: &str,
+) -> Result<Option<crate::db::models::Token>, sqlx::Error> {
+    let hash = hex_sha256(value.as_bytes());
+    let claimed = sqlx::query_as::<_, crate::db::models::Token>(
+        "UPDATE token SET used_at = ? WHERE hash = ? AND used_at IS NULL AND expires_at > ?
+         RETURNING *",
+    )
+    .bind(now_str())
+    .bind(&hash)
+    .bind(now_str())
+    .fetch_optional(pool)
+    .await?;
+    Ok(claimed)
 }
 
 #[cfg(test)]
@@ -165,10 +143,9 @@ mod tests {
         (pool, dir)
     }
 
-    /// Spec: §5.11.2 – a token is single use and expires; only its
-    /// SHA-256 is stored.
+    /// Spec: §5.11.2 – a token is single use; only its SHA-256 is stored.
     #[tokio::test]
-    async fn tokens_are_single_use_and_expire() {
+    async fn tokens_are_single_use() {
         let (pool, _dir) = pool().await;
         let account_id: i64 = sqlx::query_scalar("SELECT id FROM account")
             .fetch_one(&pool)
@@ -179,42 +156,33 @@ mod tests {
             .unwrap();
         assert_eq!(hash.len(), 64, "stored hash");
         assert_ne!(value, hash, "the raw value is not stored");
+        assert!(
+            find_token(&pool, "nope").await.unwrap().is_none(),
+            "unknown value"
+        );
 
-        // Unknown value → Invalid.
-        assert!(matches!(
-            consume_token(&pool, "nope").await.unwrap(),
-            ConsumedToken::Invalid
-        ));
-        // Valid token → Used, and single use afterwards.
-        match consume_token(&pool, &value).await.unwrap() {
-            ConsumedToken::Used {
-                account_id: id,
-                purpose,
-                new_email,
-            } => {
-                assert_eq!(id, account_id);
-                assert_eq!(purpose, RESET_PASSWORD);
-                assert_eq!(new_email, None);
-            }
-            other => panic!("expected Used, got {other:?}"),
-        }
-        assert!(matches!(
-            consume_token(&pool, &value).await.unwrap(),
-            ConsumedToken::Invalid
-        ));
+        // Claim once: succeeds; the row carries used_at and the purpose.
+        let claimed = claim_token(&pool, &value).await.unwrap().expect("claimed");
+        assert_eq!(claimed.account_id, account_id);
+        assert_eq!(claimed.purpose, RESET_PASSWORD);
+        assert!(claimed.used_at.is_some(), "marked used");
+        // Claim again: refused (single use, §5.11.2).
+        assert!(claim_token(&pool, &value).await.unwrap().is_none());
+        let found = find_token(&pool, &value).await.unwrap().expect("row stays");
+        assert!(found.used_at.is_some());
     }
 
-    /// Spec: §5.11.2 – an expired token answers `token_expired` and is
-    /// purged by the retention job (§5.13.2).
+    /// Spec: §5.11.2, §5.13.2 – an expired token cannot be claimed and is
+    /// purged by the retention job; a `change_email` token carries the
+    /// new address (§5.3).
     #[tokio::test]
-    async fn expired_tokens_answer_expired_and_are_purged() {
+    async fn expired_tokens_cannot_be_claimed_and_are_purged() {
         let (pool, _dir) = pool().await;
         let account_id: i64 = sqlx::query_scalar("SELECT id FROM account")
             .fetch_one(&pool)
             .await
             .unwrap();
-        // Already expired (validity zero → expires_at = now, forced a
-        // second into the past so the strict `< now` of the purge applies).
+        // Expired (expires_at forced into the past).
         let (value, hash) = create_token(&pool, account_id, RESET_PASSWORD, None, Duration::ZERO)
             .await
             .unwrap();
@@ -223,11 +191,11 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(matches!(
-            consume_token(&pool, &value).await.unwrap(),
-            ConsumedToken::Expired
-        ));
-        // Change-email tokens carry the new address (§5.3).
+        assert!(
+            claim_token(&pool, &value).await.unwrap().is_none(),
+            "expired"
+        );
+        // Change-email tokens carry the new address, lowercased (§5.3).
         let (value2, _) = create_token(
             &pool,
             account_id,
@@ -237,19 +205,15 @@ mod tests {
         )
         .await
         .unwrap();
-        match consume_token(&pool, &value2).await.unwrap() {
-            ConsumedToken::Used { new_email, .. } => {
-                assert_eq!(new_email.as_deref(), Some("new@example.de"), "lowercased");
-            }
-            other => panic!("expected Used, got {other:?}"),
-        }
+        let claimed = claim_token(&pool, &value2).await.unwrap().expect("claimed");
+        assert_eq!(claimed.new_email.as_deref(), Some("new@example.de"));
         purge_expired(&pool).await.unwrap();
         let (left,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM token")
             .fetch_one(&pool)
             .await
             .unwrap();
-        // The expired token is purged; the valid change-email token
-        // (24 h, §5.11.2) stays until its expiry (§5.13.2).
+        // The expired token is purged; the claimed one stays until its
+        // expiry (§5.13.2: until expiry).
         assert_eq!(left, 1, "only the expired token is purged");
     }
 }

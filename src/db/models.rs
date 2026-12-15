@@ -281,3 +281,16 @@ pub struct PendingMail {
     pub body: String,
     pub created_at: String,
 }
+
+/// A single-use token (email verification, email change, password reset).
+///
+/// Spec: §5.3 `token`, §5.11.2
+#[derive(Debug, Clone, FromRow)]
+pub struct Token {
+    pub hash: String,
+    pub account_id: i64,
+    pub purpose: String,
+    pub new_email: Option<String>,
+    pub expires_at: String,
+    pub used_at: Option<String>,
+}

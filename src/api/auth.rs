@@ -542,3 +542,331 @@ pub async fn club_of_session(
         .map_err(|_| ApiError::Internal)?
         .ok_or(ApiError::NotFound)
 }
+
+/// `POST /api/v1/auth/password/forgot` body (§5.10.5).
+///
+/// Spec: §5.10.5
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordForgotInput {
+    pub email: String,
+}
+
+/// `POST /api/v1/auth/password/reset` body (§5.10.5).
+///
+/// Spec: §5.10.5
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordResetInput {
+    pub token: String,
+    pub password: String,
+}
+
+/// `POST /api/v1/auth/verify-email` body (§5.10.5).
+///
+/// Spec: §5.10.5
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyEmailInput {
+    pub token: String,
+}
+
+/// Queues a mail inside the given transaction (§5.11.7, ADR 0019):
+/// `mail_job` with `[smtp]`, `pending_mail` without.
+///
+/// Spec: §5.11.7, ADR 0019
+async fn queue_mail_in_tx(
+    data: &FedData,
+    tx: &mut sqlx::SqliteTransaction<'_>,
+    mail: &crate::mail::OutgoingMail,
+) -> ApiResult<()> {
+    let result = if crate::mail::smtp_enabled(data) {
+        crate::mail::insert_job(&mut **tx, mail).await
+    } else {
+        crate::mail::insert_pending(&mut **tx, mail).await
+    };
+    result.map_err(|_| ApiError::Internal)
+}
+
+/// Whether a token row is past its expiry (§5.11.2).
+fn token_is_expired(token: &crate::db::models::Token) -> bool {
+    chrono::DateTime::parse_from_rfc3339(&token.expires_at)
+        .map(|e| e.with_timezone(&chrono::Utc) <= chrono::Utc::now())
+        .unwrap_or(true)
+}
+
+/// Classifies a looked-up token per §5.10.6: unknown, already used or the
+/// wrong purpose → `invalid_token`; expired → `token_expired`.
+///
+/// Spec: §5.10.6, §5.11.2
+fn token_error(token: Option<&crate::db::models::Token>, purpose: &str) -> Option<ApiError> {
+    match token {
+        None => Some(ApiError::InvalidToken),
+        Some(t) if t.purpose != purpose => Some(ApiError::InvalidToken),
+        Some(t) if t.used_at.is_some() => Some(ApiError::InvalidToken),
+        Some(t) if token_is_expired(t) => Some(ApiError::TokenExpired),
+        _ => None,
+    }
+}
+
+/// The club name and slug of an account, for the password policy
+/// (§5.11.2: blocklist plus club name, slug and email).
+///
+/// Spec: §5.11.2
+async fn club_name_slug_of(
+    data: &FedData,
+    account: &Account,
+) -> ApiResult<(Option<String>, Option<String>)> {
+    match account.actor_id {
+        Some(actor_id) => {
+            let actor = find_actor_by_id(&data.db, actor_id)
+                .await
+                .map_err(|_| ApiError::Internal)?
+                .ok_or(ApiError::InvalidToken)?;
+            Ok((Some(actor.name), Some(actor.slug)))
+        }
+        None => Ok((None, None)),
+    }
+}
+
+/// `POST /api/v1/auth/password/forgot` – always `202` (§5.10.5), for known
+/// and unknown addresses alike (§5.11.2: never reveal whether an email is
+/// registered); reset requests are limited to 3 per address per hour
+/// (§5.11.2). For a known address a `reset_password` token (1 h, §5.11.2)
+/// is created and M-07 (§5.11.7) is queued in the same transaction; for an
+/// unknown address nothing is stored and no mail goes out (§5.11.7).
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.2, §5.11.7, §5.8 AC-31
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/password/forgot",
+    request_body = PasswordForgotInput,
+    responses(
+        (status = 202, description = "always, known or unknown address"),
+        (status = 429, description = "3 requests per address per hour", body = serde_json::Value)
+    )
+)]
+pub async fn password_forgot(data: FedData, req: Request<Body>) -> ApiResult<StatusCode> {
+    let input: PasswordForgotInput = crate::api::parse_json(req).await?;
+    // §5.11.2: 3 per address per hour, keyed by the SHA-256 of the
+    // lowercased address (no plain addresses in memory, §5.7.3).
+    let key = hex_sha256(input.email.to_lowercase().as_bytes());
+    if let Some(secs) =
+        data.reset_requests
+            .record_and_check(&key, RESET_REQUESTS_LIMIT, RESET_REQUESTS_WINDOW)
+    {
+        return Err(ApiError::RateLimited(Some(secs)));
+    }
+    if let Some(account) = find_account_by_email(&data.db, &input.email)
+        .await
+        .map_err(|_| ApiError::Internal)?
+    {
+        // M-07 only for a known address (§5.11.7); the response is the
+        // same either way.
+        let mut tx = data.db.begin().await.map_err(|_| ApiError::Internal)?;
+        let (token, _) = crate::db::tokens::create_token(
+            &mut *tx,
+            account.id,
+            crate::db::tokens::RESET_PASSWORD,
+            None,
+            crate::db::tokens::RESET_VALIDITY,
+        )
+        .await
+        .map_err(|_| ApiError::Internal)?;
+        let link = data.config.web_reset_password_url(&token);
+        let p = crate::mail::MailParams {
+            link: &link,
+            ..crate::mail::params_of(&data, |_| ())
+        };
+        let mail = crate::mail::render(
+            data.config.locale(),
+            crate::mail::MailId::M07,
+            &account.email,
+            &p,
+        );
+        queue_mail_in_tx(&data, &mut tx, &mail).await?;
+        tx.commit().await.map_err(|_| ApiError::Internal)?;
+    }
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// `POST /api/v1/auth/password/reset` – `{token, password}` (§5.10.5):
+/// the token is single use and valid 1 h (§5.11.2); a valid reset sets the
+/// new password (policy §5.11.2), revokes **all** sessions and queues M-08
+/// (§5.11.7) in the same transaction; `204`.
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.2, §5.11.7, §5.8 AC-31
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/password/reset",
+    request_body = PasswordResetInput,
+    responses(
+        (status = 204, description = "password set, all sessions revoked"),
+        (status = 422, description = "invalid or expired token, password policy", body = serde_json::Value)
+    )
+)]
+pub async fn password_reset(data: FedData, req: Request<Body>) -> ApiResult<StatusCode> {
+    let input: PasswordResetInput = crate::api::parse_json(req).await?;
+    let token = crate::db::tokens::find_token(&data.db, &input.token)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    if let Some(err) = token_error(token.as_ref(), crate::db::tokens::RESET_PASSWORD) {
+        return Err(err);
+    }
+    let Some(token) = token else {
+        return Err(ApiError::InvalidToken); // unreachable: token_error checks
+    };
+    let account = accounts::find_account_by_id(&data.db, token.account_id)
+        .await
+        .map_err(|_| ApiError::Internal)?
+        .ok_or(ApiError::InvalidToken)?;
+    // Password policy (§5.11.2) before the token is claimed, so a weak
+    // password does not burn it.
+    let (club_name, slug) = club_name_slug_of(&data, &account).await?;
+    if let Err(code) = accounts::validate_password(
+        &input.password,
+        club_name.as_deref(),
+        slug.as_deref(),
+        Some(&account.email),
+    ) {
+        return Err(ApiError::validation("password", code));
+    }
+    let hash = accounts::hash_password(&input.password)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    // Single-use claim (§5.11.2): loses the race only against a concurrent
+    // request with the same token.
+    if crate::db::tokens::claim_token(&data.db, &input.token)
+        .await
+        .map_err(|_| ApiError::Internal)?
+        .is_none()
+    {
+        return Err(ApiError::InvalidToken);
+    }
+    // New password + M-08 (§5.11.7) in one transaction; all sessions are
+    // revoked (§5.11.2).
+    let mut tx = data.db.begin().await.map_err(|_| ApiError::Internal)?;
+    accounts::set_password_in_tx(&mut tx, account.id, &hash, None)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    let date = data
+        .config
+        .locale()
+        .mail_date(chrono::Utc::now(), &data.config.instance.timezone);
+    let reset_link = data.config.web_forgot_password_url();
+    let p = crate::mail::MailParams {
+        date: &date,
+        reset_link: &reset_link,
+        ..crate::mail::params_of(&data, |_| ())
+    };
+    let mail = crate::mail::render(
+        data.config.locale(),
+        crate::mail::MailId::M08,
+        &account.email,
+        &p,
+    );
+    queue_mail_in_tx(&data, &mut tx, &mail).await?;
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/v1/auth/verify-email` – `{token}` (§5.10.5): a
+/// `change_email` token sets the new address (§5.10.5) and queues M-09
+/// (§5.11.7) to the old one in the same transaction; a `verify_email`
+/// token sets `email_verified_at` (§5.11.1; the admin notification M-02
+/// belongs to registration, #26); `204`.
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.1, §5.11.7, §5.8 AC-31
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/verify-email",
+    request_body = VerifyEmailInput,
+    responses(
+        (status = 204, description = "verified"),
+        (status = 422, description = "invalid or expired token", body = serde_json::Value),
+        (status = 409, description = "new address taken meanwhile", body = serde_json::Value)
+    )
+)]
+pub async fn verify_email(data: FedData, req: Request<Body>) -> ApiResult<StatusCode> {
+    use crate::db::tokens::{CHANGE_EMAIL, VERIFY_EMAIL};
+    let input: VerifyEmailInput = crate::api::parse_json(req).await?;
+    let token = crate::db::tokens::find_token(&data.db, &input.token)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    let purpose = token
+        .as_ref()
+        .map(|t| t.purpose.clone())
+        .unwrap_or_default();
+    if purpose != CHANGE_EMAIL && purpose != VERIFY_EMAIL {
+        return Err(ApiError::InvalidToken); // unknown or wrong purpose (§5.10.6)
+    }
+    if let Some(err) = token_error(token.as_ref(), &purpose) {
+        return Err(err);
+    }
+    let Some(token) = token else {
+        return Err(ApiError::InvalidToken); // unreachable: token_error checks
+    };
+    let account = accounts::find_account_by_id(&data.db, token.account_id)
+        .await
+        .map_err(|_| ApiError::Internal)?
+        .ok_or(ApiError::InvalidToken)?;
+    // Single-use claim (§5.11.2).
+    if crate::db::tokens::claim_token(&data.db, &input.token)
+        .await
+        .map_err(|_| ApiError::Internal)?
+        .is_none()
+    {
+        return Err(ApiError::InvalidToken);
+    }
+    if purpose == VERIFY_EMAIL {
+        // §5.11.1 step 2 for registrations (#26 builds the flow around
+        // it); the account simply counts as verified.
+        let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        sqlx::query(
+            "UPDATE account SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?",
+        )
+        .bind(&now)
+        .bind(account.id)
+        .execute(&data.db)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    // change_email (§5.10.5): set the new address, M-09 to the old one.
+    let new_email = token.new_email.clone().ok_or(ApiError::InvalidToken)?;
+    if let Some(taken) = accounts::find_account_by_email(&data.db, &new_email)
+        .await
+        .map_err(|_| ApiError::Internal)?
+    {
+        if taken.id != account.id {
+            // Taken by another account between the change request and the
+            // verification (§5.10.5): the change is refused.
+            return Err(ApiError::InvalidState);
+        }
+    }
+    let mut tx = data.db.begin().await.map_err(|_| ApiError::Internal)?;
+    sqlx::query("UPDATE account SET email = ? WHERE id = ?")
+        .bind(&new_email)
+        .bind(account.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    let date = data
+        .config
+        .locale()
+        .mail_date(chrono::Utc::now(), &data.config.instance.timezone);
+    let p = crate::mail::MailParams {
+        date: &date,
+        new_email: new_email.as_str(),
+        ..crate::mail::params_of(&data, |_| ())
+    };
+    let mail = crate::mail::render(
+        data.config.locale(),
+        crate::mail::MailId::M09,
+        &account.email,
+        &p,
+    );
+    queue_mail_in_tx(&data, &mut tx, &mail).await?;
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}

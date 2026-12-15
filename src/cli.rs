@@ -86,6 +86,13 @@ pub enum AdminCommands {
         /// Email address of the admin.
         email: String,
     },
+    /// Prints a one-time password reset link for the account (§5.11.1:
+    /// password reset without SMTP); the link is valid for one hour
+    /// (§5.11.2).
+    ResetPassword {
+        /// Email address of the account.
+        email: String,
+    },
 }
 
 /// `clubpub club …` (§5.7.1, §5.11.5).
@@ -253,6 +260,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Commands::Admin {
             command: AdminCommands::Create { email },
         }) => admin_create(default, &email).await,
+        Some(Commands::Admin {
+            command: AdminCommands::ResetPassword { email },
+        }) => admin_reset_password(default, &email).await,
         Some(Commands::Club { command }) => club(default, command).await,
         Some(Commands::DomainBlock { command }) => domain_block(default, command).await,
     }
@@ -476,6 +486,42 @@ async fn admin_create(path: PathBuf, email: &str) -> anyhow::Result<()> {
     println!(
         "admin account {} created (id {})",
         account.email, account.id
+    );
+    Ok(())
+}
+
+/// `clubpub admin reset-password <email>` (§5.7.1, §5.11.1): prints a
+/// one-time reset link (valid 1 h, §5.11.2) built from `[web]
+/// reset_password`; audit entry `admin reset-password` with `detail =
+/// "cli"` (§5.11.5).
+///
+/// Spec: §5.7.1, §5.11.1, §5.11.2, §5.11.5
+async fn admin_reset_password(path: PathBuf, email: &str) -> anyhow::Result<()> {
+    let (config, pool) = open_db(&path).await?;
+    let account = accounts::find_account_by_email(&pool, email)
+        .await?
+        .ok_or_else(|| anyhow!("no account with email {email:?}"))?;
+    let (token, _) = crate::db::tokens::create_token(
+        &pool,
+        account.id,
+        crate::db::tokens::RESET_PASSWORD,
+        None,
+        crate::db::tokens::RESET_VALIDITY,
+    )
+    .await
+    .context("create reset token")?;
+    db::audit::log(
+        &pool,
+        Some(account.id),
+        "admin reset-password",
+        Some(email),
+        "cli",
+    )
+    .await?;
+    println!(
+        "one-time reset link for {} (valid for one hour):\n{}",
+        email,
+        config.web_reset_password_url(&token)
     );
     Ok(())
 }
