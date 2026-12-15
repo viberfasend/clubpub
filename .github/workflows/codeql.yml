@@ -37,6 +37,17 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: none
+          # Test-only code is not shipped: integration tests (tests/) and dev
+          # tools such as the demo seed (examples/) need literal passwords and
+          # print fixture data on purpose, which the password and logging
+          # queries report as critical. paths-ignore applies because every
+          # language here is analysed without a build. #[cfg(test)] modules
+          # inside src/ stay analysed; their alerts are dismissed as "used in
+          # tests".
+          config: |
+            paths-ignore:
+              - tests
+              - examples
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: /language:${{ matrix.language }}

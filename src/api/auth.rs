@@ -236,9 +236,11 @@ pub async fn me_of(data: &FedData, account: &Account) -> ApiResult<Me> {
 /// `POST /api/v1/auth/login` – uniform failures for unknown email and wrong
 /// password (dummy hash, §5.11.2); `403 email_not_verified` only after the
 /// password is correct; lockout → `429 rate_limited` with `Retry-After`.
-/// Sets the `__Host-session` cookie and answers `200 Me`.
+/// Sets the `__Host-session` cookie and answers `200 Me`. Admin logins write
+/// `audit_log` entries: `admin login` on success, `failed admin login` on a
+/// failed attempt on an admin account (§5.11.5).
 ///
-/// Spec: §5.10.3, §5.10.5, §5.11.2, §5.8 AC-20
+/// Spec: §5.10.3, §5.10.5, §5.11.2, §5.11.5, §5.8 AC-20
 #[utoipa::path(
     post,
     path = "/api/v1/auth/login",
@@ -276,6 +278,22 @@ pub async fn login(
         ),
     };
     if !ok {
+        // Failed login on an admin account → audit entry (§5.11.5); the
+        // response stays uniform for known and unknown emails (AC-20),
+        // and `detail` never contains the password.
+        if let Some(account) = &account {
+            if account.is_admin {
+                crate::db::audit::log(
+                    &data.db,
+                    None,
+                    "failed admin login",
+                    Some(&input.email),
+                    "api",
+                )
+                .await
+                .map_err(|_| ApiError::Internal)?;
+            }
+        }
         data.login_lockout.record_failure(&email_key, ip);
         // The 6th failure within 15 min → 429 for the remaining window.
         if let Some(secs) = data.login_lockout.email_locked(&email_key) {
@@ -299,6 +317,18 @@ pub async fn login(
     touch_last_login(&data.db, account.id)
         .await
         .map_err(|_| ApiError::Internal)?;
+    if account.is_admin {
+        // Admin login → audit entry (§5.11.5), naming the account.
+        crate::db::audit::log(
+            &data.db,
+            Some(account.id),
+            "admin login",
+            Some(&account.email),
+            "api",
+        )
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    }
     let me = me_of(&data, &account).await?;
     let mut response = (StatusCode::OK, Json(me)).into_response();
     set_session_cookie(&mut response, &value);

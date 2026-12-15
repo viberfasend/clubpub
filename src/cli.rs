@@ -557,7 +557,7 @@ async fn club(path: PathBuf, command: ClubCommands) -> anyhow::Result<()> {
         }
         ClubCommands::Suspend { slug, reason } => {
             let data = fed_data(config, pool).await?;
-            crate::domain::moderation::suspend_club(&data, &slug, &reason)
+            crate::domain::moderation::suspend_club(&data, &slug, &reason, None)
                 .await
                 .map_err(|err| anyhow!("{err}"))?;
             println!("club {slug} suspended");
@@ -565,7 +565,7 @@ async fn club(path: PathBuf, command: ClubCommands) -> anyhow::Result<()> {
         }
         ClubCommands::Unsuspend { slug } => {
             let data = fed_data(config, pool).await?;
-            crate::domain::moderation::unsuspend_club(&data, &slug)
+            crate::domain::moderation::unsuspend_club(&data, &slug, None)
                 .await
                 .map_err(|err| anyhow!("{err}"))?;
             println!("club {slug} unsuspended");
@@ -578,7 +578,7 @@ async fn club(path: PathBuf, command: ClubCommands) -> anyhow::Result<()> {
                 return Err(anyhow!("confirmation does not match, aborted"));
             }
             let data = fed_data(config, pool).await?;
-            crate::domain::moderation::delete_club(&data, &slug)
+            crate::domain::moderation::delete_club(&data, &slug, None)
                 .await
                 .map_err(|err| anyhow!("{err}"))?;
             println!("club {slug} deleted (slug reserved)");
@@ -625,6 +625,7 @@ async fn domain_block(path: PathBuf, command: DomainBlockCommands) -> anyhow::Re
                 &domain,
                 &reason,
                 public_note.as_deref(),
+                None,
             )
             .await
             .map_err(|err| anyhow!("{err}"))?;
@@ -632,18 +633,21 @@ async fn domain_block(path: PathBuf, command: DomainBlockCommands) -> anyhow::Re
             Ok(())
         }
         DomainBlockCommands::Remove { domain } => {
-            crate::domain::moderation::unblock_domain(&data, &domain)
+            crate::domain::moderation::unblock_domain(&data, &domain, None)
                 .await
                 .map_err(|err| anyhow!("{err}"))?;
             println!("domain {domain} unblocked");
             Ok(())
         }
         DomainBlockCommands::List => {
-            let rows = crate::domain::moderation::list_domain_blocks(&data.db).await?;
-            for (domain, reason, public_note, created_at) in rows {
+            let rows = crate::db::blocks::list(&data.db).await?;
+            for block in rows {
                 println!(
-                    "{domain}\t{reason}\t{}\t{created_at}",
-                    public_note.unwrap_or_default()
+                    "{}\t{}\t{}\t{}",
+                    block.domain,
+                    block.reason.unwrap_or_default(),
+                    block.public_note.unwrap_or_default(),
+                    block.created_at
                 );
             }
             Ok(())

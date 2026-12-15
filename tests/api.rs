@@ -283,3 +283,316 @@ async fn terms_endpoint_404_without_legal_section() {
     let r = app.get("/api/v1/terms").await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
 }
+
+// ---------------------------------------------------------------------------
+// Admin endpoints (§5.10.3, issue #30)
+// ---------------------------------------------------------------------------
+
+/// The session cookie of a logged-in admin.
+async fn admin_login(app: &common::TestApp, email: &str) -> String {
+    let login = app.login(email, "s3cure!Enough#2027").await;
+    common::TestApp::session_cookie(&login).expect("admin login sets the cookie")
+}
+
+/// `GET /api/v1/admin/stats` – pending clubs and failing hosts;
+/// `open_reports` stays `0` until reports exist (#29).
+///
+/// Spec: §5.10.3, §5.10.5
+#[tokio::test]
+async fn admin_stats_counts_pending_clubs_and_failing_hosts() {
+    let app = common::app().await;
+    app.insert_club("tv-active", "TV Active", "active").await;
+    app.insert_club("tv-pending", "TV Pending", "pending").await;
+    app.insert_account(None, "admin@example.org", "s3cure!Enough#2027", true)
+        .await;
+    sqlx::query(
+        "INSERT INTO host_health (domain, consecutive_failures, first_failure_at)
+         VALUES ('mastodon.example', 3, '2026-12-15T00:00:00Z'),
+                ('mobilizon.example', 0, NULL)",
+    )
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let cookie = admin_login(&app, "admin@example.org").await;
+
+    let doc = common::body_json(app.authed_get("/api/v1/admin/stats", &cookie).await).await;
+    assert_eq!(doc["pending_clubs"], 1);
+    assert_eq!(doc["open_reports"], 0); // until the report table exists (#29)
+    assert_eq!(doc["failing_hosts"], 1); // consecutive_failures > 0 only
+}
+
+/// `GET /api/v1/admin/clubs?status=` – the status filter (§5.10.3), newest
+/// first, paging per §5.10.1; an unknown status → `400 invalid_parameter`.
+///
+/// Spec: §5.10.3, §5.10.1
+#[tokio::test]
+async fn admin_clubs_list_filters_status_and_is_sorted_newest_first() {
+    let app = common::app().await;
+    app.insert_club("tv-a", "TV A", "active").await;
+    app.insert_club("tv-s", "TV S", "suspended").await;
+    app.insert_account(None, "admin@example.org", "s3cure!Enough#2027", true)
+        .await;
+    let cookie = admin_login(&app, "admin@example.org").await;
+
+    // All clubs, newest first (created_at desc, id desc).
+    let doc = common::body_json(app.authed_get("/api/v1/admin/clubs", &cookie).await).await;
+    assert_eq!(doc["total"], 2);
+    let items = doc["items"].as_array().unwrap();
+    assert!(items[0]["id"].as_i64().unwrap() > items[1]["id"].as_i64().unwrap());
+    assert_eq!(items[0]["slug"], "tv-s");
+
+    // The status filter.
+    let doc = common::body_json(
+        app.authed_get("/api/v1/admin/clubs?status=active", &cookie)
+            .await,
+    )
+    .await;
+    assert_eq!(doc["total"], 1);
+    assert_eq!(doc["items"][0]["slug"], "tv-a");
+    assert_eq!(doc["items"][0]["status"], "active");
+
+    // Any other status value → 400 invalid_parameter (§5.10.6).
+    let r = app
+        .authed_get("/api/v1/admin/clubs?status=garbage", &cookie)
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(common::body_json(r).await["error"], "invalid_parameter");
+
+    // Paging (§5.10.1).
+    let doc = common::body_json(
+        app.authed_get("/api/v1/admin/clubs?page=2&per_page=1", &cookie)
+            .await,
+    )
+    .await;
+    assert_eq!(doc["total"], 2);
+    assert_eq!(doc["items"].as_array().unwrap().len(), 1);
+}
+
+/// `GET /api/v1/admin/clubs/{id}` – the club account and declaration data
+/// plus the `flags` of §5.10.5; `{id}` = `actor.id`, unknown → `404`.
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.1
+#[tokio::test]
+async fn admin_club_detail_shows_account_declaration_and_flags() {
+    let app = common::app().await;
+    let club = clubpub::db::actors::insert_club(
+        &app.state.db,
+        &app.state.config,
+        &clubpub::db::actors::NewClub {
+            slug: "tv-musterdorf",
+            name: "TV Musterdorf 1890 e.V.",
+            status: "active",
+            summary: None,
+            category: Some("sports"),
+            legal_form: Some("registered"),
+            register_nr: Some("VR 123"),
+            register_court: Some("Amtsgericht Musterdorf"),
+            website: None,
+            // Flagged, not refused (§5.11.1): postal code outside the pilot
+            // pattern ^[0-9]{5}$, coordinates outside the pilot bbox.
+            street: None,
+            postal_code: Some("AB123"),
+            locality: None,
+            lat: Some(52.0),
+            lon: Some(13.0),
+            keys: &common::test_keypair(),
+        },
+    )
+    .await
+    .unwrap();
+    app.insert_account(
+        Some(club.id),
+        "vorstand@musterdorf.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+    app.insert_account(None, "admin@example.org", "s3cure!Enough#2027", true)
+        .await;
+    let cookie = admin_login(&app, "admin@example.org").await;
+
+    let doc = common::body_json(
+        app.authed_get(&format!("/api/v1/admin/clubs/{}", club.id), &cookie)
+            .await,
+    )
+    .await;
+    assert_eq!(doc["id"], club.id);
+    assert_eq!(doc["email"], "vorstand@musterdorf.example");
+    assert!(doc["email_verified_at"].is_string());
+    // CLI-created pilot accounts have no declaration yet (§5.11.1).
+    assert_eq!(doc["declaration_version"], "");
+    assert_eq!(doc["terms_version"], "");
+    assert_eq!(doc["register_nr"], "VR 123");
+    let flags = doc["flags"].as_array().unwrap();
+    assert!(flags.contains(&serde_json::json!("postal_code_outside_region")));
+    assert!(flags.contains(&serde_json::json!("location_outside_region")));
+
+    // Unknown id → 404 (§5.10.5).
+    let r = app.authed_get("/api/v1/admin/clubs/999999", &cookie).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    // No flags when the address matches the configured region.
+    let ok = app.insert_club("tv-ok", "TV OK", "active").await;
+    let doc = common::body_json(
+        app.authed_get(&format!("/api/v1/admin/clubs/{ok}"), &cookie)
+            .await,
+    )
+    .await;
+    assert_eq!(doc["flags"].as_array().unwrap().len(), 0);
+}
+
+/// `GET /api/v1/admin/hosts` – the `host_health` rows with `pending_jobs`
+/// (§5.10.5), sorted by domain.
+///
+/// Spec: §5.10.3, §5.10.5
+#[tokio::test]
+async fn admin_hosts_list_shows_pending_jobs() {
+    let app = common::app().await;
+    app.insert_account(None, "admin@example.org", "s3cure!Enough#2027", true)
+        .await;
+    let club = app.insert_club("tv-m", "TV M", "active").await;
+    sqlx::query(
+        "INSERT INTO host_health (domain, consecutive_failures, first_failure_at)
+         VALUES ('mastodon.example', 5, '2026-12-15T00:00:00Z')",
+    )
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    for (host, status) in [
+        ("mastodon.example", "pending"),
+        ("mastodon.example", "done"),
+    ] {
+        sqlx::query(
+            "INSERT INTO delivery_job (actor_id, activity_id, inbox_url, host, payload, status)
+             VALUES (?, 'https://vereine.example/e/x#create', 'https://mastodon.example/inbox', ?, '{}', ?)",
+        )
+        .bind(club)
+        .bind(host)
+        .bind(status)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    }
+    let cookie = admin_login(&app, "admin@example.org").await;
+    let doc = common::body_json(app.authed_get("/api/v1/admin/hosts", &cookie).await).await;
+    assert_eq!(doc["total"], 1);
+    let host = &doc["items"][0];
+    assert_eq!(host["domain"], "mastodon.example");
+    assert_eq!(host["consecutive_failures"], 5);
+    assert_eq!(host["pending_jobs"], 1, "only pending jobs are counted");
+}
+
+/// A `legal_form`/`register_nr`/`register_court` change via
+/// `PATCH /api/v1/me/club` writes an audit entry with the old and new
+/// values, naming the club's account (§5.10.5, §5.11.5).
+///
+/// Spec: §5.10.5, §5.11.5
+#[tokio::test]
+async fn register_field_change_via_api_writes_audit_entry() {
+    let app = common::app().await;
+    let club = app
+        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    let account = app
+        .insert_account(
+            Some(club),
+            "vorstand@musterdorf.example",
+            "s3cure!Enough#2027",
+            false,
+        )
+        .await;
+    let login = app
+        .login("vorstand@musterdorf.example", "s3cure!Enough#2027")
+        .await;
+    let cookie = common::TestApp::session_cookie(&login).unwrap();
+
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            "/api/v1/me/club",
+            &cookie,
+            serde_json::json!({"legal_form": "registered", "register_nr": "VR 123"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            "/api/v1/me/club",
+            &cookie,
+            serde_json::json!({"register_nr": "VR 456"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let entries: Vec<(Option<i64>, String, Option<String>, String)> =
+        sqlx::query_as("SELECT account_id, action, target, detail FROM audit_log ORDER BY id")
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(entries.len(), 2, "one entry per change");
+    for (account_id, action, target, detail) in &entries {
+        assert_eq!(*account_id, Some(account), "names the club's account");
+        assert_eq!(action, "register change");
+        assert_eq!(target.as_deref(), Some("tv-musterdorf"));
+        assert!(!detail.contains("s3cure"), "no password in detail");
+    }
+    assert_eq!(
+        entries[0].3,
+        "legal_form: (none) -> registered; register_nr: (none) -> VR 123"
+    );
+    assert_eq!(entries[1].3, "register_nr: VR 123 -> VR 456");
+}
+
+/// Admin login and failed admin login write audit entries (§5.11.5); the
+/// responses stay uniform for known and unknown emails (AC-20) and no
+/// password ends up in the log.
+///
+/// Spec: §5.11.5, §5.10.5, §5.11.2
+#[tokio::test]
+async fn admin_login_and_failed_admin_login_write_audit_entries() {
+    let app = common::app().await;
+    let admin = app
+        .insert_account(None, "admin@example.org", "s3cure!Enough#2027", true)
+        .await;
+
+    // Failed login on the admin account → entry, uniform 401.
+    let r = app.login("admin@example.org", "wrong password").await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let (account_id, action, target, detail): (Option<i64>, String, Option<String>, String) =
+        sqlx::query_as("SELECT account_id, action, target, detail FROM audit_log")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(account_id, None);
+    assert_eq!(action, "failed admin login");
+    assert_eq!(target.as_deref(), Some("admin@example.org"));
+    assert_eq!(detail, "api");
+
+    // Successful admin login → entry naming the account.
+    let r = app.login("admin@example.org", "s3cure!Enough#2027").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let (account_id, action, target, detail): (Option<i64>, String, Option<String>, String) =
+        sqlx::query_as(
+            "SELECT account_id, action, target, detail FROM audit_log ORDER BY id DESC LIMIT 1",
+        )
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(account_id, Some(admin));
+    assert_eq!(action, "admin login");
+    assert_eq!(target.as_deref(), Some("admin@example.org"));
+    assert_eq!(detail, "api");
+
+    // Club logins write no admin entries.
+    let club = app.insert_club("tv-m", "TV M", "active").await;
+    app.insert_account(Some(club), "club@example.org", "s3cure!Enough#2027", false)
+        .await;
+    let r = app.login("club@example.org", "wrong password").await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM audit_log")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 2, "only the two admin entries exist");
+}

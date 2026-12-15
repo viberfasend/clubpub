@@ -2599,10 +2599,16 @@ async fn ac23_clubs_are_isolated_and_roles_enforced() {
         .await;
     assert_eq!(r.status(), StatusCode::OK);
 
-    // Admin account on club endpoints → 403.
+    // Admin account on club endpoints → 403 (admins have no actor, §5.10.3).
     let login_admin = app.login("admin@example.org", "s3cure!Enough#2027").await;
     let cookie_admin = common::TestApp::session_cookie(&login_admin).unwrap();
     let r = app.authed_get("/api/v1/me/club", &cookie_admin).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = app.authed_get("/api/v1/me/events", &cookie_admin).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = app.authed_get("/api/v1/me/notes", &cookie_admin).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = app.authed_get("/api/v1/me/export", &cookie_admin).await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
 
     // Suspended club: reads work, writes → 403 club_suspended.
@@ -2906,7 +2912,7 @@ async fn ac26_suspended_club_is_hidden_and_not_federated() {
 
     // Suspend (CLI path, §5.11.5).
     let suspended =
-        clubpub::domain::moderation::suspend_club(&data, "tv-musterdorf", "court order")
+        clubpub::domain::moderation::suspend_club(&data, "tv-musterdorf", "court order", None)
             .await
             .unwrap();
     assert_eq!(suspended.status, "suspended");
@@ -2940,7 +2946,7 @@ async fn ac26_suspended_club_is_hidden_and_not_federated() {
     assert!(due.is_empty(), "suspended club gets no deliveries");
 
     // Unsuspend restores everything (no replay needed).
-    let active = clubpub::domain::moderation::unsuspend_club(&data, "tv-musterdorf")
+    let active = clubpub::domain::moderation::unsuspend_club(&data, "tv-musterdorf", None)
         .await
         .unwrap();
     assert_eq!(active.status, "active");
@@ -3002,7 +3008,7 @@ async fn ac27_deleted_club_sends_delete_group_and_reserves_slug() {
     .unwrap();
     let data = app.federation.to_request_data();
 
-    clubpub::domain::moderation::delete_club(&data, "tv-musterdorf")
+    clubpub::domain::moderation::delete_club(&data, "tv-musterdorf", None)
         .await
         .unwrap();
 
@@ -3121,9 +3127,15 @@ async fn ac28_domain_block_and_audit_log() {
     .unwrap();
     let data = app.federation.to_request_data();
 
-    clubpub::domain::moderation::block_domain(&data, "Spam.Example", "spam", Some("public note"))
-        .await
-        .unwrap();
+    clubpub::domain::moderation::block_domain(
+        &data,
+        "Spam.Example",
+        "spam",
+        Some("public note"),
+        None,
+    )
+    .await
+    .unwrap();
 
     // Inbound from the domain (or a subdomain) → 403 at the pipeline pre-check.
     assert!(
@@ -3177,7 +3189,7 @@ async fn ac28_domain_block_and_audit_log() {
         .any(|(a, t, d)| a == "block" && t.as_deref() == Some("spam.example") && d == "cli"));
 
     // Unblock restores nothing but allows again.
-    clubpub::domain::moderation::unblock_domain(&data, "spam.example")
+    clubpub::domain::moderation::unblock_domain(&data, "spam.example", None)
         .await
         .unwrap();
     assert!(
@@ -3185,6 +3197,582 @@ async fn ac28_domain_block_and_audit_log() {
             .await
             .unwrap()
     );
+}
+
+/// AC-23, admin part: without a session every admin route answers `401
+/// unauthenticated`, with a club session `403 forbidden`; the admin session
+/// passes the guard (write actions then fail on the state machine, not on
+/// the role check).
+///
+/// Spec: §5.8 AC-23, §5.10.3, §5.11.5
+#[tokio::test]
+async fn ac23_admin_api_routes_enforce_roles() {
+    let app = common::app().await;
+    let club_suspended = app.insert_club("tv-s", "TV S", "suspended").await;
+    let club_pending = app.insert_club("tv-p", "TV P", "pending").await;
+    let club_rejected = app.insert_club("tv-r", "TV R", "rejected").await;
+    app.insert_account(
+        Some(club_suspended),
+        "s@example.org",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+    app.insert_account(None, "admin@example.org", "s3cure!Enough#2027", true)
+        .await;
+    // An existing block, so the admin POST answers 409 (guard passed).
+    let data = app.federation.to_request_data();
+    clubpub::domain::moderation::block_domain(&data, "blocked.example", "spam", None, None)
+        .await
+        .unwrap();
+
+    // (method, path, body) of every admin route (§5.10.3); the write routes
+    // use targets whose state makes the action fail after the guard.
+    let routes: Vec<(axum::http::Method, String, serde_json::Value)> = vec![
+        (
+            axum::http::Method::GET,
+            "/api/v1/admin/stats".to_owned(),
+            serde_json::Value::Null,
+        ),
+        (
+            axum::http::Method::GET,
+            "/api/v1/admin/clubs".to_owned(),
+            serde_json::Value::Null,
+        ),
+        (
+            axum::http::Method::GET,
+            format!("/api/v1/admin/clubs/{club_suspended}"),
+            serde_json::Value::Null,
+        ),
+        (
+            axum::http::Method::POST,
+            format!("/api/v1/admin/clubs/{club_suspended}/suspend"),
+            serde_json::json!({"reason": "again"}),
+        ),
+        (
+            axum::http::Method::POST,
+            format!("/api/v1/admin/clubs/{club_pending}/unsuspend"),
+            serde_json::json!({}),
+        ),
+        (
+            axum::http::Method::DELETE,
+            format!("/api/v1/admin/clubs/{club_rejected}"),
+            serde_json::Value::Null,
+        ),
+        (
+            axum::http::Method::GET,
+            "/api/v1/admin/domain-blocks".to_owned(),
+            serde_json::Value::Null,
+        ),
+        (
+            axum::http::Method::POST,
+            "/api/v1/admin/domain-blocks".to_owned(),
+            serde_json::json!({"domain": "blocked.example", "reason": "spam"}),
+        ),
+        (
+            axum::http::Method::DELETE,
+            "/api/v1/admin/domain-blocks/unknown.example".to_owned(),
+            serde_json::Value::Null,
+        ),
+        (
+            axum::http::Method::GET,
+            "/api/v1/admin/hosts".to_owned(),
+            serde_json::Value::Null,
+        ),
+        (
+            axum::http::Method::GET,
+            "/api/v1/admin/audit-log".to_owned(),
+            serde_json::Value::Null,
+        ),
+    ];
+    let base = app.state.config.web_base_url();
+    let build = |method: &axum::http::Method,
+                 path: &str,
+                 body: &serde_json::Value,
+                 cookie: Option<&str>|
+     -> Request<Body> {
+        let mut builder = Request::builder()
+            .method(method.clone())
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ORIGIN, base.clone());
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, format!("__Host-session={cookie}"));
+        }
+        if body.is_null() {
+            builder.body(Body::empty()).unwrap()
+        } else {
+            builder.body(Body::from(body.to_string())).unwrap()
+        }
+    };
+
+    // Without a session → 401 unauthenticated (§5.10.3, AC-23).
+    for (method, path, body) in &routes {
+        let r = app.request(build(method, path, body, None)).await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{method} {path}");
+        assert_eq!(common::body_json(r).await["error"], "unauthenticated");
+    }
+
+    // With a club session → 403 forbidden (§5.10.3, AC-23).
+    let login = app.login("s@example.org", "s3cure!Enough#2027").await;
+    let cookie_club = common::TestApp::session_cookie(&login).unwrap();
+    for (method, path, body) in &routes {
+        let r = app
+            .request(build(method, path, body, Some(&cookie_club)))
+            .await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "{method} {path}");
+        assert_eq!(common::body_json(r).await["error"], "forbidden");
+    }
+
+    // The admin session passes the guard on every route: reads answer 200,
+    // writes fail on the state machine or the missing target, never on the
+    // role check.
+    let login = app.login("admin@example.org", "s3cure!Enough#2027").await;
+    let cookie_admin = common::TestApp::session_cookie(&login).unwrap();
+    for (method, path, body) in &routes {
+        let r = app
+            .request(build(method, path, body, Some(&cookie_admin)))
+            .await;
+        let status = r.status();
+        assert!(
+            status != StatusCode::UNAUTHORIZED && status != StatusCode::FORBIDDEN,
+            "{method} {path} passed the admin guard"
+        );
+        if *method == axum::http::Method::GET {
+            assert_eq!(status, StatusCode::OK, "{method} {path}");
+        }
+        let expected = match (method.as_str(), path.as_str()) {
+            ("POST", p) if p.ends_with("/suspend") => StatusCode::CONFLICT,
+            ("POST", p) if p.ends_with("/unsuspend") => StatusCode::CONFLICT,
+            ("POST", "/api/v1/admin/domain-blocks") => StatusCode::CONFLICT,
+            ("DELETE", p) if p.ends_with("/unknown.example") => StatusCode::NOT_FOUND,
+            ("DELETE", _) => StatusCode::CONFLICT, // rejected club: no delete (§5.11.5)
+            _ => StatusCode::OK,
+        };
+        assert_eq!(status, expected, "{method} {path}");
+    }
+}
+
+/// AC-26 via the admin API: suspend/unsuspend through
+/// `POST /api/v1/admin/clubs/{id}/suspend` and `/unsuspend` have the same
+/// effects as the CLI (`domain::moderation`) and write one audit entry each
+/// naming the admin (`detail = "api"`); transitions outside the state
+/// machine → `409 invalid_state` (§5.11.5).
+///
+/// Spec: §5.8 AC-26, §5.10.3, §5.10.5, §5.11.5
+#[tokio::test]
+async fn ac26_suspend_via_admin_api_has_the_same_effects_as_the_cli() {
+    let app = common::app().await;
+    let club_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.insert_account(None, "admin@example.org", "s3cure!Enough#2027", true)
+        .await;
+    app.insert_event(club_id, "uuid-1", "Sommerfest 2027", "2027-06-12T15:00:00Z")
+        .await;
+    // A pending delivery job exists (like the CLI variant of AC-26): the
+    // suspension stops it, the unsuspension releases it.
+    sqlx::query(
+        "INSERT INTO delivery_job (actor_id, activity_id, inbox_url, host, payload)
+         VALUES (?, 'https://vereine.example/e/uuid-1#create', 'https://mastodon.example/users/alice/inbox', 'mastodon.example', '{}')",
+    )
+    .bind(club_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let login = app.login("admin@example.org", "s3cure!Enough#2027").await;
+    let cookie = common::TestApp::session_cookie(&login).unwrap();
+    let path_suspend = format!("/api/v1/admin/clubs/{club_id}/suspend");
+    let path_unsuspend = format!("/api/v1/admin/clubs/{club_id}/unsuspend");
+
+    // Validation (§5.10.5): reason required and max 1000.
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &path_suspend,
+            &cookie,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = common::body_json(r).await;
+    assert_eq!(body["error"], "validation_failed");
+    assert_eq!(body["fields"]["reason"], "required");
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &path_suspend,
+            &cookie,
+            serde_json::json!({"reason": "x".repeat(1001)}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(common::body_json(r).await["fields"]["reason"], "too_long");
+    // Unknown id → 404 (§5.10.5).
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/admin/clubs/999999/suspend",
+            &cookie,
+            serde_json::json!({"reason": "x"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    // CSRF: a foreign origin is rejected before anything happens (§5.10.2).
+    let r = app
+        .request(
+            Request::post(&path_suspend)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, "https://evil.example")
+                .header(header::COOKIE, format!("__Host-session={cookie}"))
+                .body(Body::from(r#"{"reason":"x"}"#))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(common::body_json(r).await["error"], "csrf_failed");
+
+    // Suspend via the API → 200 with the AdminClub.
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &path_suspend,
+            &cookie,
+            serde_json::json!({"reason": "court order"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let doc = common::body_json(r).await;
+    assert_eq!(doc["id"], club_id);
+    assert_eq!(doc["status"], "suspended");
+    assert_eq!(doc["status_reason"], "court order");
+
+    // Same effects as the CLI (AC-26): AS2 403, hidden from the API list,
+    // no due deliveries.
+    let r = app
+        .request(
+            Request::get("/v/tv-musterdorf")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let doc = common::body_json(app.get("/api/v1/clubs").await).await;
+    assert_eq!(doc["total"], 0);
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let due = clubpub::db::queue::list_due_jobs(&app.state.db, &now, 100)
+        .await
+        .unwrap();
+    assert!(due.is_empty(), "suspended club gets no deliveries");
+
+    // Outside the state machine → 409 invalid_state (§5.11.5).
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &path_suspend,
+            &cookie,
+            serde_json::json!({"reason": "again"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(common::body_json(r).await["error"], "invalid_state");
+
+    // One audit entry per action, naming the admin, detail "api" (§5.11.5).
+    let r = app
+        .authed_get("/api/v1/admin/audit-log?per_page=100", &cookie)
+        .await;
+    let doc = common::body_json(r).await;
+    let entries = doc["items"].as_array().unwrap();
+    let suspend_entry = entries
+        .iter()
+        .find(|e| e["action"] == "suspend")
+        .expect("suspend audit entry");
+    assert_eq!(suspend_entry["target"], "tv-musterdorf");
+    assert_eq!(suspend_entry["detail"], "api");
+    assert_eq!(suspend_entry["account_email"], "admin@example.org");
+
+    // Unsuspend restores everything (no replay); audit entry.
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &path_unsuspend,
+            &cookie,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let doc = common::body_json(r).await;
+    assert_eq!(doc["status"], "active");
+    assert!(doc.get("status_reason").is_none());
+    let actor = clubpub::db::actors::find_actor_by_slug(&app.state.db, "tv-musterdorf")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(actor.status, "active");
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let due = clubpub::db::queue::list_due_jobs(&app.state.db, &now, 100)
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 1, "pending job is due again after unsuspend");
+    let r = app
+        .authed_get("/api/v1/admin/audit-log?per_page=100", &cookie)
+        .await;
+    let doc = common::body_json(r).await;
+    assert!(doc["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["action"] == "unsuspend"
+            && e["account_email"] == "admin@example.org"
+            && e["target"] == "tv-musterdorf"
+            && e["detail"] == "api"));
+}
+
+/// AC-27 via the admin API: `DELETE /api/v1/admin/clubs/{id}` sends
+/// `Delete{Group}`, purges the club's data and keeps the slug reserved, like
+/// the CLI, and writes the audit entry naming the admin.
+///
+/// Spec: §5.8 AC-27, §5.10.3, §5.10.5, §5.11.5
+#[tokio::test]
+async fn ac27_delete_via_admin_api_purges_and_reserves_slug() {
+    let app = common::app().await;
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.insert_account(
+        Some(club_id),
+        "vorstand@musterdorf.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+    app.insert_account(None, "admin@example.org", "s3cure!Enough#2027", true)
+        .await;
+    app.insert_event(club_id, "uuid-1", "Sommerfest 2027", "2027-06-12T15:00:00Z")
+        .await;
+    sqlx::query(
+        "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, follow_activity_id)
+         VALUES (?, 'https://mastodon.example/users/alice', 'https://mastodon.example/users/alice/inbox', 'https://mastodon.example/follows/1')",
+    )
+    .bind(club_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let login = app.login("admin@example.org", "s3cure!Enough#2027").await;
+    let cookie = common::TestApp::session_cookie(&login).unwrap();
+
+    let r = app
+        .authed_json(
+            axum::http::Method::DELETE,
+            &format!("/api/v1/admin/clubs/{club_id}"),
+            &cookie,
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+
+    // Slug reserved (actor row stays, status deleted), AS2 410.
+    let actor = clubpub::db::actors::find_actor_by_slug(&app.state.db, "tv-musterdorf")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(actor.status, "deleted");
+    let r = app
+        .request(
+            Request::get("/v/tv-musterdorf")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::GONE);
+    // Delete{Group} delivery job, purged account and events.
+    let (jobs,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM delivery_job WHERE actor_id = ?")
+        .bind(club_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert!(jobs > 0, "Delete{{Group}} is enqueued");
+    for sql in [
+        "SELECT COUNT(*) FROM event WHERE actor_id = ?",
+        "SELECT COUNT(*) FROM note WHERE actor_id = ?",
+        "SELECT COUNT(*) FROM follower WHERE local_actor_id = ?",
+        "SELECT COUNT(*) FROM account WHERE actor_id = ?",
+    ] {
+        let (n,): (i64,) = sqlx::query_as(sql)
+            .bind(club_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        assert_eq!(n, 0, "{sql} purged");
+    }
+    // Audit entry naming the admin (§5.11.5).
+    let entries: Vec<(Option<i64>, String, Option<String>, String)> =
+        sqlx::query_as("SELECT account_id, action, target, detail FROM audit_log")
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+    assert!(entries.iter().any(|(account_id, action, target, detail)| {
+        account_id.is_some()
+            && action == "delete"
+            && target.as_deref() == Some("tv-musterdorf")
+            && detail == "api"
+    }));
+    // Deleting a deleted club again → 409 (state machine, §5.11.5).
+    let r = app
+        .authed_json(
+            axum::http::Method::DELETE,
+            &format!("/api/v1/admin/clubs/{club_id}"),
+            &cookie,
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+}
+
+/// AC-28 via the admin API: domain blocks created and removed via
+/// `POST`/`DELETE /api/v1/admin/domain-blocks` behave like the CLI, store
+/// the admin as `created_by`, write one audit entry each and answer `409`
+/// when the domain is already blocked.
+///
+/// Spec: §5.8 AC-28, §5.10.3, §5.10.5, §5.11.5
+#[tokio::test]
+async fn ac28_domain_blocks_via_admin_api_write_audit_entries() {
+    let app = common::debug_app().await;
+    let club_id = app
+        .insert_club("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.insert_account(None, "admin@example.org", "s3cure!Enough#2027", true)
+        .await;
+    sqlx::query(
+        "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, follow_activity_id)
+         VALUES (?, 'http://spam.example/users/bob', 'http://spam.example/users/bob/inbox', 'http://spam.example/follows/1')",
+    )
+    .bind(club_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let login = app.login("admin@example.org", "s3cure!Enough#2027").await;
+    let cookie = common::TestApp::session_cookie(&login).unwrap();
+
+    // Validation (§5.10.5): domain must be a plain host name.
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/admin/domain-blocks",
+            &cookie,
+            serde_json::json!({"domain": "https://spam.example/x", "reason": "spam"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        common::body_json(r).await["fields"]["domain"],
+        "invalid_format"
+    );
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/admin/domain-blocks",
+            &cookie,
+            serde_json::json!({"domain": "spam.example"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(common::body_json(r).await["fields"]["reason"], "required");
+
+    // Block via the API → 201; the stored domain is lowercased and
+    // created_by is the admin (§5.10.5).
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/admin/domain-blocks",
+            &cookie,
+            serde_json::json!({"domain": "Spam.Example", "reason": "spam", "public_note": "public note"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    assert_eq!(
+        r.headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/api/v1/admin/domain-blocks/spam.example")
+    );
+    let doc = common::body_json(r).await;
+    assert_eq!(doc["domain"], "spam.example");
+    assert_eq!(doc["reason"], "spam");
+    assert_eq!(doc["public_note"], "public note");
+    assert_eq!(doc["created_by"], "admin@example.org");
+    assert!(
+        clubpub::db::blocks::domain_blocked(&app.state.db, "spam.example")
+            .await
+            .unwrap()
+    );
+    // The followers of the host are removed (same effect as the CLI, AC-28).
+    let (followers,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM follower")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(followers, 0);
+
+    // Already blocked → 409 invalid_state (§5.10.5).
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/admin/domain-blocks",
+            &cookie,
+            serde_json::json!({"domain": "spam.example", "reason": "again"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(common::body_json(r).await["error"], "invalid_state");
+
+    // The list shows the block (§5.10.3).
+    let r = app.authed_get("/api/v1/admin/domain-blocks", &cookie).await;
+    let doc = common::body_json(r).await;
+    assert_eq!(doc["total"], 1);
+    assert_eq!(doc["items"][0]["domain"], "spam.example");
+    assert_eq!(doc["items"][0]["created_by"], "admin@example.org");
+
+    // Unblock via the API → 204; unknown → 404 (§5.10.5).
+    let r = app
+        .authed_json(
+            axum::http::Method::DELETE,
+            "/api/v1/admin/domain-blocks/spam.example",
+            &cookie,
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = app
+        .authed_json(
+            axum::http::Method::DELETE,
+            "/api/v1/admin/domain-blocks/spam.example",
+            &cookie,
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    // Audit entries: block and unblock naming the admin, detail "api";
+    // the audit-log endpoint lists them newest first with the account
+    // email (§5.10.3, §5.11.5).
+    let r = app.authed_get("/api/v1/admin/audit-log", &cookie).await;
+    let doc = common::body_json(r).await;
+    let entries = doc["items"].as_array().unwrap();
+    let ids: Vec<i64> = entries.iter().map(|e| e["id"].as_i64().unwrap()).collect();
+    assert!(
+        ids.windows(2).all(|w| w[0] > w[1]),
+        "audit log is newest first: {ids:?}"
+    );
+    assert!(entries.iter().any(|e| e["action"] == "unblock"
+        && e["target"] == "spam.example"
+        && e["detail"] == "api"
+        && e["account_email"] == "admin@example.org"));
+    assert!(entries.iter().any(|e| e["action"] == "block"
+        && e["target"] == "spam.example"
+        && e["detail"] == "api"
+        && e["account_email"] == "admin@example.org"));
 }
 
 /// AC-29: Visitor reports are stored without IP; incoming Flag creates a federation report.

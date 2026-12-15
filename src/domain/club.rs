@@ -209,14 +209,42 @@ pub async fn update_club_profile(
     };
     let discoverable = patch.discoverable.unwrap_or(club.discoverable);
 
-    // TODO(§5.10.5 audit, P8): changes of legal_form, register_nr or
-    // register_court must be recorded in `audit_log` with the old values.
-    let changed_register = legal_form != club.legal_form
-        || register_nr != club.register_nr
-        || register_court != club.register_court;
-    if changed_register {
-        tracing::info!(club = %club.slug, "legal/register fields changed – audit_log comes in P8 (TODO §5.10.5)");
-    }
+    // Changes of legal_form, register_nr or register_court are recorded in
+    // audit_log with the old and new values (§5.10.5, §5.11.5), naming the
+    // club's account, so the admin can re-check the register entry. The
+    // entry is written after the row update below.
+    let register_change: Vec<String> = {
+        let mut detail = Vec::new();
+        let fmt = |label: &str, old: Option<&str>, new: Option<&str>| {
+            format!(
+                "{label}: {} -> {}",
+                old.unwrap_or("(none)"),
+                new.unwrap_or("(none)")
+            )
+        };
+        if legal_form != club.legal_form {
+            detail.push(fmt(
+                "legal_form",
+                club.legal_form.as_deref(),
+                legal_form.as_deref(),
+            ));
+        }
+        if register_nr != club.register_nr {
+            detail.push(fmt(
+                "register_nr",
+                club.register_nr.as_deref(),
+                register_nr.as_deref(),
+            ));
+        }
+        if register_court != club.register_court {
+            detail.push(fmt(
+                "register_court",
+                club.register_court.as_deref(),
+                register_court.as_deref(),
+            ));
+        }
+        detail
+    };
 
     // Fields shown in the Group object (§5.4.1): name, summary, website,
     // address, coordinates, register entry, discoverable. A change of the
@@ -264,6 +292,26 @@ pub async fn update_club_profile(
         .await
         .map_err(DomainError::internal)?
         .ok_or(DomainError::NotFound)?;
+
+    // Audit entry for register-field changes (§5.10.5, §5.11.5), after the
+    // row update succeeded.
+    if !register_change.is_empty() {
+        let account_id: Option<i64> =
+            sqlx::query_scalar("SELECT id FROM account WHERE actor_id = ?")
+                .bind(club.id)
+                .fetch_optional(&data.db)
+                .await
+                .map_err(DomainError::internal)?;
+        crate::db::audit::log(
+            &data.db,
+            account_id,
+            "register change",
+            Some(&club.slug),
+            &register_change.join("; "),
+        )
+        .await
+        .map_err(DomainError::internal)?;
+    }
 
     if group_shown_changed {
         // Unique id per change: at least the current unix ms, strictly greater
