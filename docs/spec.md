@@ -81,6 +81,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-15 | §5.3 | New table `mail_job` (durable mail queue, §5.11.7); `pending_mail` gains `kind` (`m01`–`m12`); new indexes `token(expires_at)`, `mail_job(status, next_attempt_at)` and `mail_job(kind, to_address, created_at)`. |
 | 2026-12-15 | §5.11.7 | Mail sending made concrete and restart-safe: every mail is written to `mail_job` in the same transaction as the change that triggers it; a mail worker beside the delivery worker sends it; retries after 1, 5 and 24 minutes, then the failure is logged without the address and the mail is kept as `pending_mail`; `sent` jobs are purged after 24 h (M-12 throttle survives a restart). |
 | 2026-12-15 | §5.13.2 | Retention of `mail_job` (`sent` 24 h) added; `pending_mail` row covers mails without SMTP and after failed sends. |
+| 2026-12-15 | §5.10.5 | Clarified with the implementation: `POST /auth/verify-email` answers `409 invalid_state` when the new address was taken by another account between the change request and the verification. |
 
 ### 0.3 Open questions
 
@@ -1582,7 +1583,7 @@ event that starts before now → `fields.start_local = start_in_past`. A
 | Request | Body | Response |
 |---|---|---|
 | `POST /auth/register` | `name`, `slug`, `legal_form`, `register_nr?`, `register_court?`, `category`, `address` (all three fields required), `location?`, `website?`, `email`, `password`, `declaration_accepted: true`, `declaration_version`, `terms_version`, `website_url` (honeypot, must be empty) | `201` `{status: "pending"}` – also when the email is already registered (then nothing is stored and M-12 goes to that address) or the honeypot is filled (nothing stored, no mail) |
-| `POST /auth/verify-email` | `token` | `204` |
+| `POST /auth/verify-email` | `token` | `204`; `409 invalid_state` if the new address was taken by another account between the change request and the verification (§5.11.7) |
 | `POST /auth/login` | `email`, `password` | `200` `Me`, sets the cookie |
 | `POST /auth/logout` | – | `204` |
 | `GET /auth/me` | – | `200` `Me` or `401` |

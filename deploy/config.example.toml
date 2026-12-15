@@ -59,7 +59,8 @@ dir = "backups"                    # relative to data_dir, mode 0700; files 0600
 keep_daily = 14
 keep_weekly = 8
 
-# [smtp] is optional; without it no mails are sent (§4.1 pilot: no mails).
+# [smtp] is optional (§5.11.7); without it mails are stored as pending_mail
+# (§5.11.1) and shown to the admin via GET /api/v1/admin/mail.
 # [smtp]
 # host = "smtp.example.org"
 # port = 587

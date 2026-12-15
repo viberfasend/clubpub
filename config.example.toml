@@ -81,7 +81,9 @@ operator_representative = "Vorstand"
 terms_path = "terms.md"                 # required unless debug = true (§5.13)
 # declaration_path = "declaration.md"   # optional self-declaration (§5.11.1); built-in locale text if absent
 
-# Optional: SMTP for email (e.g. approval notices). Without this section no email is sent.
+# Optional: SMTP for outgoing mail (§5.11.7; password reset, email change,
+# moderation notices). Without this section mails are stored in the
+# database as `pending_mail` (§5.11.1) and shown to the admin.
 # [smtp]
 # host = "smtp.example.org"
 # port = 587
