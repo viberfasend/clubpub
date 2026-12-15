@@ -755,6 +755,309 @@ pub async fn delete_me_note(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `InboxItemPatch` (§5.10.5): `{read: bool}`.
+///
+/// Spec: §5.10.5 Inbox item
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InboxItemPatch {
+    pub read: bool,
+}
+
+/// The `author` of an inbox item (§5.10.5): from `remote_actor`, name as
+/// plain text; `url` is omitted (the cache stores no remote `url`).
+///
+/// Spec: §5.10.5 Inbox item
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct InboxAuthor {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+}
+
+/// `in_reply_to` of an inbox item (§5.10.5): the own event or note the
+/// remote Note replied to, `{type, uuid, name?}`.
+///
+/// Spec: §5.10.5 Inbox item
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct InReplyTo {
+    pub r#type: String,
+    pub uuid: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// `InboxItemJson` – the inbox item payload of §5.10.5.
+///
+/// Spec: §5.10.5 Inbox item
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct InboxItemJson {
+    pub id: i64,
+    pub kind: String,
+    pub private: bool,
+    pub read: bool,
+    pub received_at: String,
+    pub author: InboxAuthor,
+    pub object_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object_url: Option<String>,
+    pub content_html: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<InReplyTo>,
+}
+
+/// The `@user@host` handle of a remote actor (§5.10.5).
+///
+/// Spec: §5.10.5 Inbox item (`author.handle?`)
+fn remote_handle(row: &crate::db::models::RemoteActor) -> Option<String> {
+    let username = row.preferred_username.as_deref()?;
+    let host = url::Url::parse(&row.id).ok()?.host_str()?.to_owned();
+    Some(format!("@{username}@{host}"))
+}
+
+/// Resolves the own object a remote Note replied to (§5.10.5
+/// `in_reply_to?`): `{type, uuid, name?}`, only for live objects of the
+/// item's club (the routing of §5.5.2 guarantees the club, the liveness
+/// check protects against a re-purposed `inReplyTo` in an `Update`).
+///
+/// Spec: §5.10.5 Inbox item, §5.5.2
+async fn resolve_in_reply_to(
+    data: &FedData,
+    club_id: i64,
+    object: &serde_json::Value,
+) -> ApiResult<Option<InReplyTo>> {
+    let Some(uri) = object.get("inReplyTo").and_then(|v| v.as_str()) else {
+        return Ok(None);
+    };
+    let base_url = data.config.base_url();
+    match crate::db::reactions::OwnObject::parse(&base_url, uri) {
+        Some(crate::db::reactions::OwnObject::Event(uuid)) => {
+            let name: Option<String> = sqlx::query_scalar(
+                "SELECT name FROM event WHERE uuid = ? AND actor_id = ? AND deleted IS NULL",
+            )
+            .bind(&uuid)
+            .bind(club_id)
+            .fetch_optional(&data.db)
+            .await
+            .map_err(|_| ApiError::Internal)?;
+            Ok(name.map(|name| InReplyTo {
+                r#type: "event".to_owned(),
+                uuid,
+                name: Some(name),
+            }))
+        }
+        Some(crate::db::reactions::OwnObject::Note(uuid)) => {
+            let live = sqlx::query_scalar::<_, i64>(
+                "SELECT 1 FROM note WHERE uuid = ? AND actor_id = ? AND deleted IS NULL",
+            )
+            .bind(&uuid)
+            .bind(club_id)
+            .fetch_optional(&data.db)
+            .await
+            .map_err(|_| ApiError::Internal)?;
+            Ok(live.map(|_| InReplyTo {
+                r#type: "note".to_owned(),
+                uuid,
+                name: None,
+            }))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Builds the §5.10.5 inbox item payload from the row.
+///
+/// Spec: §5.10.5 Inbox item
+pub async fn inbox_item_json(
+    data: &FedData,
+    item: &crate::db::models::InboxItem,
+) -> ApiResult<InboxItemJson> {
+    let remote =
+        crate::federation::remote_actor::find_remote_actor(&data.db, &item.remote_actor_id)
+            .await
+            .map_err(|_| ApiError::Internal)?;
+    let author = match remote {
+        Some(row) => {
+            let name = row.name.clone();
+            let handle = remote_handle(&row);
+            InboxAuthor {
+                id: row.id.clone(),
+                name,
+                handle,
+            }
+        }
+        // The actor cache may have been purged (§5.13.2); the id remains.
+        None => InboxAuthor {
+            id: item.remote_actor_id.clone(),
+            name: None,
+            handle: None,
+        },
+    };
+    let object: serde_json::Value =
+        serde_json::from_str(&item.object_json).unwrap_or_else(|_| serde_json::json!({}));
+    let content_html = object
+        .get("content")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let object_url = object
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_owned());
+    let in_reply_to = resolve_in_reply_to(data, item.actor_id, &object).await?;
+    Ok(InboxItemJson {
+        id: item.id,
+        kind: item.kind.clone(),
+        private: item.private,
+        read: item.read,
+        received_at: item.received_at.clone(),
+        author,
+        object_id: item.object_id.clone(),
+        object_url,
+        content_html,
+        in_reply_to,
+    })
+}
+
+/// `GET /api/v1/me/inbox?unread=true` – the own inbox items, newest first,
+/// paging like every list endpoint (§5.10.1). A suspended club may read
+/// (read-only, §5.10.3).
+///
+/// Spec: §5.10.3, §5.10.5 Inbox item, §5.10.1
+#[utoipa::path(
+    get,
+    path = "/api/v1/me/inbox",
+    params(("unread" = Option<String>, Query, description = "true = only unread"), ("page" = Option<u32>, Query), ("per_page" = Option<u32>, Query)),
+    responses((status = 200, body = Page<InboxItemJson>), (status = 401, description = "unauthenticated", body = serde_json::Value))
+)]
+pub async fn me_inbox(
+    session: Session,
+    data: FedData,
+    Query(uri_query): Query<Vec<(String, String)>>,
+) -> ApiResult<Json<Page<InboxItemJson>>> {
+    let club = own_club(&data, &session).await?;
+    let raw = uri_query
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let raw = if raw.is_empty() {
+        None
+    } else {
+        Some(raw.as_str())
+    };
+    let (page, per_page) = parse_paging(raw)?;
+    let unread = match uri_query
+        .iter()
+        .find(|(k, _)| k == "unread")
+        .map(|(_, v)| v.to_ascii_lowercase())
+    {
+        None => false,
+        Some(v) if v == "true" => true,
+        Some(v) if v == "false" => false,
+        Some(_) => return Err(ApiError::invalid_parameter("unread", "invalid_choice")),
+    };
+    let total = crate::db::inbox_items::count_inbox_items(&data.db, club.id, unread)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    let items = crate::db::inbox_items::list_inbox_items(
+        &data.db,
+        club.id,
+        unread,
+        per_page as i64,
+        ((page - 1) * per_page) as i64,
+    )
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let mut payload = Vec::with_capacity(items.len());
+    for item in &items {
+        payload.push(inbox_item_json(&data, item).await?);
+    }
+    Ok(Json(Page {
+        items: payload,
+        page,
+        per_page,
+        total: total as u64,
+    }))
+}
+
+/// Loads an own inbox item: another club's or unknown id → `404`, not
+/// `403` (AC-23 isolation).
+///
+/// Spec: §5.10.3, §5.8 AC-23
+async fn own_inbox_item(
+    data: &FedData,
+    club: &Actor,
+    id: i64,
+) -> ApiResult<crate::db::models::InboxItem> {
+    let item = crate::db::inbox_items::find_inbox_item(&data.db, id)
+        .await
+        .map_err(|_| ApiError::Internal)?
+        .ok_or(ApiError::NotFound)?;
+    if item.actor_id != club.id {
+        return Err(ApiError::NotFound);
+    }
+    Ok(item)
+}
+
+/// `PATCH /api/v1/me/inbox/{id}` – mark read or unread. A suspended club is
+/// read-only (`403 club_suspended`, §5.10.3).
+///
+/// Spec: §5.10.3, §5.10.5, §5.8 AC-23
+#[utoipa::path(
+    patch,
+    path = "/api/v1/me/inbox/{id}",
+    params(("id" = i64, Path)),
+    request_body = InboxItemPatch,
+    responses((status = 200, body = InboxItemJson), (status = 401, description = "unauthenticated", body = serde_json::Value), (status = 403, description = "club_suspended", body = serde_json::Value), (status = 404, description = "not found (also other clubs' items)", body = serde_json::Value))
+)]
+pub async fn patch_me_inbox_item(
+    session: Session,
+    data: FedData,
+    Path(id): Path<i64>,
+    req: Request<Body>,
+) -> ApiResult<Json<InboxItemJson>> {
+    let club = own_club(&data, &session).await?;
+    if club.status == "suspended" {
+        return Err(ApiError::ClubSuspended); // read-only (§5.10.3)
+    }
+    let input: InboxItemPatch = parse_json(req).await?;
+    let item = own_inbox_item(&data, &club, id).await?;
+    crate::db::inbox_items::set_inbox_item_read(&data.db, item.id, input.read)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    let item = own_inbox_item(&data, &club, id).await?;
+    Ok(Json(inbox_item_json(&data, &item).await?))
+}
+
+/// `DELETE /api/v1/me/inbox/{id}` – `204`; the item is gone for the club
+/// (§5.13.2). A suspended club is read-only (`403 club_suspended`).
+///
+/// Spec: §5.10.3, §5.13.2, §5.8 AC-23
+#[utoipa::path(
+    delete,
+    path = "/api/v1/me/inbox/{id}",
+    params(("id" = i64, Path)),
+    responses((status = 204, description = "deleted"), (status = 401, description = "unauthenticated", body = serde_json::Value), (status = 403, description = "club_suspended", body = serde_json::Value), (status = 404, description = "not found (also other clubs' items)", body = serde_json::Value))
+)]
+pub async fn delete_me_inbox_item(
+    session: Session,
+    data: FedData,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    let club = own_club(&data, &session).await?;
+    if club.status == "suspended" {
+        return Err(ApiError::ClubSuspended); // read-only (§5.10.3)
+    }
+    let item = own_inbox_item(&data, &club, id).await?;
+    crate::db::inbox_items::delete_inbox_item(&data.db, item.id)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `PUT /api/v1/me/password` body (§5.10.5): `current`, `new`.
 ///
 /// Spec: §5.10.5, §5.11.2
@@ -808,9 +1111,10 @@ pub async fn change_password(
 }
 
 /// `GET /api/v1/me/export` – one JSON document with the account, the club
-/// profile, all events and notes (plain-text source and generated HTML) and
-/// the follower count; follower URIs are not exported (third-party data,
-/// §5.13.2). At most once per hour per account → else `429`.
+/// profile, all events and notes (plain-text source and generated HTML),
+/// the follower count and the inbox items (§5.13.2); follower URIs are not
+/// exported (third-party data). At most once per hour per account → else
+/// `429`.
 ///
 /// Spec: §5.10.3, §5.13.2
 #[utoipa::path(
@@ -863,6 +1167,17 @@ pub async fn export(session: Session, data: FedData) -> ApiResult<Json<serde_jso
     let followers = count_followers(&data.db, club.id)
         .await
         .map_err(|_| ApiError::Internal)?;
+    // Inbox items are part of the export (§5.13.2).
+    let inbox_rows = crate::db::inbox_items::list_inbox_items(&data.db, club.id, false, -1, 0)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    let mut inbox_items = Vec::with_capacity(inbox_rows.len());
+    for item in &inbox_rows {
+        inbox_items.push(
+            serde_json::to_value(inbox_item_json(&data, item).await?)
+                .map_err(|_| ApiError::Internal)?,
+        );
+    }
     Ok(Json(serde_json::json!({
         "account": {
             "email": account.email,
@@ -878,6 +1193,7 @@ pub async fn export(session: Session, data: FedData) -> ApiResult<Json<serde_jso
         "club": club_json,
         "events": events_json,
         "notes": notes_json,
+        "inbox_items": inbox_items,
         "follower_count": followers,
     })))
 }
