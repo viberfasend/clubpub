@@ -1,9 +1,15 @@
-//! Demo data for the local ClubPub stack.
+//! Demo data for a development or demo instance: six Saarland clubs with
+//! events and announcements.
+//!
+//! ```sh
+//! cargo run --example demo_seed -- path/to/config.toml
+//! ```
 //!
 //! Uses ClubPub as a library (ADR 0009): `clubpub::build` opens the same
 //! database as the running server, then clubs are inserted and events and
 //! announcements are created through the domain functions – the same code
-//! path the API will use later. Idempotent: existing clubs are skipped.
+//! path the API uses. Idempotent: existing clubs are skipped. Built as an
+//! example so that `cargo clippy --all-targets` keeps it compiling.
 
 use anyhow::{anyhow, Context};
 use chrono::{Datelike, Duration, Local};
@@ -123,7 +129,7 @@ fn local_date(days: i64) -> String {
 async fn main() -> anyhow::Result<()> {
     let path = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "/config.toml".to_owned());
+        .unwrap_or_else(|| "config.toml".to_owned());
     let config = clubpub::Config::load(&path).with_context(|| format!("configuration {path}"))?;
     let app = clubpub::build(config).await?;
     let data = app.federation.to_request_data();
@@ -143,7 +149,7 @@ async fn main() -> anyhow::Result<()> {
                 status: "active",
                 summary: Some(club.summary),
                 category: Some(club.category),
-                legal_form: Some("ev"),
+                legal_form: Some("registered"),
                 register_nr: Some("VR 1234"),
                 register_court: Some("AG Saarbrücken"),
                 website: Some(club.website),
@@ -201,6 +207,6 @@ async fn main() -> anyhow::Result<()> {
         .map_err(|err| anyhow!("create_note for {}: {err:?}", club.slug))?;
         println!("  note {}", note.uuid);
     }
-    println!("done – open http://localhost");
+    println!("done");
     Ok(())
 }

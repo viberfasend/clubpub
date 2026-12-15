@@ -71,6 +71,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-14 | §5.6 | Host health clarified for the implementation (AC-15): key = inbox host without port, row created on the first host failure, probe = oldest due job (claiming advances `next_probe_at`), unavailable hosts probed only while jobs exist, waiting jobs of degraded hosts failed after 3 days, recovery resets all columns and spreads waiting jobs over 10 minutes. |
 | 2026-12-14 | §2.2 | MSRV declared (`rust-version = "1.94"`, set by sqlx 0.9) and checked in CI. |
 | 2026-12-14 | §5.5.1 | Reactions (AC-16): own, not deleted objects only; duplicates ignored; `Undo` matched by activity id or by (object, actor, kind); reactions removed with the object (also on club purge). |
+| 2026-12-15 | §5.14 | Local demo stack (`demo/`: Compose, Caddy, static demo UI) removed; the reference UI lives in its own repository (ADR 0009). The demo seed becomes `examples/demo_seed.rs`; the Saarland pilot values are referenced from `config.example.toml`. |
 
 ### 0.3 Open questions
 
@@ -1951,7 +1952,7 @@ core (ADR 0017):
 - **Example deployment:** the Saarland pilot configures `language = "de"`,
   `timezone = "Europe/Berlin"`, `region = "Saarland"`, `country = "DE"`, the
   Saarland `bbox`, `postal_code_pattern = "^[0-9]{5}$"` and German `[web]`
-  paths (see `demo/config/clubpub.toml`).
+  paths (commented values in `config.example.toml`).
 
 ## 6. Sources
 

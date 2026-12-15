@@ -8,6 +8,3 @@ config.toml
 !static/tiles/README.md
 .env
 
-# demo seed lockfile is copied from the root during the image build
-/demo/seed/Cargo.lock
-/demo/seed/target
