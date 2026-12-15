@@ -171,6 +171,19 @@ pub async fn count_active_clubs(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
         .await
 }
 
+/// All active club actors: the routing of `Create{Note}` runs against them,
+/// whichever inbox received the activity (§5.5.2). Clubs that are not
+/// `active` (e.g. suspended) receive no items.
+///
+/// Spec: §5.5.2 Inbox routing (decided with issue #28)
+pub async fn list_active_clubs(pool: &SqlitePool) -> Result<Vec<Actor>, sqlx::Error> {
+    sqlx::query_as::<_, Actor>(
+        "SELECT * FROM actor WHERE kind = 'group' AND status = 'active' ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

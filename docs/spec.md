@@ -73,6 +73,10 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-14 | §5.5.1 | Reactions (AC-16): own, not deleted objects only; duplicates ignored; `Undo` matched by activity id or by (object, actor, kind); reactions removed with the object (also on club purge). |
 | 2026-12-15 | §5.14 | Local demo stack (`demo/`: Compose, Caddy, static demo UI) removed; the reference UI lives in its own repository (ADR 0009). The demo seed becomes `examples/demo_seed.rs`; the Saarland pilot values are referenced from `config.example.toml`. |
 | 2026-12-15 | §4.1, §5.10.3, §5.10.5, §5.11.5 | Admin API built ahead of the MVP (issue #30) except `approve`/`reject` (#26), `reports`/`resolve` (#29) and `GET /admin/mail` (#27). Open points written down: `GET /admin/stats` returns `open_reports: 0` until #29; `DELETE /admin/clubs/{id}` has no body; the `status` values and sort order of `GET /admin/clubs`; paging and sort order of hosts and audit log; `DomainBlock.created_by` shows the account email; `AdminClub.flags`; audit `detail` values (`api`, `cli`); blocking an already blocked domain → `409`. |
+| 2026-12-15 | §4.1 | Inbox items, the inbox API and content sanitizing are built ahead of the MVP (like host health and reactions before them): F-06 and F-10 rows updated, AC-05 and AC-25 and protocol steps 3 and 4 no longer deferred. |
+| 2026-12-15 | §5.5.2 | Decided with issue #28: "live" for `inReplyTo` = own, not deleted event or note of an *active* club; clubs that are not `active` receive no items (discarded, no replay on unsuspend); `Public` spellings; `Update{Note}` replaces only the stored content, never the routing. |
+| 2026-12-15 | §5.11.4 | Incoming remote Note content is limited to 10 000 characters of the sanitized HTML (truncated and sanitized again, the item is kept); remote actor names are stored as plain text with markup stripped. |
+| 2026-12-15 | §5.10.5, §5.3 | `inbox_item.object_json` holds the remote Note reduced to `id`, `url?`, `content?` (sanitized), `inReplyTo?`; `object_url` is the Note's `url` (absolute http(s)) else absent; `author.url` is omitted (the `remote_actor` cache stores no `url`). Inbox items are part of the data export (§5.13.2). |
 
 ### 0.3 Open questions
 
@@ -235,10 +239,10 @@ the pilot leaves parts out, it does not change behaviour.
 | F-02 Events, F-09 relay | complete (§5.4.3, §5.5.3, §5.6, §5.11.3) | – |
 | F-03 Announcements | create and delete | – |
 | F-04, F-05 Map data and feeds | complete (§5.9) | – |
-| F-06 Inbox | incoming `Create{Note}`, `Like`, `Announce` and their `Undo` are answered `202` and discarded | inbox items, reactions and counters (§5.5.2, AC-05, AC-16) |
+| F-06 Inbox | complete: incoming `Create{Note}` is routed to inbox items (§5.5.2, AC-05) and `Like`/`Announce`/`Undo` are counted (§5.5.1, AC-16) | – |
 | F-07 Accounts | clubs created by the admin with `clubpub club create` (status `active`); login, logout, sessions, CSRF, password change (§5.10.2, §5.11.2) | self-registration, email verification, approval flow, password reset by mail, mails (§5.11.1, §5.11.7) |
 | F-08 Moderation | CLI: `club suspend`, `club unsuspend`, `club delete`, `domain-block add/remove`; behaviour as in §5.11.5 including `Delete{Group}`; audit log entries for these commands | report form, incoming `Flag` (answered `202` and discarded), admin API for approvals and reports (§5.10.3: `approve`/`reject`, `reports`, `resolve`; the other admin endpoints are built ahead of the MVP, issue #30) |
-| F-10 API | OpenAPI; public endpoints except `POST /reports`; `auth/login`, `auth/logout`, `auth/me`; club endpoints for profile, events, announcements, password; data export; admin endpoints for clubs, domain blocks, hosts and audit log (issue #30, ahead of the MVP) | registration, verification and reset endpoints, inbox and email endpoints, admin endpoints for approvals, reports and mail |
+| F-10 API | OpenAPI; public endpoints except `POST /reports`; `auth/login`, `auth/logout`, `auth/me`; club endpoints for profile, events, announcements, password, inbox; data export; admin endpoints for clubs, domain blocks, hosts and audit log (issue #30, ahead of the MVP) | registration, verification and reset endpoints, email endpoints, admin endpoints for approvals, reports and mail |
 | Security and operations | §5.12 complete (SSRF, rate limits, clock); subcommands, backup, `[legal]`, terms of use, retention jobs, install guide, container image, startup order (§5.7) | – |
 | Reference UI | map and list, club page, event page, announcement page, login, club area (profile with map picker, events, announcements, password), `/impressum`, `/datenschutz`, `/nutzungsregeln` | registration, password reset, inbox view, report form, admin pages |
 
@@ -247,12 +251,12 @@ registration_open` is forced to `false` (NodeInfo `openRegistrations: false`,
 `auth/register` not routed).
 
 **Pilot acceptance:** AC-01 to AC-04, AC-06 to AC-14, AC-17, AC-18, AC-20 (login
-part: Argon2id, uniform failures, lockout), AC-21 to AC-24, AC-26, AC-27
-(via CLI), AC-28 (via CLI and via the admin API, without the report part),
-AC-30, and the interoperability
-protocol §5.8.1 steps 1, 2, 5 to 10. Deferred: AC-05, AC-15, AC-16, AC-19,
-AC-25 (only the outgoing part is in the pilot), AC-29, AC-31, protocol steps 3
-and 4.
+part: Argon2id, uniform failures, lockout), AC-21 to AC-25, AC-26, AC-27 (via
+CLI), AC-28 (via CLI and via the admin API, without the report part), AC-30,
+and the interoperability protocol §5.8.1 steps 1 to 10. Host health (AC-15),
+reactions (AC-16), inbox items (AC-05) and content sanitizing (AC-25) were
+deferred to the MVP and are built ahead of it. Deferred: AC-19, AC-29, AC-31
+(registration, reports, mails).
 
 **Pilot exit:** the interoperability protocol passes on the staging instance,
 at least three clubs have published events for four weeks, and there is no
@@ -354,7 +358,7 @@ a later migration.
 | `remote_actor` | id (URI, PK), kind, preferred_username, name, inbox, shared_inbox, public_key_id, public_key_pem, fetched_at, last_used_at | new |
 | `received_activity` | activity_id (PK), received_at – duplicate detection, kept 7 days | new |
 | `inbox_queue` | id, activity_json, target_actor_id (NULL = shared inbox), received_at, attempts, next_attempt_at, status (`pending`, `done`, `failed`), last_error – kept 7 days | new |
-| `inbox_item` | id, activity_id, object_id, actor_id (club); unique (activity_id, actor_id), kind (`mention`, `reply`), remote_actor_id, object_json (sanitized content), private, received_at, read | new |
+| `inbox_item` | id, activity_id, object_id, actor_id (club); unique (activity_id, actor_id), kind (`mention`, `reply`), remote_actor_id, object_json (the remote Note reduced to `id`, `url?`, `content?` sanitized per §5.11.4, `inReplyTo?`), private, received_at, read | new |
 | `object_reaction` | object_uri, remote_actor_id, kind (`like`, `announce`), activity_id, created_at; PK (object_uri, remote_actor_id, kind). The `*_count` columns are denormalised from it, so `Undo` and duplicates stay correct | new |
 | `account` | id, actor_id (unique; NULL for admins), email (unique, lowercase), pw_hash (Argon2id PHC string), is_admin, email_verified_at, declaration (verbatim text), declaration_version, terms_version, declared_at, created_at, last_login_at | new |
 | `session` | id_hash (PK, SHA-256 of the cookie value), account_id, created_at, last_seen_at, expires_at | new |
@@ -715,6 +719,25 @@ C if at least one holds:
 `kind` is `reply` if `inReplyTo` matches, otherwise `mention`. Without `Public`
 in `to`/`cc` the item is marked `private`. Content is sanitized before storing
 (§5.11.4). Notes matching no club are discarded with `202`.
+
+Decided with issue #28:
+
+- **"Live" object:** `inReplyTo` (URI or embedded object's `id`) matches only
+  an own event or note that is not deleted (a tombstone is not live, §5.11.3)
+  **and** whose club is `active`.
+- **Suspended clubs receive no items:** routing runs against `active` clubs
+  only. A Note that would route only to a club that is not `active` is
+  discarded with `202` – like the club inbox, which answers `403` while the
+  club is suspended (§5.2). Unsuspending does not replay anything (§5.11.5).
+- **Public spellings [Conv: Mastodon]:** `Public` is any of
+  `https://www.w3.org/ns/activitystreams#Public`, `as:Public` or `Public`,
+  in `to` or `cc` (a string or an array entry).
+- **`Update{Note}`** replaces only the stored content of the items of the
+  same `(object id, actor)`; it never creates items and never changes the
+  routing, `kind`, `private`, `read` or `received_at` of an item. An `Update`
+  by any other actor is ignored.
+- **`Delete` of a Note/Tombstone** removes the items of that actor for that
+  object id; a club's `Announce` of received posts never happens (§5.5.1).
 
 #### 5.5.3 Relay
 
@@ -1538,8 +1561,8 @@ event that starts before now → `fields.start_local = start_in_past`. A
 | Field | Notes |
 |---|---|
 | `id`, `kind` (`mention`, `reply`), `private`, `read`, `received_at` | |
-| `author` | `{id, name?, handle?, url?}` from `remote_actor` |
-| `object_id`, `object_url?` | remote Note |
+| `author` | `{id, name?, handle?}` from `remote_actor`; `url` is omitted (the cache stores no remote `url`) |
+| `object_id`, `object_url?` | remote Note: `object_url` is the Note's `url` if it is an absolute http(s) URI, else absent |
 | `content_html` | sanitized (§5.11.4) |
 | `in_reply_to?` | `{type: "event" \| "note", uuid, name?}` for replies to own objects |
 
@@ -1730,9 +1753,13 @@ A past event (ended) may be edited or deleted, but not cancelled.
 Input is plain text: blank line = paragraph, newline = `<br>`, bare `https://`
 URLs become links. The server escapes and builds the HTML and passes it
 through `ammonia` (§5.4). Remote HTML is stored only in `inbox_item` (and
-names in `remote_actor`, stored as plain text); it is sanitized with the
-incoming whitelist of §5.4 before storing. Limits: event name 3–200, location name 150, event
-description 5000, announcement 500, club summary 500 characters.
+names in `remote_actor`, stored as plain text – markup is stripped); it is
+sanitized with the incoming whitelist of §5.4 before storing. Sanitized
+remote Note content is limited to 10 000 characters: longer content is
+truncated to 10 000 characters and sanitized again, so no dangling tag
+survives the cut, and the item is stored (decided with issue #28). Limits:
+event name 3–200, location name 150, event description 5000, announcement
+500, club summary 500 characters.
 
 #### 5.11.5 Moderation (F-08)
 

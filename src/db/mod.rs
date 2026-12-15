@@ -9,6 +9,7 @@ pub mod blocks;
 pub mod events;
 pub mod feeds;
 pub mod hosts;
+pub mod inbox_items;
 pub mod models;
 pub mod notes;
 pub mod outbox;
@@ -86,6 +87,7 @@ mod tests {
                 "event",
                 "follower",
                 "host_health",
+                "inbox_item",
                 "inbox_queue",
                 "instance",
                 "note",
@@ -365,6 +367,7 @@ mod tests {
                 "event",
                 "follower",
                 "host_health",
+                "inbox_item",
                 "inbox_queue",
                 "instance",
                 "note",

@@ -11,7 +11,7 @@ use crate::db::models::Actor;
 use crate::domain::category::Category;
 use crate::domain::error::{DomainError, DomainResult};
 use crate::domain::events::validate_coordinates;
-use crate::domain::text::MAX_NOTE_CONTENT;
+use crate::domain::text::MAX_CLUB_SUMMARY;
 use crate::federation::actors::group_from_actor;
 use crate::federation::FedData;
 use chrono::Utc;
@@ -97,7 +97,7 @@ fn validate_patch(config: &crate::config::Config, patch: &ClubPatch) -> DomainRe
         }
     }
     if let Some(summary) = &patch.summary {
-        if summary.chars().count() > MAX_NOTE_CONTENT {
+        if summary.chars().count() > MAX_CLUB_SUMMARY {
             return Err(DomainError::validation("summary", "too_long"));
         }
     }

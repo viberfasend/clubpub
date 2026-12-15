@@ -86,16 +86,22 @@ impl RemoteActor {
         })
     }
 
-    /// Builds the row from fetched actor JSON.
+    /// Builds the row from fetched actor JSON. The name is stored as plain
+    /// text (markup stripped, §5.11.4) – remote display names may contain
+    /// HTML, but they are shown as text.
     ///
-    /// Spec: §5.3 `remote_actor` (upsert on fetch), §5.5.4
+    /// Spec: §5.3 `remote_actor` (upsert on fetch), §5.11.4, §5.5.4
     pub fn from_json_value(json: &RemoteActorJson) -> RemoteActorRow {
         let now = now_rfc3339();
         RemoteActorRow {
             id: json.id.to_string(),
             kind: json.kind.clone(),
             preferred_username: json.preferred_username.clone(),
-            name: json.name.clone(),
+            name: json
+                .name
+                .as_deref()
+                .map(crate::domain::text::plain_text_from_remote)
+                .filter(|n| !n.is_empty()),
             inbox: json.inbox.to_string(),
             shared_inbox: json
                 .endpoints
@@ -273,16 +279,17 @@ pub async fn touch_remote_actor(pool: &SqlitePool, id: &str) -> Result<(), sqlx:
     Ok(())
 }
 
-/// Deletes the `remote_actor` row, all follower rows and all reactions of
-/// that actor (self-`Delete`, §5.5.1; also called on a fetched `410` via
-/// [`Object::delete`]).
+/// Deletes the `remote_actor` row, all follower rows, all inbox items and
+/// all reactions of that actor (self-`Delete`, §5.5.1; also called on a
+/// fetched `410` via [`Object::delete`]).
 ///
-/// Spec: §5.5.1 (Delete), §5.5.4 steps 3 and 6
+/// Spec: §5.5.1 (Delete), §5.5.4 steps 3 and 6, §5.13.2
 pub async fn delete_remote_actor(pool: &SqlitePool, id: &str) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM follower WHERE remote_actor_id = ?")
         .bind(id)
         .execute(pool)
         .await?;
+    crate::db::inbox_items::delete_by_actor(pool, id).await?;
     crate::db::reactions::remove_by_actor(pool, id).await?;
     sqlx::query("DELETE FROM remote_actor WHERE id = ?")
         .bind(id)
