@@ -4683,7 +4683,7 @@ async fn ac31_mail_triggers_send_one_mail_each() {
 
     // M-05 suspend (CLI path, §5.11.5): exactly one mail to the club
     // address, German text of the `de` locale (§5.11.7), signature.
-    clubpub::domain::moderation::suspend_club(&data, "tv-musterdorf", "court order")
+    clubpub::domain::moderation::suspend_club(&data, "tv-musterdorf", "court order", None)
         .await
         .unwrap();
     let rows = app.pending_mails().await;
@@ -4705,7 +4705,7 @@ async fn ac31_mail_triggers_send_one_mail_each() {
     );
 
     // M-06 unsuspend: one more mail, nothing else.
-    clubpub::domain::moderation::unsuspend_club(&data, "tv-musterdorf")
+    clubpub::domain::moderation::unsuspend_club(&data, "tv-musterdorf", None)
         .await
         .unwrap();
     let rows = app.pending_mails().await;
@@ -4719,7 +4719,7 @@ async fn ac31_mail_triggers_send_one_mail_each() {
 
     // M-10 delete: one mail to the *last* address (§5.11.7), queued before
     // the account is purged (ADR 0019).
-    clubpub::domain::moderation::delete_club(&data, "tv-musterdorf")
+    clubpub::domain::moderation::delete_club(&data, "tv-musterdorf", None)
         .await
         .unwrap();
     let rows = app.pending_mails().await;
@@ -4929,7 +4929,7 @@ async fn ac31_mail_triggers_send_one_mail_each() {
     )
     .await;
     let data = app.federation.to_request_data();
-    clubpub::domain::moderation::suspend_club(&data, "tv-musterdorf", "court order")
+    clubpub::domain::moderation::suspend_club(&data, "tv-musterdorf", "court order", None)
         .await
         .unwrap();
     let jobs = app.mail_jobs().await;
