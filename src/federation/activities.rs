@@ -9,13 +9,16 @@
 //! |---|---|
 //! | `Follow` to an active club or the relay | upsert `follower`, enqueue `Accept{object: embedded Follow}` as a `delivery_job` to the follower's personal inbox [Spec 7.5]; for the relay additionally one backfill `Announce` per upcoming public event (§5.5.3) |
 //! | `Undo{Follow}` | delete the follower [Spec 7.5] |
+//! | `Create{Note}` matching the routing rules (§5.5.2) | one `inbox_item` per matching club; sanitized content; no match → discard |
+//! | `Update{Note}` | replace the stored object of the items of the same (object id, actor); never a re-routing (§5.5.2) |
+//! | `Delete` of a Note/Tombstone | delete the sender's items for that object id |
 //! | `Like`, `Announce` of an own event or note | insert `object_reaction`, recount the counters |
 //! | `Undo{Like}`, `Undo{Announce}` | delete the `object_reaction`, recount the counters |
 //! | `Update` of an actor | update `remote_actor` if known |
-//! | `Delete` of an actor by itself | delete its follower rows, reactions and `remote_actor` row |
+//! | `Delete` of an actor by itself | delete its follower rows, inbox items, reactions and `remote_actor` row |
 //! | anything else | discard (receipt was already acknowledged with 202) |
 //!
-//! Spec: §5.5.1 Incoming activities, §5.5.4 step 8, §5.4.5 Activity ids, ADR 0010
+//! Spec: §5.5.1 Incoming activities, §5.5.2 Inbox routing, §5.5.4 step 8, §5.4.5 Activity ids, ADR 0010
 
 use crate::db::actors::{find_actor_by_ap_id, find_actor_by_slug};
 use crate::db::models::Actor;
@@ -164,6 +167,7 @@ pub async fn handle_inbound(
     match activity_type {
         "Follow" => handle_follow(&value, &actor, &activity_id, data).await,
         "Undo" => handle_undo(&value, &actor, data).await,
+        "Create" => handle_create(&value, &actor, &activity_id, data).await,
         "Like" | "Announce" => {
             handle_reaction(&value, activity_type, &actor, &activity_id, data).await
         }
@@ -288,6 +292,235 @@ async fn handle_undo(activity: &serde_json::Value, actor: &str, data: &FedData) 
     Ok(())
 }
 
+/// `Create{Note}` (§5.5.1): route the Note against **all** active clubs per
+/// §5.5.2, whichever inbox received it, and store one `inbox_item` per
+/// matching club with sanitized content (§5.11.4). `kind` is `reply` if
+/// `inReplyTo` is a live own event or note of the club, else `mention`;
+/// without `Public` in `to`/`cc` (all three spellings [Conv: Mastodon]) the
+/// item is `private`. Notes matching no club are discarded. Idempotent: the
+/// unique `(activity_id, actor_id)` key absorbs repeated deliveries.
+///
+/// Spec: §5.5.1 Create{Note}, §5.5.2 Inbox routing, §5.5.4 step 8, AC-05
+async fn handle_create(
+    activity: &serde_json::Value,
+    actor: &str,
+    activity_id: &str,
+    data: &FedData,
+) -> Result<()> {
+    use crate::db::inbox_items::{insert_inbox_item, InboxItemKind};
+
+    let Some(note) = activity.get("object").and_then(|v| v.as_object()) else {
+        return Ok(()); // no embedded object: nothing to route
+    };
+    if note.get("type").and_then(|v| v.as_str()) != Some("Note") {
+        return Ok(()); // only Create{Note} is routed (§5.5.1)
+    }
+    let Some(object_id) = note
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(());
+    };
+    if activity_id.is_empty() {
+        return Ok(()); // the item could never be matched again
+    }
+    // The sender must be cached by the receive path (§5.5.4 step 5); like
+    // `handle_follow`, a missing row is an inconsistency worth a retry.
+    if find_remote_actor(&data.db, actor).await?.is_none() {
+        return Err(Error::NotFound);
+    }
+
+    let reply_to = uri_candidates(note.get("inReplyTo"));
+    let mentions = mention_hrefs(note);
+    // Mastodon addresses `to`/`cc` on the Create activity and on the Note
+    // object [Conv: Mastodon]; both are checked.
+    let mut addressed = uri_candidates(activity.get("to"));
+    addressed.extend(uri_candidates(activity.get("cc")));
+    addressed.extend(uri_candidates(note.get("to")));
+    addressed.extend(uri_candidates(note.get("cc")));
+    let public = addressed.iter().any(|uri| is_public(uri));
+    let object_json = remote_note_object_json(note, object_id, &reply_to)?;
+    let base_url = data.config.base_url();
+
+    let clubs = crate::db::actors::list_active_clubs(&data.db).await?;
+    for club in clubs {
+        let is_reply = reply_matches(&data.db, &base_url, &reply_to, club.id).await?;
+        let is_mentioned = mentions.iter().any(|href| href == &club.ap_id);
+        let is_addressed = addressed.iter().any(|uri| uri == &club.ap_id);
+        if !is_reply && !is_mentioned && !is_addressed {
+            continue; // does not belong to this club (§5.5.2)
+        }
+        let kind = if is_reply {
+            InboxItemKind::Reply
+        } else {
+            InboxItemKind::Mention
+        };
+        insert_inbox_item(
+            &data.db,
+            &crate::db::inbox_items::NewInboxItem {
+                activity_id,
+                object_id,
+                actor_id: club.id,
+                kind,
+                remote_actor_id: actor,
+                object_json: &object_json,
+                private: !public,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// All URI candidates of an AS2 value: a bare string, an embedded object's
+/// `id`, or an array mixing both (`to`, `cc`, `tag`, `inReplyTo` may all be
+/// a string, an object or an array [Spec]).
+fn uri_candidates(value: Option<&serde_json::Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(value) = value else {
+        return out;
+    };
+    match value {
+        serde_json::Value::String(s) => out.push(s.clone()),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                match item {
+                    serde_json::Value::String(s) => out.push(s.clone()),
+                    serde_json::Value::Object(o) => {
+                        if let Some(id) = o.get("id").and_then(|v| v.as_str()) {
+                            out.push(id.to_owned());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        serde_json::Value::Object(o) => {
+            if let Some(id) = o.get("id").and_then(|v| v.as_str()) {
+                out.push(id.to_owned());
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The `href`s of the `Mention` tags of a Note (§5.5.2) [Conv: Mastodon].
+fn mention_hrefs(note: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    match note.get("tag") {
+        Some(serde_json::Value::Object(tag)) => {
+            if tag.get("type").and_then(|v| v.as_str()) == Some("Mention") {
+                if let Some(href) = tag.get("href").and_then(|v| v.as_str()) {
+                    out.push(href.to_owned());
+                }
+            }
+        }
+        Some(serde_json::Value::Array(tags)) => {
+            for tag in tags {
+                if tag.get("type").and_then(|v| v.as_str()) == Some("Mention") {
+                    if let Some(href) = tag.get("href").and_then(|v| v.as_str()) {
+                        out.push(href.to_owned());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Whether a URI is the public collection, in any of the three spellings
+/// Mastodon and friends use [Conv: Mastodon].
+///
+/// Spec: §5.5.2 (Public in to/cc)
+fn is_public(uri: &str) -> bool {
+    matches!(
+        uri,
+        "https://www.w3.org/ns/activitystreams#Public" | "as:Public" | "Public"
+    )
+}
+
+/// Whether one of the `inReplyTo` candidates is a **live** own event or
+/// note of `club_id`: not deleted (a tombstone is not live) and, because
+/// routing runs against active clubs only, of an active club (§5.5.2,
+/// decided with issue #28).
+async fn reply_matches(
+    db: &sqlx::SqlitePool,
+    base_url: &str,
+    candidates: &[String],
+    club_id: i64,
+) -> Result<bool, sqlx::Error> {
+    for uri in candidates {
+        match crate::db::reactions::OwnObject::parse(base_url, uri) {
+            Some(crate::db::reactions::OwnObject::Event(uuid)) => {
+                let live = sqlx::query_scalar::<_, i64>(
+                    "SELECT 1 FROM event WHERE uuid = ? AND actor_id = ? AND deleted IS NULL",
+                )
+                .bind(&uuid)
+                .bind(club_id)
+                .fetch_optional(db)
+                .await?;
+                if live.is_some() {
+                    return Ok(true);
+                }
+            }
+            Some(crate::db::reactions::OwnObject::Note(uuid)) => {
+                let live = sqlx::query_scalar::<_, i64>(
+                    "SELECT 1 FROM note WHERE uuid = ? AND actor_id = ? AND deleted IS NULL",
+                )
+                .bind(&uuid)
+                .bind(club_id)
+                .fetch_optional(db)
+                .await?;
+                if live.is_some() {
+                    return Ok(true);
+                }
+            }
+            None => {}
+        }
+    }
+    Ok(false)
+}
+
+/// The stored `object_json` of an inbox item (§5.3): the remote Note reduced
+/// to `id`, `url?` (only an absolute http(s) URI, §5.10.5), `content?`
+/// (sanitized per §5.11.4, limited to 10 000 characters) and `inReplyTo?`.
+fn remote_note_object_json(
+    note: &serde_json::Map<String, serde_json::Value>,
+    object_id: &str,
+    reply_to: &[String],
+) -> Result<String> {
+    let url = match note.get("url") {
+        Some(serde_json::Value::String(s)) => Some(s.as_str()),
+        Some(serde_json::Value::Object(o)) => o.get("href").and_then(|v| v.as_str()),
+        _ => None,
+    }
+    .filter(|u| {
+        url::Url::parse(u)
+            .map(|parsed| matches!(parsed.scheme(), "http" | "https"))
+            .unwrap_or(false)
+    });
+    let content = note
+        .get("content")
+        .and_then(|v| v.as_str())
+        .map(crate::domain::text::sanitize_remote_html)
+        .filter(|c| !c.is_empty());
+    let mut object = serde_json::json!({ "id": object_id });
+    if let Some(url) = url {
+        object["url"] = serde_json::Value::String(url.to_owned());
+    }
+    if let Some(content) = content {
+        object["content"] = serde_json::Value::String(content);
+    }
+    if let Some(first) = reply_to.first() {
+        object["inReplyTo"] = serde_json::Value::String(first.clone());
+    }
+    serde_json::to_string(&object)
+        .map_err(|err| Error::Internal(anyhow::anyhow!("serialize object_json: {err}")))
+}
+
 /// `Like` or `Announce` of an own, not deleted event or note: insert one
 /// `object_reaction` per (object, actor, kind) and recount the object's
 /// counters; reactions to anything else are discarded. Clubs never
@@ -370,28 +603,65 @@ fn object_id(activity: &serde_json::Value) -> Option<String> {
 }
 
 /// `Update` of an actor: update `remote_actor` if known (embedded actor
-/// JSON; a bare id carries nothing to update).
+/// JSON; a bare id carries nothing to update). `Update{Note}` replaces the
+/// stored object of the items of the same (object id, actor) – same actor
+/// only, and never a re-routing (§5.5.2).
 ///
-/// Spec: §5.5.1 Update of an actor
+/// Spec: §5.5.1 Update of an actor, §5.5.1 Update{Note}, §5.5.2
 async fn handle_update(activity: &serde_json::Value, actor: &str, data: &FedData) -> Result<()> {
-    if let Some(object) = activity.get("object") {
-        if let Ok(json) = serde_json::from_value::<RemoteActorJson>(object.clone()) {
-            if json.id.as_str() == actor {
-                update_remote_actor(&data.db, &json).await?;
-            }
+    let Some(object) = activity.get("object") else {
+        return Ok(());
+    };
+    if let Ok(json) = serde_json::from_value::<RemoteActorJson>(object.clone()) {
+        if json.id.as_str() == actor {
+            update_remote_actor(&data.db, &json).await?;
         }
+        return Ok(()); // an actor update, known or not (§5.5.1)
     }
+    update_remote_note(object, actor, data).await
+}
+
+/// `Update{Note}`: replaces only the stored object (sanitized content) of
+/// the items of `(object id, actor)`; an `Update` by any other actor is
+/// ignored, and no new items are created.
+///
+/// Spec: §5.5.1 Update{Note}, §5.5.2 (decided with issue #28)
+async fn update_remote_note(object: &serde_json::Value, actor: &str, data: &FedData) -> Result<()> {
+    let Some(note) = object.as_object() else {
+        return Ok(()); // a bare id carries nothing to update
+    };
+    if note.get("type").and_then(|v| v.as_str()) != Some("Note") {
+        return Ok(());
+    }
+    let Some(object_id) = note
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(());
+    };
+    let reply_to = uri_candidates(note.get("inReplyTo"));
+    let object_json = remote_note_object_json(note, object_id, &reply_to)?;
+    crate::db::inbox_items::update_inbox_item_object(&data.db, actor, object_id, &object_json)
+        .await?;
     Ok(())
 }
 
 /// `Delete` of an actor by itself (`actor` = `object`): purge the sender's
-/// follower rows and `remote_actor` row (also done by `Object::delete` on a
-/// fetched 410).
+/// follower rows, inbox items, reactions and `remote_actor` row (also done
+/// by `Object::delete` on a fetched 410). A `Delete` of a Note/Tombstone
+/// removes the sender's items for that object id.
 ///
-/// Spec: §5.5.1 Delete, §5.5.4 step 6
+/// Spec: §5.5.1 Delete (actor, Note/Tombstone), §5.5.4 step 6
 async fn handle_delete(activity: &serde_json::Value, actor: &str, data: &FedData) -> Result<()> {
-    if object_id(activity).as_deref() == Some(actor) {
-        crate::federation::remote_actor::delete_remote_actor(&data.db, actor).await?;
+    match object_id(activity) {
+        Some(object) if object == actor => {
+            crate::federation::remote_actor::delete_remote_actor(&data.db, actor).await?;
+        }
+        Some(object) => {
+            crate::db::inbox_items::delete_by_object(&data.db, actor, &object).await?;
+        }
+        None => {}
     }
     Ok(())
 }

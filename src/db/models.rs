@@ -215,6 +215,29 @@ pub struct InboxQueueItem {
     pub last_error: Option<String>,
 }
 
+/// Inbox item: one remote Note routed to one club.
+///
+/// Spec: §5.3 `inbox_item`, §5.5.1–§5.5.2 (routing), §5.13.2 (retention)
+#[derive(Debug, Clone, FromRow)]
+pub struct InboxItem {
+    pub id: i64,
+    pub activity_id: String,
+    /// The remote Note's id.
+    pub object_id: String,
+    /// The club the item belongs to.
+    pub actor_id: i64,
+    /// `mention` or `reply` (§5.5.2).
+    pub kind: String,
+    /// The sender (a `remote_actor` id).
+    pub remote_actor_id: String,
+    /// The remote Note reduced to `id`, `url?`, `content?` (sanitized per
+    /// §5.11.4) and `inReplyTo?`, as JSON (§5.3).
+    pub object_json: String,
+    pub private: bool,
+    pub received_at: String,
+    pub read: bool,
+}
+
 /// Blocked domain.
 ///
 /// Spec: §5.3 `domain_block`, §5.11.5

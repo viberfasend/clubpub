@@ -25,6 +25,18 @@ pub const MAX_LOCATION_NAME: usize = 150;
 /// Spec: §5.11.4 (limits)
 pub const MAX_NOTE_CONTENT: usize = 500;
 
+/// Maximum length of a club summary (plain text, characters).
+///
+/// Spec: §5.11.4 (limits)
+pub const MAX_CLUB_SUMMARY: usize = 500;
+
+/// Maximum length of sanitized remote content (`inbox_item`, characters of
+/// the sanitized HTML); longer remote content is truncated and sanitized
+/// again (§5.11.4, decided with issue #28).
+///
+/// Spec: §5.11.4 (incoming limit)
+pub const MAX_REMOTE_CONTENT: usize = 10_000;
+
 /// Escapes all HTML-significant characters.
 ///
 /// Spec: §5.11.4 (escape everything)
@@ -109,6 +121,73 @@ fn ammonia_clean(html: &str) -> String {
         .link_rel(Some("nofollow noopener noreferrer"))
         .url_schemes(["https"].into_iter().collect());
     builder.clean(html).to_string()
+}
+
+/// The incoming whitelist of §5.4 for remote HTML (stored in `inbox_item`
+/// only): `p br a strong em ul ol li blockquote`, links only `http(s)`
+/// with `rel="nofollow noopener noreferrer"`. `ammonia` removes every other
+/// tag (including `<script>` and its content), every event-handler and
+/// `style` attribute, and non-http(s) URL schemes such as `javascript:`.
+///
+/// Spec: §5.4 (incoming whitelist), §5.11.4, §5.8 AC-25
+fn ammonia_remote(html: &str) -> String {
+    let mut builder = ammonia::Builder::new();
+    builder
+        .tags(
+            [
+                "p",
+                "br",
+                "a",
+                "strong",
+                "em",
+                "ul",
+                "ol",
+                "li",
+                "blockquote",
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .add_tag_attributes("a", ["href"])
+        .link_rel(Some("nofollow noopener noreferrer"))
+        .url_schemes(["http", "https"].into_iter().collect());
+    builder.clean(html).to_string()
+}
+
+/// Sanitizes incoming remote HTML with the §5.4 whitelist before it is
+/// stored (§5.11.4). Content longer than [`MAX_REMOTE_CONTENT`] characters
+/// of sanitized HTML is truncated and sanitized again, so a tag cut in
+/// half cannot survive as markup (truncation cannot introduce new markup,
+/// and the second pass normalizes any dangling fragment).
+///
+/// Spec: §5.4 (incoming whitelist), §5.11.4 (10 000-character limit), AC-25
+pub fn sanitize_remote_html(input: &str) -> String {
+    let cleaned = ammonia_remote(input);
+    if cleaned.chars().count() <= MAX_REMOTE_CONTENT {
+        return cleaned;
+    }
+    let truncated: String = cleaned.chars().take(MAX_REMOTE_CONTENT).collect();
+    ammonia_remote(&truncated)
+}
+
+/// Reduces remote markup to plain text (for names stored in `remote_actor`,
+/// §5.11.4): tags are stripped (including the content of `<script>` and
+/// `<style>`), remaining entities are decoded so the stored value is true
+/// plain text.
+///
+/// Spec: §5.11.4 (names in `remote_actor` as plain text)
+pub fn plain_text_from_remote(input: &str) -> String {
+    let mut builder = ammonia::Builder::new();
+    builder.tags(std::collections::HashSet::new());
+    let escaped = builder.clean(input).to_string();
+    // html5ever serializes text with the five entities of `escape_html`;
+    // decode them back so the stored string is plain text, not escaped HTML.
+    escaped
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#x27;", "'")
 }
 
 /// Validates a plain-text event description: max 5000 characters.
@@ -211,5 +290,69 @@ mod tests {
         assert!(validate_description(&"x".repeat(5001)).is_err());
         assert!(validate_location_name(&"x".repeat(150)).is_ok());
         assert!(validate_location_name(&"x".repeat(151)).is_err());
+    }
+
+    /// Spec: §5.4 incoming whitelist, §5.11.4, AC-25
+    #[test]
+    fn remote_html_is_sanitized_with_the_incoming_whitelist() {
+        let html = sanitize_remote_html(
+            "<p>ok <strong>bold</strong> <em>italic</em></p>\
+             <script>alert(1)</script>\
+             <p onclick=\"evil()\">handler</p>\
+             <a href=\"javascript:alert(2)\">bad</a>\
+             <a href=\"https://good.example\" style=\"color:red\">good</a>\
+             <img src=x onerror=alert(3)>\
+             <ul><li>one</li></ul><blockquote>quote</blockquote><b>dropped</b>",
+        );
+        for banned in [
+            "<script",
+            "alert(1)",
+            "onclick",
+            "javascript:",
+            "style=",
+            "onerror",
+            "<b>",
+        ] {
+            assert!(!html.contains(banned), "{banned} in {html}");
+        }
+        for allowed in ["<p>", "<strong>", "<em>", "<ul>", "<li>", "<blockquote>"] {
+            assert!(html.contains(allowed), "{allowed} missing in {html}");
+        }
+        assert!(
+            html.contains("<a href=\"https://good.example\" rel=\"nofollow noopener noreferrer\">"),
+            "{html}"
+        );
+    }
+
+    /// Spec: §5.11.4 (10 000-character limit), issue #28
+    #[test]
+    fn oversized_remote_content_is_truncated_and_resanitized() {
+        let input = format!("<p>{}</p>", "a".repeat(MAX_REMOTE_CONTENT + 500));
+        let html = sanitize_remote_html(&input);
+        assert!(html.chars().count() <= MAX_REMOTE_CONTENT + 7 + 30);
+        assert!(!html.contains("<p><p>"), "no dangling tag: {html}");
+        // At the boundary nothing is cut.
+        let exact = format!("<p>{}</p>", "a".repeat(MAX_REMOTE_CONTENT - 7));
+        assert_eq!(
+            sanitize_remote_html(&exact).chars().count(),
+            MAX_REMOTE_CONTENT
+        );
+    }
+
+    /// Spec: §5.11.4 (names in `remote_actor` as plain text)
+    #[test]
+    fn remote_name_markup_is_stripped_to_plain_text() {
+        assert_eq!(
+            plain_text_from_remote("Alice <b>&amp; friends</b>"),
+            "Alice & friends"
+        );
+        assert_eq!(
+            plain_text_from_remote("<script>alert(1)</script>Bob"),
+            "Bob"
+        );
+        assert_eq!(
+            plain_text_from_remote("Carla \"C\" &amp; Co"),
+            "Carla \"C\" & Co"
+        );
     }
 }
