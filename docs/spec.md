@@ -1071,10 +1071,11 @@ clubpub caddy`; `curl https://DOMAIN/healthz`; `clubpub admin create`.
 
 The UI server needs `PUBLIC_ORIGIN` equal to `[web] base_url` (it sends that
 `Origin` on non-GET API calls, §5.10.2) and `BACKEND_URL` (here
-`http://127.0.0.1:8080`). It forwards `X-Forwarded-For` with its peer
+`http://127.0.0.1:8080`, the backend's `listen`). It forwards `X-Forwarded-For` with its peer
 appended, so `[limits] trusted_proxies` must list both Caddy and the UI
-server (on one host: the defaults `127.0.0.1` and `::1`); otherwise the rate
-limits of §5.12 count the UI server as one client. Minimal Caddyfile:
+server as exact IP addresses (on one host: the defaults `127.0.0.1` and
+`::1`; in containers, pinned addresses); otherwise the rate limits of §5.12
+count the UI server as one client. Minimal Caddyfile:
 
 ```
 vereine.example {

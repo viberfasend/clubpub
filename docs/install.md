@@ -39,9 +39,8 @@ cp ../docs/terms.example.md terms.md   # review/adapt it (legal review, Q-06)
 
 ## 4. Web UI (1 min)
 
-The backend serves no HTML (ADR 0009). The reference UI
-([`viberfasend/clubpub-web`](https://github.com/viberfasend/clubpub-web)) is
-a Node server, not a folder of files (spec Q-05); it does not ship a
+The backend serves no HTML (ADR 0009). The reference UI (`clubpub-web`, a
+separate repository) is a Node server, not a folder of files (spec Q-05); it does not ship a
 container image yet, so this Compose stack does not start it. For a quick
 start you can leave `deploy/web/` empty – the API and feeds still work.
 Caddy serves any static UI you put into `deploy/web/`.
@@ -50,7 +49,14 @@ To run the reference UI next to the stack, start it as described in its
 README with `PUBLIC_ORIGIN=https://$CLUBPUB_DOMAIN` (equal to `[web]
 base_url`) and `BACKEND_URL` pointing at the backend, and replace the last
 `handle` block of `deploy/Caddyfile` with `handle { reverse_proxy <ui-host>:4321 }`
-(spec §5.7.4). Add the UI server's address to `[limits] trusted_proxies`.
+(spec §5.7.4).
+
+`[limits] trusted_proxies` takes exact IP addresses, no CIDR ranges, and must
+list both Caddy and the UI server; otherwise all visitors share one rate-limit
+bucket or `X-Forwarded-For` is ignored (§5.12). Container IPs are assigned
+dynamically, so pin them: give Caddy and the UI a fixed `ipv4_address` on a
+network you define in `compose.yml`, or run both with `network_mode: host`
+and keep the defaults `127.0.0.1` and `::1`.
 
 ## 5. Start (2 min)
 
@@ -140,7 +146,7 @@ WantedBy=multi-user.target
 Reference UI: install Node 22+, build `viberfasend/clubpub-web` (`npm ci &&
 npm run build`) and run `node dist/server/entry.mjs` as its own systemd
 service on `127.0.0.1:4321` with `PUBLIC_ORIGIN=https://DOMAIN`,
-`BACKEND_URL=http://127.0.0.1:8080` and `SOURCE_URL` (the AGPL source link);
+`BACKEND_URL=http://127.0.0.1:8080` (the backend's `listen`) and `SOURCE_URL` (the AGPL source link);
 details in its README.
 
 Then `systemctl enable --now clubpub caddy` with the `Caddyfile` from §5.7.4
