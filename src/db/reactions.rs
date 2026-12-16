@@ -128,7 +128,7 @@ pub async fn add_reaction(
     let Some(object) = OwnObject::parse(base_url, object_uri) else {
         return Ok(false);
     };
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     let sql = match object {
         OwnObject::Event(_) => "SELECT 1 FROM event WHERE uuid = ? AND deleted IS NULL",
         OwnObject::Note(_) => "SELECT 1 FROM note WHERE uuid = ? AND deleted IS NULL",
@@ -190,7 +190,7 @@ async fn remove_where(
     filter: Filter,
     binds: &[&str],
 ) -> Result<u64, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     let mut query = sqlx::query_scalar::<_, String>(filter.select);
     for bind in binds {
         query = query.bind(*bind);

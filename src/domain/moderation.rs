@@ -126,7 +126,9 @@ pub async fn suspend_club(
     if club.status != "active" {
         return Err(DomainError::InvalidState); // only active → suspended (§5.11.5)
     }
-    let mut tx = data.db.begin().await.map_err(DomainError::internal)?;
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(DomainError::internal)?;
     let updated = sqlx::query_as::<_, Actor>(
         "UPDATE actor SET status = 'suspended', status_reason = ?, updated_at = ?
          WHERE id = ? RETURNING *",
@@ -181,7 +183,9 @@ pub async fn unsuspend_club(
     if club.status != "suspended" {
         return Err(DomainError::InvalidState); // only suspended → active (§5.11.5)
     }
-    let mut tx = data.db.begin().await.map_err(DomainError::internal)?;
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(DomainError::internal)?;
     let updated = sqlx::query_as::<_, Actor>(
         "UPDATE actor SET status = 'active', status_reason = NULL, approved_at = COALESCE(approved_at, ?), updated_at = ?
          WHERE id = ? RETURNING *",
@@ -239,7 +243,9 @@ pub async fn approve_club(
     if club.status != "pending" {
         return Err(DomainError::InvalidState); // only pending → active (§5.11.1)
     }
-    let mut tx = data.db.begin().await.map_err(DomainError::internal)?;
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(DomainError::internal)?;
     let updated = sqlx::query_as::<_, Actor>(
         "UPDATE actor SET status = 'active', approved_at = COALESCE(approved_at, ?), updated_at = ?
          WHERE id = ? RETURNING *",
@@ -316,7 +322,9 @@ pub async fn reject_club(
     crate::db::inbox_items::delete_for_club(&data.db, club.id)
         .await
         .map_err(DomainError::internal)?;
-    let mut tx = data.db.begin().await.map_err(DomainError::internal)?;
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(DomainError::internal)?;
     // M-04 with the reason (§5.11.7) before the account purge – the
     // address goes with the account (ADR 0019).
     let account = sqlx::query_scalar::<_, String>("SELECT email FROM account WHERE actor_id = ?")
@@ -441,7 +449,9 @@ pub async fn delete_club(
     crate::db::inbox_items::delete_for_club(&data.db, club.id)
         .await
         .map_err(DomainError::internal)?;
-    let mut tx = data.db.begin().await.map_err(DomainError::internal)?;
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(DomainError::internal)?;
     let last_address =
         sqlx::query_scalar::<_, String>("SELECT email FROM account WHERE actor_id = ?")
             .bind(club.id)
