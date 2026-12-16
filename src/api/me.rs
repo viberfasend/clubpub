@@ -1153,7 +1153,7 @@ pub struct EmailChange {
 /// characters; stored lowercased (§5.3).
 ///
 /// Spec: §5.3 `account`, §5.10.5
-fn validate_email(email: &str) -> Result<(), &'static str> {
+pub(crate) fn validate_email(email: &str) -> Result<(), &'static str> {
     let email = email.trim();
     if email.is_empty() || email.chars().count() > 254 {
         return Err("invalid_format");

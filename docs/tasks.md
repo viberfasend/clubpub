@@ -26,8 +26,9 @@ the pilot defers are marked *(MVP)*.
 | UI ([#16](https://github.com/viberfasend/clubpub/issues/16)) | Reference UI (separate repository), pilot pages per §4.1 | §5.10.4, §4.1 | – |
 | Staging ([#17](https://github.com/viberfasend/clubpub/issues/17)) | Interoperability protocol steps 1, 2, 5–10 on staging | §5.8.1 | AC-01–AC-06 (real servers) |
 
-Deferred to the MVP: verification of registrations is built ([#26](https://github.com/viberfasend/clubpub/issues/26)),
-the report form and `Flag` handling (AC-29) are not. Host health (AC-15), reactions
+Deferred to the MVP: report form and `Flag` handling (AC-29). Registration,
+verification and approval (AC-19, [#26](https://github.com/viberfasend/clubpub/issues/26)),
+host health (AC-15), reactions
 (AC-16) and inbox items with content sanitizing (AC-05, AC-25) were also
 deferred and are now built ahead of the MVP, as are mail delivery, password
 reset by mail and email change
