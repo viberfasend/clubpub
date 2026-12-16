@@ -1079,14 +1079,25 @@ fn validate_registration(
         }
     }
     let email = input.email.as_deref().unwrap_or("").trim().to_lowercase();
-    if email.is_empty() || !email.contains('@') || email.contains(char::is_whitespace) {
-        fields.insert("email".to_owned(), "invalid_format".to_owned());
+    // Same rules as an email change (§5.10.5): local and domain part, no
+    // whitespace, at most 254 characters.
+    if let Err(code) = crate::api::me::validate_email(&email) {
+        fields.insert("email".to_owned(), code.to_owned());
     }
-    if let Some(password) = input.password.as_deref() {
-        if let Err(code) =
-            crate::db::accounts::validate_password(password, Some(name), Some(&slug), Some(&email))
-        {
-            fields.insert("password".to_owned(), code.to_owned());
+    // A missing password is `required`, not silently an empty one (§5.11.2).
+    match input.password.as_deref() {
+        None => {
+            fields.insert("password".to_owned(), "required".to_owned());
+        }
+        Some(password) => {
+            if let Err(code) = crate::db::accounts::validate_password(
+                password,
+                Some(name),
+                Some(&slug),
+                Some(&email),
+            ) {
+                fields.insert("password".to_owned(), code.to_owned());
+            }
         }
     }
     if input.declaration_accepted != Some(true) {
@@ -1132,7 +1143,6 @@ fn validate_registration(
 )]
 pub async fn register(
     data: FedData,
-    peer: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
     req: Request<Body>,
 ) -> ApiResult<(StatusCode, Json<RegisterOutput>)> {
     // `[instance] registration_open = false` disables register (§5.11.1).
@@ -1140,11 +1150,14 @@ pub async fn register(
         return Err(ApiError::RegistrationClosed);
     }
     // §5.11.2: 3 registrations per IP per hour, keyed by the IP (in memory
-    // only, §5.7.3). The client IP comes from ConnectInfo; loopback without
-    // it (tests).
-    let ip = peer
-        .map(|p| p.0.ip())
-        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    // only, §5.7.3). Behind the reverse proxy the client IP is the last
+    // untrusted `X-Forwarded-For` entry (§5.12, `[limits] trusted_proxies`);
+    // otherwise every registration would share the proxy's address.
+    let ip = crate::ratelimit::client_ip(
+        req.headers(),
+        req.extensions(),
+        &data.config.limits.trusted_proxies,
+    );
     if let Some(secs) = data.registration_attempts.record_and_check(
         &ip.to_string(),
         REGISTRATIONS_LIMIT,
