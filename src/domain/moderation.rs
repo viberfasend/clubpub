@@ -387,6 +387,7 @@ pub async fn reject_club(
 }
 
 /// Deletes a club irreversibly (§5.11.5): `Delete{Group}` with a `Tombstone`
+/// to the club's and the relay's followers (as `delivery_job` rows, signed
 /// by the club), then events, notes, followers, inbox items, account and
 /// sessions are purged; the `actor` row stays `deleted` (slug reserved,
 /// `410`). Audit entry.

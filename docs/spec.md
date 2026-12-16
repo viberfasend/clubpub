@@ -1,6 +1,6 @@
 # ClubPub – Clubs in the Fediverse: Tech Stack and MVP Specification
 
-Last updated: 2026-12-15 · Author: Andreas
+Last updated: 2026-12-16 · Author: Andreas
 
 > This document is the **single source of truth** for ClubPub.
 > Code, tests and ADRs refer to its sections (`§5.5` etc.).
@@ -82,6 +82,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-15 | §5.11.7 | Mail sending made concrete and restart-safe: every mail is written to `mail_job` in the same transaction as the change that triggers it; a mail worker beside the delivery worker sends it; retries after 1, 5 and 24 minutes, then the failure is logged without the address and the mail is kept as `pending_mail`; `sent` jobs are purged after 24 h (M-12 throttle survives a restart). |
 | 2026-12-15 | §5.13.2 | Retention of `mail_job` (`sent` 24 h) added; `pending_mail` row covers mails without SMTP and after failed sends. |
 | 2026-12-15 | §5.10.5 | Clarified with the implementation: `POST /auth/verify-email` answers `409 invalid_state` when the new address was taken by another account between the change request and the verification. |
+| 2026-12-16 | §4.1, §5.10.3, §5.11.1 | Registration, email verification and approval (`auth/register`, `admin/clubs/{id}/approve`, `…/reject`, M-02 to M-04, AC-19) built ahead of the MVP (#26). `[instance] registration_open` is no longer forced to `false` in the pilot: it drives NodeInfo `openRegistrations`, `GET /api/v1/instance` and `auth/register` alike; the pilot instance sets it to `false` until the reference UI has registration pages. The registration limit (3 per IP per hour, §5.11.2) uses the client IP of §5.12 (`X-Forwarded-For` from trusted proxies). |
 | 2026-12-15 | §5.7.1 | Shutdown clarified after a bug (the 10 s HTTP limit ran from the start, so the server stopped 10 s after every start): both drain limits start at the signal and run in parallel; a server error without a signal stops the workers too and exits non-zero. |
 | 2026-12-15 | §0.3, §2.2, §5.7.4 | Q-05 decided: the reference UI (`viberfasend/clubpub-web`) is an Astro server-rendered Node application, because §5.10.4 requires every function except the map to work without JavaScript. Caddy proxies non-backend paths to the UI server instead of serving files; `[limits] trusted_proxies` lists Caddy and the UI server; the UI sends `Origin = [web] base_url` on non-GET API calls and serves the PMTiles file. |
 
@@ -252,25 +253,28 @@ the pilot leaves parts out, it does not change behaviour.
 | F-03 Announcements | create and delete | – |
 | F-04, F-05 Map data and feeds | complete (§5.9) | – |
 | F-06 Inbox | complete: incoming `Create{Note}` is routed to inbox items (§5.5.2, AC-05) and `Like`/`Announce`/`Undo` are counted (§5.5.1, AC-16) | – |
-| F-07 Accounts | clubs created by the admin with `clubpub club create` (status `active`); login, logout, sessions, CSRF, password change (§5.10.2, §5.11.2); password reset by mail and email change, built ahead of the MVP like AC-15/AC-16, including mail delivery (§5.11.7) and the mails it triggers (M-01, M-05 to M-10, M-12) | self-registration, email verification of registrations, approval flow (§5.11.1, M-02 to M-04) |
-| F-08 Moderation | CLI: `club suspend`, `club unsuspend`, `club delete`, `domain-block add/remove`; behaviour as in §5.11.5 including `Delete{Group}`; audit log entries for these commands; the mails of §5.11.7 (M-05, M-06, M-10) go out with these actions | report form, incoming `Flag` (answered `202` and discarded), admin API for approvals, reports and mail (§5.10.3: `approve`/`reject`, `reports`, `resolve`, `GET /admin/mail`; the other admin endpoints are built ahead of the MVP, issue #30), M-11 |
-| F-10 API | OpenAPI; public endpoints except `POST /reports`; `auth/login`, `auth/logout`, `auth/me`, `auth/password/forgot`, `auth/password/reset`, `auth/verify-email`, `PUT /me/email`; club endpoints for profile, events, announcements, password, inbox; data export; admin endpoints for clubs, domain blocks, hosts and audit log (issue #30, ahead of the MVP) | registration endpoint, admin endpoints for approvals, reports and mail |
+| F-07 Accounts | clubs created by the admin with `clubpub club create` (status `active`); login, logout, sessions, CSRF, password change (§5.10.2, §5.11.2); password reset by mail and email change, built ahead of the MVP like AC-15/AC-16, including mail delivery (§5.11.7) and the mails it triggers (M-01, M-05 to M-10, M-12); self-registration, email verification of registrations and the approval flow (§5.11.1, M-02 to M-04, AC-19), also built ahead of the MVP ([#26](https://github.com/viberfasend/clubpub/issues/26)) | – |
+| F-08 Moderation | CLI: `club suspend`, `club unsuspend`, `club delete`, `domain-block add/remove`; behaviour as in §5.11.5 including `Delete{Group}`; audit log entries for these commands; the mails of §5.11.7 (M-05, M-06, M-10) go out with these actions | report form, incoming `Flag` (answered `202` and discarded), admin API for reports and mail (§5.10.3: `reports`, `resolve`, `GET /admin/mail`; the other admin endpoints, including `approve`/`reject`, are built ahead of the MVP, issues #30 and #26), M-11 |
+| F-10 API | OpenAPI; public endpoints except `POST /reports`; `auth/register` (ahead of the MVP, #26), `auth/login`, `auth/logout`, `auth/me`, `auth/password/forgot`, `auth/password/reset`, `auth/verify-email`, `PUT /me/email`; club endpoints for profile, events, announcements, password, inbox; data export; admin endpoints for clubs (including `approve`/`reject`, #26), domain blocks, hosts and audit log (issue #30, ahead of the MVP) | admin endpoints for reports and mail |
 | Security and operations | §5.12 complete (SSRF, rate limits, clock); subcommands, backup, `[legal]`, terms of use, retention jobs, install guide, container image, startup order (§5.7) | – |
 | Reference UI | map and list, club page, event page, announcement page, login, club area (profile with map picker, events, announcements, password), `/impressum`, `/datenschutz`, `/nutzungsregeln` | registration, password reset, inbox view, report form, admin pages |
 
 **Configuration in the pilot:** `[smtp]` is honoured (without it, mails are
 stored as `pending_mail`, §5.11.1) and `[instance] registration_open` is
-forced to `false` (NodeInfo `openRegistrations: false`, `auth/register` not
-routed).
+honoured like everywhere else: it drives NodeInfo `openRegistrations`,
+`registration_open` in `GET /api/v1/instance` and whether `auth/register`
+answers (`403 registration_closed` when `false`, §5.11.1). The reference UI
+has no registration pages in the pilot, so the pilot instance sets
+`registration_open = false` until they exist.
 
 **Pilot acceptance:** AC-01 to AC-04, AC-06 to AC-14, AC-17, AC-18, AC-20 (login
 part: Argon2id, uniform failures, lockout), AC-21 to AC-25, AC-26, AC-27 (via
 CLI), AC-28 (via CLI and via the admin API, without the report part), AC-30,
-AC-31 (partly – the registration and report triggers follow in the MVP), and
+AC-31 (partly – the report trigger follows in the MVP), and
 the interoperability protocol §5.8.1 steps 1 to 10. Host health (AC-15),
 reactions (AC-16), inbox items (AC-05), content sanitizing (AC-25) and the
-mail part of AC-31 were deferred to the MVP and are built ahead of it.
-Deferred: AC-19, AC-29 (registration, reports).
+mail part of AC-31 were deferred to the MVP and are built ahead of it, as is
+registration with approval (AC-19). Deferred: AC-29 (reports).
 
 **Pilot exit:** the interoperability protocol passes on the staging instance,
 at least three clubs have published events for four weeks, and there is no
