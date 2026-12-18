@@ -210,10 +210,11 @@ pub trait MailTransport: Send + Sync {
 }
 
 /// SMTP transport via `lettre` (ADR 0019), built once at startup from
-/// `[smtp]`. Port 465 uses implicit TLS (`relay()`); every other port,
-/// including the default 587, uses `starttls_relay()`, which requires
-/// STARTTLS and never falls back to plain text. Note that lettre's `relay()`
-/// is implicit TLS, not STARTTLS: with port 587 it never connected.
+/// `[smtp]`. The TLS mode is [`SmtpConfig::security`]: `starttls` uses
+/// `starttls_relay()` (STARTTLS required, never plain text), `tls` uses
+/// `relay()` (implicit TLS – despite its name, lettre's `relay()` is not
+/// STARTTLS), `none` only a local relay. Authentication is used when
+/// `[smtp] username` and `password` are set.
 ///
 /// Spec: §5.11.7, §5.7.2 `[smtp]`, ADR 0019
 pub struct SmtpMailTransport {
@@ -227,25 +228,34 @@ impl SmtpMailTransport {
     ///
     /// Spec: §5.7.2, §5.7.1
     pub fn new(smtp: &crate::config::SmtpConfig) -> anyhow::Result<Self> {
-        Self::with_tls_mode(smtp, smtp.port == IMPLICIT_TLS_PORT)
+        Self::with_security(smtp, smtp.security())
     }
 
-    /// Builds the transport with implicit TLS or required STARTTLS.
-    fn with_tls_mode(smtp: &crate::config::SmtpConfig, implicit_tls: bool) -> anyhow::Result<Self> {
+    /// Builds the transport with the given TLS mode.
+    fn with_security(
+        smtp: &crate::config::SmtpConfig,
+        security: crate::config::SmtpSecurity,
+    ) -> anyhow::Result<Self> {
+        use crate::config::SmtpSecurity;
         use std::str::FromStr as _;
         type Smtp = lettre::AsyncSmtpTransport<lettre::Tokio1Executor>;
-        let builder = if implicit_tls {
-            Smtp::relay(&smtp.host)?
-        } else {
-            Smtp::starttls_relay(&smtp.host)?
+        let builder = match security {
+            SmtpSecurity::Starttls => Smtp::starttls_relay(&smtp.host)?,
+            SmtpSecurity::Tls => Smtp::relay(&smtp.host)?,
+            SmtpSecurity::None => {
+                Smtp::builder_dangerous(&smtp.host).tls(lettre::transport::smtp::client::Tls::None)
+            }
         };
-        let transport = builder
-            .port(smtp.port)
-            .credentials(lettre::transport::smtp::authentication::Credentials::new(
+        let builder = builder.port(smtp.port);
+        let builder = if smtp.auth_enabled() {
+            builder.credentials(lettre::transport::smtp::authentication::Credentials::new(
                 smtp.username.clone(),
                 smtp.password.clone(),
             ))
-            .build();
+        } else {
+            builder
+        };
+        let transport = builder.build();
         let from = lettre::message::Mailbox::from_str(&smtp.from)
             .map_err(|err| anyhow::anyhow!("invalid [smtp] from: {err}"))?;
         Ok(Self {
@@ -254,9 +264,6 @@ impl SmtpMailTransport {
         })
     }
 }
-
-/// SMTPS port (RFC 8314): implicit TLS from the first byte (§5.7.2).
-const IMPLICIT_TLS_PORT: u16 = 465;
 
 /// `Mailbox` as the RFC 5322 string the `Message` builder takes.
 fn to_string(mailbox: &lettre::message::Mailbox) -> String {
@@ -442,7 +449,7 @@ mod smtp_transport_tests {
 
     /// Sends one mail against a fake SMTP server that only writes the
     /// greeting, and returns the first bytes the client answers with.
-    async fn first_client_bytes(implicit_tls: bool) -> Vec<u8> {
+    async fn first_client_bytes(security: crate::config::SmtpSecurity) -> Vec<u8> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
@@ -456,11 +463,12 @@ mod smtp_transport_tests {
         let smtp = crate::config::SmtpConfig {
             host: "localhost".into(),
             port,
+            security_mode: None,
             username: "u".into(),
             password: "p".into(),
             from: "ClubPub <noreply@vereine.example>".into(),
         };
-        let transport = SmtpMailTransport::with_tls_mode(&smtp, implicit_tls).unwrap();
+        let transport = SmtpMailTransport::with_security(&smtp, security).unwrap();
         let mail = OutgoingMail {
             kind: MailId::M01,
             to: "club@vereine.example".into(),
@@ -479,14 +487,14 @@ mod smtp_transport_tests {
     /// (regression: implicit TLS was used on port 587, so no mail was sent).
     #[tokio::test]
     async fn starttls_mode_greets_in_plain_text() {
-        let bytes = first_client_bytes(false).await;
+        let bytes = first_client_bytes(crate::config::SmtpSecurity::Starttls).await;
         assert!(bytes.starts_with(b"EHLO"), "got {bytes:?}");
     }
 
     /// Spec: §5.7.2 `[smtp]` – implicit TLS starts with a TLS handshake.
     #[tokio::test]
     async fn implicit_tls_mode_starts_with_a_handshake() {
-        let bytes = first_client_bytes(true).await;
+        let bytes = first_client_bytes(crate::config::SmtpSecurity::Tls).await;
         assert_eq!(
             bytes.first(),
             Some(&0x16),

@@ -9,6 +9,8 @@ built, and every acceptance criterion has a test.
 | [`feed-import-research.md`](feed-import-research.md) | Proposed F-11 inbound RSS/Atom import: feed/club patterns, Rust parser spike, product options and AI/legal research (§5.15, ADR 0022). |
 | [`tasks.md`](tasks.md) | Task list with status, ordered by the pilot plan. |
 | [`adr/`](adr/) | Architecture Decision Records: context, decision and consequences of each significant choice. |
+| [`install.md`](install.md) | Installing ClubPub on a fresh server (Docker or binary). |
+| [`email.md`](email.md) | Email/SMTP setup for hosters: configuration, provider examples, DNS records (SPF/DKIM/DMARC), testing and troubleshooting (§5.11.7). |
 | [`terms.example.md`](terms.example.md) | Template for an instance's terms of use (German). |
 | [`images/`](images/) | Screenshots of the former demo UI (replaced by the reference UI, ADR 0009). |
 | [`maintainers/pr-review.md`](maintainers/pr-review.md) | Maintainer checklist for reviewing pull requests, including security checks for untrusted contributions. |

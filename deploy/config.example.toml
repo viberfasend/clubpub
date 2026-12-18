@@ -61,9 +61,12 @@ keep_weekly = 8
 
 # [smtp] is optional (§5.11.7); without it mails are stored as pending_mail
 # (§5.11.1) and shown to the admin via GET /api/v1/admin/mail.
+# See docs/email.md for provider examples, DNS records (SPF/DKIM/DMARC) and
+# troubleshooting. Test with: docker compose exec backend /clubpub mail test you@example.org
 # [smtp]
 # host = "smtp.example.org"
-# port = 587                         # STARTTLS (required); 465 = implicit TLS
-# username = "clubpub@vereine.example"
+# port = 587                          # 587 = STARTTLS (default), 465 = implicit TLS, 25 = local relay
+# security = "starttls"               # optional; without it 465 = "tls", any other port = "starttls"; "none" = local relay only
+# username = "clubpub@vereine.example" # leave username and password empty for a local relay without AUTH
 # password = "secret"
 # from = "ClubPub <clubpub@vereine.example>"

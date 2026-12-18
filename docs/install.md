@@ -83,6 +83,25 @@ docker compose exec backend /clubpub club create tv-musterdorf \
 # prompts for the club account password; the club is active immediately
 ```
 
+## 6a. Email setup (optional, recommended for production)
+
+Without `[smtp]` in `config.toml`, mails (password reset, email
+verification, moderation notices) are stored in the database as
+`pending_mail` and shown to the admin via `GET /api/v1/admin/mail` – users
+cannot recover their accounts self-service. To send real mails, add an
+`[smtp]` section to `config.toml` and test it:
+
+```sh
+# edit config.toml: add [smtp] host/port/security/username/password/from
+docker compose up -d   # restart with the new config
+docker compose exec backend /clubpub mail test you@example.org
+```
+
+See **[docs/email.md](email.md)** for the full guide: configuration fields,
+TLS modes (`starttls`/`tls`/`none`), provider examples (Gmail, Mailgun,
+SendGrid, SES, local Postfix relay), DNS records (SPF, DKIM, DMARC) and
+troubleshooting.
+
 ## 7. Backups
 
 `clubpub backup` writes a consistent snapshot (`VACUUM INTO`, mode 0600 in

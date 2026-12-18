@@ -1,14 +1,15 @@
 //! Command-line subcommands (§5.7.1): `serve` (default), `healthcheck`,
 //! `backup`, `admin create`, `club create|set-password|suspend|unsuspend|
-//! delete`, `domain-block add|remove|list`. Passwords are read without
-//! echo (`rpassword`). Data-changing commands run against the same SQLite
-//! file as a running server (WAL); effects that need delivery are written as
-//! `delivery_job` rows and sent by the running server.
+//! delete`, `domain-block add|remove|list`, `mail test`. Passwords are read
+//! without echo (`rpassword`). Data-changing commands run against the same
+//! SQLite file as a running server (WAL); effects that need delivery are
+//! written as `delivery_job` rows and sent by the running server.
 //!
-//! Spec: §5.7.1, §5.7.3, §5.7.5, §5.11.5, §4.1
+//! Spec: §5.7.1, §5.7.3, §5.7.5, §5.11.5, §5.11.7, §4.1
 
 use crate::config::Config;
 use crate::db::{self, accounts, actors::NewClub};
+use crate::mail::MailTransport as _;
 use anyhow::{anyhow, Context};
 use chrono::Datelike as _;
 use clap::{Parser, Subcommand};
@@ -72,6 +73,11 @@ pub enum Commands {
     DomainBlock {
         #[command(subcommand)]
         command: DomainBlockCommands,
+    },
+    /// Mail setup and testing (§5.11.7).
+    Mail {
+        #[command(subcommand)]
+        command: MailCommands,
     },
 }
 
@@ -149,6 +155,22 @@ pub enum ClubCommands {
     Delete {
         /// Slug of the club.
         slug: String,
+    },
+}
+
+/// `clubpub mail …` (§5.11.7, §5.7.1).
+///
+/// Spec: §5.7.1, §5.11.7
+#[derive(Debug, Subcommand)]
+pub enum MailCommands {
+    /// Sends a test mail via the configured `[smtp]` transport to verify the
+    /// email setup (§5.11.7). The mail is sent directly (not queued) so the
+    /// command fails when the SMTP server is unreachable or rejects the
+    /// credentials. Without `[smtp]` the command explains how to configure
+    /// it and exits non-zero.
+    Test {
+        /// Recipient address of the test mail.
+        to: String,
     },
 }
 
@@ -265,6 +287,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         }) => admin_reset_password(default, &email).await,
         Some(Commands::Club { command }) => club(default, command).await,
         Some(Commands::DomainBlock { command }) => domain_block(default, command).await,
+        Some(Commands::Mail { command }) => mail(default, command).await,
     }
 }
 
@@ -743,6 +766,52 @@ async fn account_of_club(
     )
     .await?
     .ok_or_else(|| anyhow!("club {slug:?} has no account"))
+}
+
+/// `clubpub mail test <to>` (§5.7.1, §5.11.7): sends a test mail directly
+/// via the configured `[smtp]` transport (not through the queue) so the
+/// command fails when the server is unreachable or the credentials are
+/// wrong. Without `[smtp]` it explains the configuration and exits non-zero.
+///
+/// Spec: §5.7.1, §5.11.7
+async fn mail(path: PathBuf, command: MailCommands) -> anyhow::Result<()> {
+    match command {
+        MailCommands::Test { to } => {
+            let config =
+                Config::load(&path).with_context(|| format!("configuration {}", path.display()))?;
+            let Some(smtp) = &config.smtp else {
+                anyhow::bail!(
+                    "no [smtp] section configured – mails are stored as pending_mail (§5.11.1); \
+                     add [smtp] to {} and retry, see docs/email.md",
+                    path.display()
+                );
+            };
+            let transport = crate::mail::SmtpMailTransport::new(smtp)
+                .context("build SMTP transport from [smtp]")?;
+            let mail = crate::mail::OutgoingMail {
+                kind: crate::mail::MailId::M01,
+                to: to.clone(),
+                subject: format!("{} test mail", config.instance.name),
+                body: format!(
+                    "This is a test mail from {} ({}).\n\nIf you received this, the SMTP setup in [smtp] works.\n\n– {}\n{}",
+                    config.instance.name,
+                    config.domain,
+                    config.instance.name,
+                    config.web_base_url(),
+                ),
+            };
+            eprintln!(
+                "sending test mail to {to} via {}:{} …",
+                smtp.host, smtp.port
+            );
+            transport
+                .send(&mail)
+                .await
+                .context("SMTP send failed – check host, port, security, username and password")?;
+            println!("test mail sent to {to} – check the inbox (and the spam folder)");
+            Ok(())
+        }
+    }
 }
 
 /// `clubpub domain-block …` (§5.7.1, §5.11.5).
