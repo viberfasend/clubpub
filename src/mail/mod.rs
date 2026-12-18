@@ -210,8 +210,10 @@ pub trait MailTransport: Send + Sync {
 }
 
 /// SMTP transport via `lettre` (ADR 0019), built once at startup from
-/// `[smtp]`. `relay()` uses STARTTLS on the submission port (default 587)
-/// when the server offers it.
+/// `[smtp]`. The TLS mode comes from `[smtp] security`: `starttls` (default,
+/// submission port 587), `tls` (implicit TLS, port 465) or `none` (local
+/// relay only). Authentication is used when `[smtp] username` and `password`
+/// are set.
 ///
 /// Spec: §5.11.7, §5.7.2 `[smtp]`, ADR 0019
 pub struct SmtpMailTransport {
@@ -226,13 +228,31 @@ impl SmtpMailTransport {
     /// Spec: §5.7.2, §5.7.1
     pub fn new(smtp: &crate::config::SmtpConfig) -> anyhow::Result<Self> {
         use std::str::FromStr as _;
-        let transport = lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::relay(&smtp.host)?
-            .port(smtp.port)
-            .credentials(lettre::transport::smtp::authentication::Credentials::new(
+        let builder = match smtp.security {
+            crate::config::SmtpSecurity::Starttls => {
+                lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::relay(&smtp.host)?
+            }
+            crate::config::SmtpSecurity::Tls => {
+                lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::builder_dangerous(&smtp.host)
+                    .tls(lettre::transport::smtp::client::Tls::Wrapper(
+                        lettre::transport::smtp::client::TlsParameters::new(smtp.host.clone())?,
+                    ))
+            }
+            crate::config::SmtpSecurity::None => {
+                lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::builder_dangerous(&smtp.host)
+                    .tls(lettre::transport::smtp::client::Tls::None)
+            }
+        };
+        let builder = builder.port(smtp.port);
+        let builder = if smtp.auth_enabled() {
+            builder.credentials(lettre::transport::smtp::authentication::Credentials::new(
                 smtp.username.clone(),
                 smtp.password.clone(),
             ))
-            .build();
+        } else {
+            builder
+        };
+        let transport = builder.build();
         let from = lettre::message::Mailbox::from_str(&smtp.from)
             .map_err(|err| anyhow::anyhow!("invalid [smtp] from: {err}"))?;
         Ok(Self {

@@ -84,9 +84,12 @@ terms_path = "terms.md"                 # required unless debug = true (§5.13)
 # Optional: SMTP for outgoing mail (§5.11.7; password reset, email change,
 # moderation notices). Without this section mails are stored in the
 # database as `pending_mail` (§5.11.1) and shown to the admin.
+# See docs/email.md for provider examples, DNS records (SPF/DKIM/DMARC) and
+# troubleshooting. Test the setup with: clubpub mail test you@example.org
 # [smtp]
 # host = "smtp.example.org"
-# port = 587
-# username = "clubpub@vereine.example"
+# port = 587                          # 587 = STARTTLS (default), 465 = implicit TLS, 25 = local relay
+# security = "starttls"               # "starttls" (default), "tls" (port 465) or "none" (local relay only)
+# username = "clubpub@vereine.example" # leave username and password empty for a local relay without AUTH
 # password = "secret"
 # from = "ClubPub <clubpub@vereine.example>"
