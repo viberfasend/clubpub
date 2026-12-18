@@ -50,3 +50,8 @@ Constraints from federation:
 - Login, registration and admin are API endpoints; their German wording lives
   in the UI.
 - A future third-party UI on another origin needs Phase 2 work (Q-09).
+- Note 2026-12-15: Q-05 is decided. The reference UI is a server-rendered Node
+  application (Astro, ADR 0001 in `viberfasend/clubpub-web`), not static
+  files, because §5.10.4 requires every function except the map to work
+  without JavaScript. The reverse proxy forwards non-backend paths to it
+  (spec §5.7.4); the same-origin model above is unchanged.
