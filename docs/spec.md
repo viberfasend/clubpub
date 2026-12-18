@@ -88,6 +88,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-18 | §5.11.1, §5.11.2 | Authentication hardening after review of #60/#63 (ADR 0020): registration checks ordered so no answer or timing depends on a registered email, data-dependent checks in one write transaction; approve/reject only from `pending` in the transaction; rejection clears the personal data on the actor row at once; login uses the §5.12 client IP; IPv6 limits per /64; limiter maps capped (fail closed); at most 4 concurrent Argon2 hashes; the rehash on login is now done; the common-password blocklist embeds the SecLists list. |
 | 2026-12-18 | §5.11.2, §5.8 AC-20 | Minimum password length raised from 12 to 15 characters (NIST SP 800-63B-4, password as the only factor). Checked when a password is set (registration, change, reset, CLI); existing shorter passwords still log in. The embedded blocklist holds only entries of 15+ characters. |
 | 2026-12-18 | §5.7.5 | Release image built in CI from the release binaries (no build on the server): tags `X.Y.Z`, `X.Y`, `latest` for the highest release, OCI labels, SBOM, provenance and attestations; releases only by admins: the release PR is opened with `GITHUB_TOKEN` (CI started on it by `workflow_dispatch`), the admin tags by hand, the publishing job waits in the environment `release` (ADR 0021; the release App of ADR 0018 is dropped). |
+| 2026-12-18 | §5.7.1, §5.7.2, §5.11.7 | Email setup for hosters: `[smtp]` gains `security` (`starttls`/`tls`/`none`) and optional authentication (both `username`/`password` empty = no AUTH for a local relay); `security = "none"` is rejected for public host names. New CLI command `clubpub mail test <to>` sends a test mail directly via SMTP to verify the setup. New guide `docs/email.md` (provider examples, DNS records SPF/DKIM/DMARC, troubleshooting); `docs/install.md` gained an email setup step. |
 
 ### 0.3 Open questions
 
@@ -967,6 +968,10 @@ ignored (no secure mode in the MVP).
     confirmation): same state rules and effects as §5.11.5;
   - `clubpub domain-block add <domain> --reason <text> [--public-note <text>]`,
     `clubpub domain-block remove <domain>`, `clubpub domain-block list`;
+  - `clubpub mail test <to>`: sends a test mail directly via the configured
+    `[smtp]` transport (not through the queue) to verify the email setup
+    (§5.11.7); fails when the server is unreachable or the credentials are
+    wrong. Without `[smtp]` it explains the configuration and exits non-zero;
   - every `club …` and `domain-block …` command writes an `audit_log` entry
     with `account_id` NULL and `detail` = `cli`.
   Commands that change data run against the same database file as a running
@@ -1019,10 +1024,11 @@ admin_club = "/admin/clubs/{id}"
 admin_reports = "/admin/reports"
 # The German pilot UI sets e.g. club = "/verein/{slug}", event = "/termin/{uuid}".
 
-[smtp]                         # optional (§5.11.1)
+[smtp]                         # optional (§5.11.1, §5.11.7)
 host = "..."
-port = 587
-username = "..."
+port = 587                     # 587 = STARTTLS (default), 465 = implicit TLS, 25 = no TLS
+security = "starttls"          # "starttls" (default), "tls" or "none" (local relay only)
+username = "..."               # both empty = no SMTP AUTH (local relay)
 password = "..."
 from = "ClubPub <noreply@vereine.example>"
 
@@ -1051,6 +1057,15 @@ with `{slug}`, `{uuid}`, `{token}` and `{id}` (= `actor.id`). `[web]
 base_url` must equal `{base_url}` (§5.3); the backend refuses to start
 otherwise. Config key `[instance] timezone` is stored as
 `instance.default_timezone`.
+
+`[smtp]` is validated at startup (§5.7.1): `host` and `from` must not be
+empty; `username` and `password` must both be set (SMTP AUTH) or both empty
+(no authentication – local relay). `security` is `starttls` (default, STARTTLS
+on the submission port), `tls` (implicit TLS from the first byte, port 465) or
+`none` (no encryption – rejected for public host names, only allowed for
+localhost/private relays). See `docs/email.md` for provider examples, DNS
+records (SPF/DKIM/DMARC) and troubleshooting. `clubpub mail test <to>` sends
+a test mail directly via SMTP to verify the setup.
 
 #### 5.7.3 Backup, logging, privacy
 

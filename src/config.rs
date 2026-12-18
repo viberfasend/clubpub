@@ -235,17 +235,59 @@ pub struct LegalConfig {
     pub declaration_path: Option<PathBuf>,
 }
 
+/// TLS mode of the SMTP connection (§5.11.7, §5.7.2 `[smtp]`).
+///
+/// Spec: §5.7.2, §5.11.7
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SmtpSecurity {
+    /// STARTTLS on the submission port (default 587) – the usual choice for
+    /// a mail provider.
+    #[default]
+    Starttls,
+    /// Implicit TLS from the first byte (SMTPS, port 465).
+    Tls,
+    /// No TLS – only for a local relay on localhost or a private network.
+    None,
+}
+
 /// SMTP access for outgoing email.
 ///
-/// Spec: §5.7 Operations (optional)
+/// Spec: §5.7 Operations (optional), §5.11.7
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SmtpConfig {
     pub host: String,
+    /// Port of the SMTP server: 587 (STARTTLS, default), 465 (implicit TLS)
+    /// or 25 (no TLS, local relay only).
+    #[serde(default = "default_smtp_port")]
     pub port: u16,
+    /// TLS mode: `starttls` (default), `tls` or `none` (§5.7.2).
+    #[serde(default)]
+    pub security: SmtpSecurity,
+    /// Username for SMTP AUTH; empty together with `password` disables
+    /// authentication (local relay without AUTH, §5.7.2).
+    #[serde(default)]
     pub username: String,
+    /// Password for SMTP AUTH; empty together with `username` disables
+    /// authentication.
+    #[serde(default)]
     pub password: String,
+    /// Sender address, e.g. `ClubPub <noreply@vereine.example>`.
     pub from: String,
+}
+
+fn default_smtp_port() -> u16 {
+    587
+}
+
+impl SmtpConfig {
+    /// Whether SMTP AUTH is configured (both username and password set).
+    ///
+    /// Spec: §5.7.2 `[smtp]`
+    pub fn auth_enabled(&self) -> bool {
+        !self.username.is_empty()
+    }
 }
 
 impl Config {
@@ -341,6 +383,41 @@ impl Config {
                 regex::Regex::new(pattern).is_ok(),
                 "[instance].postal_code_pattern must be a valid regular expression: {pattern:?}"
             );
+        }
+        // §5.7.2, §5.11.7: [smtp] username and password are either both set
+        // (SMTP AUTH) or both empty (no auth, local relay).
+        if let Some(smtp) = &self.smtp {
+            anyhow::ensure!(
+                smtp.username.is_empty() == smtp.password.is_empty(),
+                "[smtp] username and password must both be set (SMTP AUTH) or both empty (no authentication)"
+            );
+            anyhow::ensure!(
+                !smtp.host.is_empty(),
+                "[smtp] host must not be empty"
+            );
+            anyhow::ensure!(
+                !smtp.from.is_empty(),
+                "[smtp] from must not be empty"
+            );
+            // §5.7.2: security = "none" is only safe on localhost or a
+            // private network – warn but do not block (the hoster may have
+            // a private relay).
+            if smtp.security == SmtpSecurity::None {
+                let local = smtp.host == "localhost"
+                    || smtp.host == "127.0.0.1"
+                    || smtp.host == "::1"
+                    || smtp.host.starts_with("10.")
+                    || smtp.host.starts_with("192.168.")
+                    || smtp.host.starts_with("172.16.")
+                    || smtp.host.ends_with(".local")
+                    || smtp.host.ends_with(".internal");
+                anyhow::ensure!(
+                    local,
+                    "[smtp] security = \"none\" sends credentials and mail content unencrypted; \
+                     use only with a local relay (localhost or private network), got host {:?}",
+                    smtp.host
+                );
+            }
         }
         Ok(())
     }
@@ -867,5 +944,100 @@ mod deploy_config_tests {
         assert!(config.legal.as_ref().unwrap().terms_path.is_some());
         assert_eq!(config.backup.keep_daily, 14);
         assert_eq!(config.limits.inbox_per_minute_per_ip, 60);
+    }
+}
+
+#[cfg(test)]
+mod smtp_config_tests {
+    use super::*;
+
+    const BASE: &str = "domain = \"vereine.example\"\nlisten = \"127.0.0.1:8080\"\ndata_dir = \"d\"\nadmin_email = \"a@b\"\n";
+
+    /// Spec: §5.7.2 `[smtp]` – defaults: port 587, security `starttls`.
+    #[test]
+    fn smtp_defaults() {
+        let toml = format!(
+            "{BASE}[smtp]\nhost = \"smtp.example.org\"\nusername = \"u\"\npassword = \"p\"\nfrom = \"ClubPub <noreply@vereine.example>\"\n"
+        );
+        let config = Config::parse(&toml).unwrap();
+        let smtp = config.smtp.as_ref().unwrap();
+        assert_eq!(smtp.port, 587);
+        assert_eq!(smtp.security, SmtpSecurity::Starttls);
+        assert!(smtp.auth_enabled());
+    }
+
+    /// Spec: §5.7.2 `[smtp]` – security modes `starttls`, `tls`, `none`.
+    #[test]
+    fn smtp_security_modes() {
+        for (mode, expected) in [
+            ("starttls", SmtpSecurity::Starttls),
+            ("tls", SmtpSecurity::Tls),
+            ("none", SmtpSecurity::None),
+        ] {
+            let toml = format!(
+                "{BASE}[smtp]\nhost = \"127.0.0.1\"\nsecurity = \"{mode}\"\nfrom = \"a@b\"\n"
+            );
+            let config = Config::parse(&toml).unwrap();
+            assert_eq!(config.smtp.as_ref().unwrap().security, expected, "{mode}");
+        }
+        // Unknown mode is rejected.
+        let toml = format!("{BASE}[smtp]\nhost = \"x\"\nsecurity = \"ssl\"\nfrom = \"a@b\"\n");
+        assert!(Config::parse(&toml).is_err(), "unknown security mode");
+    }
+
+    /// Spec: §5.7.2 `[smtp]` – username and password are either both set
+    /// (AUTH) or both empty (no auth).
+    #[test]
+    fn smtp_auth_username_and_password_both_or_neither() {
+        // Both set → ok.
+        let toml = format!(
+            "{BASE}[smtp]\nhost = \"smtp.example.org\"\nusername = \"u\"\npassword = \"p\"\nfrom = \"a@b\"\n"
+        );
+        assert!(Config::parse(&toml).is_ok(), "both set");
+        // Both empty → ok (local relay without AUTH).
+        let toml = format!("{BASE}[smtp]\nhost = \"127.0.0.1\"\nfrom = \"a@b\"\n");
+        let config = Config::parse(&toml).unwrap();
+        assert!(!config.smtp.as_ref().unwrap().auth_enabled(), "both empty");
+        // Only username → rejected.
+        let toml = format!("{BASE}[smtp]\nhost = \"smtp.example.org\"\nusername = \"u\"\nfrom = \"a@b\"\n");
+        assert!(Config::parse(&toml).is_err(), "only username");
+        // Only password → rejected.
+        let toml = format!("{BASE}[smtp]\nhost = \"smtp.example.org\"\npassword = \"p\"\nfrom = \"a@b\"\n");
+        assert!(Config::parse(&toml).is_err(), "only password");
+    }
+
+    /// Spec: §5.7.2 `[smtp]` – `security = "none"` is only allowed for
+    /// localhost or private-network relays.
+    #[test]
+    fn smtp_security_none_only_for_local_relays() {
+        // Localhost and private networks are accepted.
+        for host in ["127.0.0.1", "localhost", "::1", "10.0.0.1", "192.168.1.1", "172.16.0.1", "mail.local", "relay.internal"] {
+            let toml = format!("{BASE}[smtp]\nhost = \"{host}\"\nsecurity = \"none\"\nfrom = \"a@b\"\n");
+            assert!(Config::parse(&toml).is_ok(), "{host} must be allowed");
+        }
+        // Public host names are rejected.
+        for host in ["smtp.example.org", "mail.google.com", "8.8.8.8"] {
+            let toml = format!("{BASE}[smtp]\nhost = \"{host}\"\nsecurity = \"none\"\nfrom = \"a@b\"\n");
+            assert!(Config::parse(&toml).is_err(), "{host} must be rejected");
+        }
+    }
+
+    /// Spec: §5.7.2 `[smtp]` – host and from must not be empty.
+    #[test]
+    fn smtp_host_and_from_required() {
+        let toml = format!("{BASE}[smtp]\nhost = \"\"\nfrom = \"a@b\"\n");
+        assert!(Config::parse(&toml).is_err(), "empty host");
+        let toml = format!("{BASE}[smtp]\nhost = \"smtp.example.org\"\nfrom = \"\"\n");
+        assert!(Config::parse(&toml).is_err(), "empty from");
+    }
+
+    /// Spec: §5.7.2 `[smtp]` – custom port is honoured.
+    #[test]
+    fn smtp_custom_port() {
+        let toml = format!("{BASE}[smtp]\nhost = \"smtp.example.org\"\nport = 465\nsecurity = \"tls\"\nfrom = \"a@b\"\n");
+        let config = Config::parse(&toml).unwrap();
+        let smtp = config.smtp.as_ref().unwrap();
+        assert_eq!(smtp.port, 465);
+        assert_eq!(smtp.security, SmtpSecurity::Tls);
     }
 }
