@@ -1,6 +1,6 @@
 # 0018 – Conventional Commits, release automation with release-plz, no registry publishing yet
 
-- Status: Accepted
+- Status: Accepted; the release App (tag creation by release-plz) is superseded by [ADR 0021](0021-release-image-from-release-binaries.md) – admins tag by hand
 - Date: 2026-12-13
 - Spec: §5.7.5
 

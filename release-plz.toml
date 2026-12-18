@@ -4,9 +4,9 @@
 # Flow: every push to `main` updates one release PR ("chore: release vX.Y.Z")
 # with the next version in Cargo.toml/Cargo.lock and a new CHANGELOG.md
 # section, both derived from the Conventional Commit titles since the last
-# tag. Merging that PR makes `release-plz release` create the tag `vX.Y.Z`,
-# which starts `.github/workflows/release.yml` (binaries, GitHub Release,
-# container image).
+# tag. An admin merges that PR and pushes the tag `vX.Y.Z` by hand, which
+# starts `.github/workflows/release.yml` (binaries, GitHub Release,
+# container image). release-plz never creates tags here (ADR 0021).
 
 [workspace]
 # Versions come from git tags `v*`, not from a cargo registry. Nothing is
@@ -16,10 +16,10 @@
 # `publish = false` removed from Cargo.toml.
 git_only = true
 git_tag_name = "v{{ version }}"
-# release.yml creates the GitHub Release with the binaries; release-plz only
-# creates the tag.
+# release.yml creates the GitHub Release with the binaries; the admin
+# creates the tag (`release-plz release` is not run).
 git_release_enable = false
-# Release only when the release PR is merged, never on an ordinary push.
+# Kept for a local `release-plz release`: only after a release PR.
 release_always = false
 # Pre-1.0 rule of Cargo SemVer, kept on purpose: a breaking change (`!`)
 # bumps 0.x to 0.(x+1).0, everything else bumps the patch version.

@@ -17,6 +17,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Started by release-plz.yml for the release PR: that PR is opened with
+  # GITHUB_TOKEN, whose events start no workflows, so its required checks
+  # would never run. `workflow_dispatch` is the exception GitHub allows; the
+  # check runs attach to the branch's head commit and so count for the PR.
+  # Runs on `ubuntu-latest` with the read-only token like a pull request.
+  workflow_dispatch:
 
 permissions:
   contents: read
