@@ -230,6 +230,25 @@ impl RateLimiter {
     }
 }
 
+/// The key under which a client IP is rate-limited: IPv4 addresses as they
+/// are, IPv6 addresses by their /64 prefix. A single IPv6 subscriber or
+/// server usually holds a whole /64, so per-address keys would let one
+/// client rotate addresses and never hit a limit.
+///
+/// Spec: §5.11.2, §5.12
+pub fn ip_bucket(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let prefix = u128::from(v6) & !((1u128 << 64) - 1);
+                IpAddr::V6(std::net::Ipv6Addr::from(prefix))
+            }
+        },
+    }
+}
+
 /// The client IP of a request: the peer address, or – only when the peer is
 /// in `trusted_proxies` – the last untrusted address of `X-Forwarded-For`
 /// (behind Caddy the peer is `127.0.0.1`). Without a `ConnectInfo`
@@ -388,6 +407,19 @@ mod tests {
         let later = now + Duration::from_secs(3600);
         limiter.maybe_sweep(later);
         assert!(limiter.inbox_by_ip.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ip_bucket_groups_ipv6_by_64_prefix() {
+        let a: IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2:bbbb::9".parse().unwrap();
+        let c: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        assert_eq!(ip_bucket(a), ip_bucket(b), "same /64, same bucket");
+        assert_ne!(ip_bucket(a), ip_bucket(c), "other /64, other bucket");
+        let v4: IpAddr = "192.0.2.7".parse().unwrap();
+        assert_eq!(ip_bucket(v4), v4);
+        let mapped: IpAddr = "::ffff:192.0.2.7".parse().unwrap();
+        assert_eq!(ip_bucket(mapped), v4, "IPv4-mapped counts as IPv4");
     }
 
     #[test]

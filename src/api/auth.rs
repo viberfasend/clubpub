@@ -83,6 +83,14 @@ pub struct AddressRateLimit {
     hits: Mutex<HashMap<String, VecDeque<Instant>>>,
 }
 
+/// Most keys an [`AddressRateLimit`] holds. The keys are chosen by clients
+/// (addresses, IPs), so without a cap the map is a memory-exhaustion
+/// vector; when it is full after a sweep, new keys are refused (`429`)
+/// rather than stored – failing closed.
+///
+/// Spec: §5.11.2, §5.12
+pub const RATE_LIMIT_MAX_KEYS: usize = 100_000;
+
 impl AddressRateLimit {
     /// Records one request for `key` and returns `Some(seconds to wait)`
     /// when the limit is reached → `429 rate_limited` with `Retry-After`
@@ -92,8 +100,20 @@ impl AddressRateLimit {
     pub fn record_and_check(&self, key: &str, limit: usize, window: Duration) -> Option<u64> {
         let now = Instant::now();
         let Ok(mut hits) = self.hits.lock() else {
-            return None;
+            // A poisoned lock fails closed: no unlimited requests.
+            return Some(window.as_secs().max(1));
         };
+        if !hits.contains_key(key) && hits.len() >= RATE_LIMIT_MAX_KEYS {
+            // Sweep keys whose whole window has passed, then refuse new
+            // keys if the map is still full.
+            hits.retain(|_, times| {
+                times.retain(|t| now.saturating_duration_since(*t) <= window);
+                !times.is_empty()
+            });
+            if hits.len() >= RATE_LIMIT_MAX_KEYS {
+                return Some(window.as_secs().max(1));
+            }
+        }
         let times = hits.entry(key.to_owned()).or_default();
         times.push_back(now);
         times.retain(|t| now.saturating_duration_since(*t) <= window);
@@ -170,6 +190,7 @@ impl LoginLockout {
     /// Spec: §5.11.2
     pub fn ip_locked(&self, ip: std::net::IpAddr) -> Option<Duration> {
         let now = Instant::now();
+        self.maybe_sweep(now);
         Self::locked_for_ip(&self.by_ip, ip, now)
     }
 
@@ -311,17 +332,20 @@ pub async fn me_of(data: &FedData, account: &Account) -> ApiResult<Me> {
     request_body = LoginInput,
     responses((status = 200, body = Me), (status = 401, description = "invalid credentials", body = serde_json::Value), (status = 403, description = "email not verified", body = serde_json::Value), (status = 429, description = "locked out", body = serde_json::Value))
 )]
-pub async fn login(
-    data: FedData,
-    peer: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
-    req: Request<Body>,
-) -> ApiResult<Response> {
+pub async fn login(data: FedData, req: Request<Body>) -> ApiResult<Response> {
+    // Client IP as for every other limit (§5.12): behind the reverse proxy
+    // the peer is the proxy, so the last untrusted `X-Forwarded-For` entry
+    // from a `[limits] trusted_proxies` peer is used. With the bare peer
+    // address all clients would share one lockout bucket, and six failures
+    // from anyone would lock everybody out.
+    let ip = crate::ratelimit::client_ip(
+        req.headers(),
+        req.extensions(),
+        &data.config.limits.trusted_proxies,
+    );
+    let ip = crate::ratelimit::ip_bucket(ip);
     let input: LoginInput = crate::api::parse_json(req).await?;
-    let email_key = hex_sha256(input.email.to_lowercase().as_bytes());
-    // Client IP: the peer address (ConnectInfo), loopback without it (tests).
-    let ip = peer
-        .map(|p| p.0.ip())
-        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    let email_key = hex_sha256(input.email.trim().to_lowercase().as_bytes());
     if let Some(secs) = data.login_lockout.email_locked(&email_key) {
         return Err(ApiError::RateLimited(Some(secs.as_secs())));
     }
@@ -371,6 +395,17 @@ pub async fn login(
         return Err(ApiError::InvalidCredentials);
     };
     data.login_lockout.reset(&email_key);
+    // §5.11.2: re-hash on login when the Argon2 parameters changed. Best
+    // effort – a failure here must not fail a correct login.
+    if accounts::needs_rehash(&account.pw_hash) {
+        if let Ok(new_hash) = accounts::hash_password(&input.password).await {
+            if let Err(err) =
+                accounts::upgrade_hash(&data.db, account.id, &account.pw_hash, &new_hash).await
+            {
+                tracing::warn!(%err, "password re-hash failed");
+            }
+        }
+    }
     if account.email_verified_at.is_none() {
         // Checked only after the password is correct (§5.10.5).
         return Err(ApiError::EmailNotVerified);
@@ -1167,7 +1202,7 @@ pub async fn register(
         &data.config.limits.trusted_proxies,
     );
     if let Some(secs) = data.registration_attempts.record_and_check(
-        &ip.to_string(),
+        &crate::ratelimit::ip_bucket(ip).to_string(),
         REGISTRATIONS_LIMIT,
         REGISTRATIONS_WINDOW,
     ) {
@@ -1187,62 +1222,17 @@ pub async fn register(
             }),
         ));
     }
-    // Already registered email (§5.10.5): nothing stored, M-12 to that
-    // address (§5.11.7), same answer.
-    let email = input.email.as_deref().unwrap_or("").trim().to_lowercase();
-    if !email.is_empty()
-        && crate::db::accounts::find_account_by_email(&data.db, &email)
-            .await
-            .map_err(|_| ApiError::Internal)?
-            .is_some()
-    {
-        let reset_link = data.config.web_forgot_password_url();
-        let p = crate::mail::MailParams {
-            reset_link: &reset_link,
-            ..crate::mail::params_of(&data, |_| ())
-        };
-        let mail = crate::mail::render(data.config.locale(), crate::mail::MailId::M12, &email, &p);
-        crate::mail::queue_m12(&data, &mail)
-            .await
-            .map_err(|_| ApiError::Internal)?;
-        return Ok((
-            StatusCode::CREATED,
-            Json(RegisterOutput {
-                status: "pending".to_owned(),
-            }),
-        ));
-    }
-    // §5.11.1 step 2: at most 50 verified pending clubs.
-    let pending_verified = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM actor
-         JOIN account ON account.actor_id = actor.id
-         WHERE actor.kind = 'group' AND actor.status = 'pending'
-           AND account.email_verified_at IS NOT NULL",
-    )
-    .fetch_one(&data.db)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    if pending_verified >= PENDING_LIMIT {
-        return Err(ApiError::PendingLimitReached);
-    }
-    // Validation (§5.10.6 field codes) before anything is stored.
+    // Validation (§5.10.6 field codes) before anything is read or stored.
+    // It never depends on whether the email exists, so a `422` reveals
+    // nothing about registered addresses (§5.11.2).
     let fields = validate_registration(&data.config, &input);
     if !fields.is_empty() {
         return Err(ApiError::ValidationFailed(fields));
     }
+    let email = input.email.as_deref().unwrap_or("").trim().to_lowercase();
     let name = input.name.as_deref().unwrap_or("").trim().to_owned();
     let slug = validate_slug_shape(&data.config, input.slug.as_deref().unwrap_or(""))
         .map_err(|code| ApiError::validation("slug", code))?;
-    // Slug unique across every status (§5.3): pending and active are
-    // obvious; a rejected slug is reserved until 30 days after rejection,
-    // a deleted one never reused.
-    if crate::db::actors::find_actor_by_slug(&data.db, &slug)
-        .await
-        .map_err(|_| ApiError::Internal)?
-        .is_some()
-    {
-        return Err(ApiError::validation("slug", "slug_taken"));
-    }
     let legal_form = input.legal_form.as_deref().unwrap_or("");
     let register_nr = input
         .register_nr
@@ -1290,12 +1280,18 @@ pub async fn register(
     let declaration_version = input.declaration_version.clone().unwrap_or_default();
     let terms_version = input.terms_version.clone().unwrap_or_default();
 
-    // Key pair for HTTP Signatures (§5.3, §5.5) [Conv]; hashing in
-    // `spawn_blocking` (§5.11.2).
-    let keys = crate::federation::actors::generate_keypair().map_err(|_| ApiError::Internal)?;
-    let hash = crate::db::accounts::hash_password(password)
-        .await
+    // Key pair for HTTP Signatures (§5.3, §5.5) [Conv] and the Argon2id
+    // hash, both CPU-bound and off the async threads (§5.11.2). They run for
+    // every valid request – also when the email turns out to be registered –
+    // so the response time does not reveal registered addresses (§5.11.2).
+    let (keys, hash) = tokio::join!(
+        tokio::task::spawn_blocking(crate::federation::actors::generate_keypair),
+        crate::db::accounts::hash_password(password),
+    );
+    let keys = keys
+        .map_err(|_| ApiError::Internal)?
         .map_err(|_| ApiError::Internal)?;
+    let hash = hash.map_err(|_| ApiError::Internal)?;
     let new_club = crate::db::actors::NewClub {
         slug: &slug,
         name: &name,
@@ -1313,11 +1309,69 @@ pub async fn register(
         lon,
         keys: &keys,
     };
-    // Club + account + verification token + M-01 in one transaction
-    // (§5.11.1 step 1, ADR 0019).
+    // Every check that depends on stored data runs inside one write
+    // transaction (`BEGIN IMMEDIATE` serialises writers), so two concurrent
+    // registrations cannot both pass the slug, email or pending-limit check
+    // (§5.3 unique slug, §5.11.1 step 2).
     let mut tx = crate::db::begin_write(&data.db)
         .await
         .map_err(|_| ApiError::Internal)?;
+    // Slug unique across every status (§5.3): pending and active are
+    // obvious; a rejected slug is reserved until 30 days after rejection,
+    // a deleted one never reused.
+    let slug_taken: Option<i64> = sqlx::query_scalar("SELECT id FROM actor WHERE slug = ?")
+        .bind(&slug)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    if slug_taken.is_some() {
+        return Err(ApiError::validation("slug", "slug_taken"));
+    }
+    // §5.11.1 step 2: at most 50 verified pending clubs.
+    let pending_verified = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM actor
+         JOIN account ON account.actor_id = actor.id
+         WHERE actor.kind = 'group' AND actor.status = 'pending'
+           AND account.email_verified_at IS NOT NULL",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    if pending_verified >= PENDING_LIMIT {
+        return Err(ApiError::PendingLimitReached);
+    }
+    // Already registered email (§5.10.5): nothing stored, M-12 to that
+    // address (§5.11.7, at most one per 24 h), the same `201`. Checked last,
+    // after every other outcome is decided, so no other answer depends on it.
+    let email_known: Option<i64> = sqlx::query_scalar("SELECT id FROM account WHERE email = ?")
+        .bind(&email)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    if email_known.is_some() {
+        let recent = crate::mail::m12_recent(&mut *tx, &email)
+            .await
+            .map_err(|_| ApiError::Internal)?;
+        if !recent {
+            let reset_link = data.config.web_forgot_password_url();
+            let p = crate::mail::MailParams {
+                reset_link: &reset_link,
+                ..crate::mail::params_of(&data, |_| ())
+            };
+            let mail =
+                crate::mail::render(data.config.locale(), crate::mail::MailId::M12, &email, &p);
+            queue_mail_in_tx(&data, &mut tx, &mail).await?;
+        }
+        tx.commit().await.map_err(|_| ApiError::Internal)?;
+        return Ok((
+            StatusCode::CREATED,
+            Json(RegisterOutput {
+                status: "pending".to_owned(),
+            }),
+        ));
+    }
+    // Club + account + verification token + M-01 in the same transaction
+    // (§5.11.1 step 1, ADR 0019).
     let club = crate::db::actors::insert_club(&mut *tx, &data.config, &new_club)
         .await
         .map_err(|_| ApiError::Internal)?;

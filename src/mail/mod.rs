@@ -388,7 +388,10 @@ pub async fn queue(data: &FedData, mail: &OutgoingMail) -> crate::Result<()> {
 /// survives a restart (ADR 0019).
 ///
 /// Spec: §5.11.7
-pub async fn m12_recent(pool: &sqlx::SqlitePool, address: &str) -> Result<bool, sqlx::Error> {
+pub async fn m12_recent(
+    executor: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
+    address: &str,
+) -> Result<bool, sqlx::Error> {
     let day_ago = (chrono::Utc::now() - chrono::Duration::hours(24))
         .format("%Y-%m-%dT%H:%M:%SZ")
         .to_string();
@@ -401,7 +404,7 @@ pub async fn m12_recent(pool: &sqlx::SqlitePool, address: &str) -> Result<bool, 
     .bind(&day_ago)
     .bind(address.to_lowercase())
     .bind(&day_ago)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
     Ok(recent.is_some())
 }

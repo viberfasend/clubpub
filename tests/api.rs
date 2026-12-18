@@ -1198,3 +1198,146 @@ async fn admin_approve_and_reject_errors() {
             .unwrap();
     assert_eq!(actions, vec![("reject".to_owned(),)]);
 }
+
+/// Registration never reveals whether an email is registered (§5.11.2):
+/// field validation runs before the email is looked up, so invalid input
+/// gets the same `422` for a known and an unknown address, and a slug that
+/// is taken gets `slug_taken` for both.
+#[tokio::test]
+async fn register_answers_do_not_depend_on_known_email() {
+    let app = common::app().await;
+    let version = declaration_version_of(&app).await;
+    let club_id = app.insert_club("tv-da", "TV Da", "active").await;
+    app.insert_account(
+        Some(club_id),
+        "known@da.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+
+    for (peer, email) in [
+        ("192.0.2.1", "known@da.example"),
+        ("192.0.2.2", "unknown@da.example"),
+    ] {
+        let mut body = registration("tv-neu", email, &version);
+        body["category"] = serde_json::json!("no-such-category");
+        let r = register_from(&app, peer, None, body).await;
+        assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY, "{email}");
+        let doc = common::body_json(r).await;
+        assert_eq!(doc["fields"]["category"], "invalid_choice", "{email}");
+
+        let r = register_from(&app, peer, None, registration("tv-da", email, &version)).await;
+        assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY, "{email}");
+        let doc = common::body_json(r).await;
+        assert_eq!(doc["fields"]["slug"], "slug_taken", "{email}");
+    }
+    assert!(
+        app.pending_mails().await.is_empty(),
+        "no M-12 for refused input"
+    );
+}
+
+/// Concurrent registrations of the same slug: exactly one wins, the others
+/// get `slug_taken` – never a `500` from the unique index (§5.3).
+#[tokio::test]
+async fn register_concurrent_same_slug_one_wins() {
+    let app = std::sync::Arc::new(common::app().await);
+    let version = declaration_version_of(&app).await;
+    let mut tasks = Vec::new();
+    for i in 0..3 {
+        let app = app.clone();
+        let body = registration("tv-race", &format!("race{i}@example.org"), &version);
+        tasks.push(tokio::spawn(async move {
+            register_from(&app, &format!("192.0.2.{}", i + 1), None, body)
+                .await
+                .status()
+        }));
+    }
+    let mut statuses = Vec::new();
+    for t in tasks {
+        statuses.push(t.await.unwrap());
+    }
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|s| **s == StatusCode::CREATED)
+            .count(),
+        1,
+        "{statuses:?}"
+    );
+    assert!(
+        statuses
+            .iter()
+            .all(|s| *s == StatusCode::CREATED || *s == StatusCode::UNPROCESSABLE_ENTITY),
+        "{statuses:?}"
+    );
+}
+
+/// Sends a login from `peer`, optionally with `X-Forwarded-For`.
+async fn login_from(
+    app: &common::TestApp,
+    peer: &str,
+    xff: Option<&str>,
+    email: &str,
+    password: &str,
+) -> axum::http::Response<axum::body::Body> {
+    let mut builder = axum::http::Request::post("/api/v1/auth/login")
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .header(axum::http::header::ORIGIN, app.state.config.web_base_url());
+    if let Some(xff) = xff {
+        builder = builder.header("x-forwarded-for", xff);
+    }
+    let body = serde_json::json!({"email": email, "password": password});
+    let mut req = builder
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(
+            peer.parse().unwrap(),
+            8080,
+        )));
+    app.request(req).await
+}
+
+/// The per-IP login lockout (§5.11.2) counts the client IP behind a trusted
+/// proxy (§5.12): failures of one client must not lock out another client
+/// behind the same reverse proxy.
+#[tokio::test]
+async fn login_ip_lockout_uses_client_ip_behind_trusted_proxy() {
+    let app = common::app().await;
+    let club_id = app.insert_club("tv-ok", "TV Ok", "active").await;
+    app.insert_account(Some(club_id), "ok@example.org", "s3cure!Enough#2027", false)
+        .await;
+    // Client A fails with many different addresses → A's IP is locked.
+    for i in 0..6 {
+        let r = login_from(
+            &app,
+            "127.0.0.1",
+            Some("203.0.113.1"),
+            &format!("nobody{i}@example.org"),
+            "wrong-password-123",
+        )
+        .await;
+        assert_ne!(r.status(), StatusCode::OK);
+    }
+    let r = login_from(
+        &app,
+        "127.0.0.1",
+        Some("203.0.113.1"),
+        "ok@example.org",
+        "s3cure!Enough#2027",
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS, "A is locked");
+    // Client B behind the same proxy logs in normally.
+    let r = login_from(
+        &app,
+        "127.0.0.1",
+        Some("203.0.113.2"),
+        "ok@example.org",
+        "s3cure!Enough#2027",
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK, "B is not locked by A");
+}

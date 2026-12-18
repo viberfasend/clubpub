@@ -29,6 +29,21 @@ pub const ARGON2_T_COST: u32 = 1;
 /// Spec: §5.11.2
 pub const ARGON2_P_COST: u32 = 1;
 
+/// Most Argon2 computations (hash or verify) running at once. Each one
+/// needs 46 MiB and a full core (§5.11.2); without a cap a flood of logins
+/// or registrations from many addresses – which per-IP limits do not stop –
+/// exhausts memory and starves every other request. Further callers wait
+/// for a permit.
+///
+/// Spec: §5.11.2, §5.12
+fn argon2_permits() -> &'static tokio::sync::Semaphore {
+    static PERMITS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    PERMITS.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        tokio::sync::Semaphore::new(cores.clamp(1, 4))
+    })
+}
+
 /// Argon2 instance with the §5.11.2 parameters.
 fn argon2() -> Result<Argon2<'static>, argon2::Error> {
     let params = Params::new(ARGON2_M_KIB, ARGON2_T_COST, ARGON2_P_COST, None)?;
@@ -88,6 +103,26 @@ const PASSWORD_BLOCKLIST: [&str; 16] = [
     "clubpubclubpub",
 ];
 
+/// Common passwords of at least 12 characters (§5.11.2 blocklist): the
+/// entries of the SecLists `Pwdb_top-1000000` list (MIT, see
+/// `common-passwords.LICENSE`) that are 12–128 printable ASCII characters,
+/// lowercased, sorted and deduplicated (about 30 000). Shorter entries are
+/// already refused by the minimum length.
+///
+/// Spec: §5.11.2
+const COMMON_PASSWORDS: &str = include_str!("common-passwords.txt");
+
+/// Whether a lowercased password is on the common-password list, as it is
+/// or with trailing digits and symbols removed (`…2024!`).
+///
+/// Spec: §5.11.2
+fn is_common_password(lower: &str) -> bool {
+    static LIST: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    let list = LIST.get_or_init(|| COMMON_PASSWORDS.lines().collect());
+    let stem = lower.trim_end_matches(|c: char| !c.is_alphabetic());
+    list.binary_search(&lower).is_ok() || (stem != lower && list.binary_search(&stem).is_ok())
+}
+
 /// Validates a password: 12–128 characters, not on the blocklist, not
 /// containing the club name, slug or email (§5.11.2). Returns the §5.10.6
 /// field code.
@@ -107,7 +142,7 @@ pub fn validate_password(
         return Err("password_too_long");
     }
     let lower = password.to_lowercase();
-    if PASSWORD_BLOCKLIST.iter().any(|b| lower.contains(b)) {
+    if PASSWORD_BLOCKLIST.iter().any(|b| lower.contains(b)) || is_common_password(&lower) {
         return Err("password_blocked");
     }
     for personal in [club_name, slug, email].into_iter().flatten() {
@@ -126,6 +161,10 @@ pub fn validate_password(
 /// Spec: §5.11.2
 pub async fn hash_password(password: &str) -> crate::Result<String> {
     let password = password.to_owned();
+    let _permit = argon2_permits()
+        .acquire()
+        .await
+        .map_err(|err| crate::Error::Internal(err.into()))?;
     let joined = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
         let argon2 = argon2()?;
         Ok(argon2.hash_password(password.as_bytes())?.to_string())
@@ -138,13 +177,16 @@ pub async fn hash_password(password: &str) -> crate::Result<String> {
 }
 
 /// Verifies a password against a PHC hash in `spawn_blocking`; the Argon2
-/// parameters are taken from the hash itself, so a parameter change triggers
-/// a rehash on the next login (§5.11.2).
+/// parameters are taken from the hash itself, so old hashes keep working
+/// and [`needs_rehash`] decides whether login re-hashes (§5.11.2).
 ///
 /// Spec: §5.11.2
 pub async fn verify_password(password: &str, phc: &str) -> bool {
     let password = password.to_owned();
     let phc = phc.to_owned();
+    let Ok(_permit) = argon2_permits().acquire().await else {
+        return false;
+    };
     tokio::task::spawn_blocking(move || {
         let parsed = match PasswordHash::new(&phc) {
             Ok(parsed) => parsed,
@@ -156,6 +198,53 @@ pub async fn verify_password(password: &str, phc: &str) -> bool {
     })
     .await
     .unwrap_or(false)
+}
+
+/// Whether a stored PHC hash was made with other parameters than the
+/// current ones (algorithm, version, m, t, p of §5.11.2) – then it is
+/// re-hashed after the next successful login. Unparsable hashes count as
+/// outdated.
+///
+/// Spec: §5.11.2
+pub fn needs_rehash(phc: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(phc) else {
+        return true;
+    };
+    if parsed.algorithm != Algorithm::Argon2id.ident() {
+        return true;
+    }
+    if parsed.version != Some(Version::V0x13.into()) {
+        return true;
+    }
+    match Params::try_from(&parsed) {
+        Ok(params) => {
+            params.m_cost() != ARGON2_M_KIB
+                || params.t_cost() != ARGON2_T_COST
+                || params.p_cost() != ARGON2_P_COST
+        }
+        Err(_) => true,
+    }
+}
+
+/// Replaces an outdated password hash after a successful login (§5.11.2:
+/// re-hashed on login when parameters change). Sessions stay – the password
+/// itself did not change. Only replaces `old_hash`, so a password change
+/// that happened in between is never overwritten.
+///
+/// Spec: §5.11.2
+pub async fn upgrade_hash(
+    pool: &SqlitePool,
+    account_id: i64,
+    old_hash: &str,
+    new_hash: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE account SET pw_hash = ? WHERE id = ? AND pw_hash = ?")
+        .bind(new_hash)
+        .bind(account_id)
+        .bind(old_hash)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// A fixed dummy PHC hash (of a random constant) verified against for unknown
@@ -429,6 +518,28 @@ mod tests {
             validate_password("password1234567", None, None, None),
             Err("password_blocked")
         );
+        // Common passwords of the embedded list (§5.11.2), in any case and
+        // with trailing digits or symbols appended.
+        assert_eq!(
+            validate_password("Iloveyou1123", None, None, None),
+            Err("password_blocked")
+        );
+        let entry = COMMON_PASSWORDS
+            .lines()
+            .find(|l| l.chars().all(|c| c.is_ascii_lowercase()))
+            .unwrap();
+        assert_eq!(
+            validate_password(&format!("{}2027!", entry.to_uppercase()), None, None, None),
+            Err("password_blocked")
+        );
+        // The list is sorted, deduplicated and holds only 12–128 printable
+        // ASCII characters, as the binary search and the policy assume.
+        let lines: Vec<&str> = COMMON_PASSWORDS.lines().collect();
+        assert!(lines.len() > 20_000);
+        assert!(lines.windows(2).all(|w| w[0] < w[1]));
+        assert!(lines.iter().all(|l| (12..=128).contains(&l.len())
+            && l.bytes()
+                .all(|b| (0x21..0x7f).contains(&b) && !b.is_ascii_uppercase())));
         // Club name contained → blocked.
         assert_eq!(
             validate_password("TV Musterdorf 2027!", Some("tv musterdorf"), None, None),
@@ -462,5 +573,18 @@ mod tests {
         assert!(verify_password("s3cure!Enough#2027", &hash).await);
         assert!(!verify_password("wrong-password", &hash).await);
         assert!(!verify_password("x", "not a hash").await);
+        // Current parameters: no rehash; other parameters: rehash (§5.11.2).
+        assert!(!needs_rehash(&hash));
+        let weak = Argon2::new(
+            Algorithm::Argon2id,
+            Version::V0x13,
+            Params::new(19456, 2, 1, None).unwrap(),
+        )
+        .hash_password(b"s3cure!Enough#2027")
+        .unwrap()
+        .to_string();
+        assert!(needs_rehash(&weak));
+        assert!(verify_password("s3cure!Enough#2027", &weak).await);
+        assert!(needs_rehash("not a hash"));
     }
 }

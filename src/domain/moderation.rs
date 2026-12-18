@@ -248,14 +248,17 @@ pub async fn approve_club(
         .map_err(DomainError::internal)?;
     let updated = sqlx::query_as::<_, Actor>(
         "UPDATE actor SET status = 'active', approved_at = COALESCE(approved_at, ?), updated_at = ?
-         WHERE id = ? RETURNING *",
+         WHERE id = ? AND status = 'pending' RETURNING *",
     )
     .bind(now_str())
     .bind(now_str())
     .bind(club.id)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(DomainError::internal)?;
+    .map_err(DomainError::internal)?
+    // A concurrent approve or reject won the race (the check above ran
+    // outside the transaction): nothing changes, no second mail.
+    .ok_or(DomainError::InvalidState)?;
     // M-03 to the club's address (§5.11.7), same transaction (ADR 0019).
     let account = sqlx::query_scalar::<_, String>("SELECT email FROM account WHERE actor_id = ?")
         .bind(club.id)
@@ -314,17 +317,31 @@ pub async fn reject_club(
     if club.status != "pending" {
         return Err(DomainError::InvalidState); // only pending → rejected (§5.11.1)
     }
-    // Reactions and inbox items of a pending club (none can exist, it was
-    // never public) are cleaned anyway, like in `delete_club` (§5.13.2).
-    crate::db::reactions::remove_for_club(&data.db, &data.config.base_url(), club.id)
-        .await
-        .map_err(DomainError::internal)?;
-    crate::db::inbox_items::delete_for_club(&data.db, club.id)
-        .await
-        .map_err(DomainError::internal)?;
     let mut tx = crate::db::begin_write(&data.db)
         .await
         .map_err(DomainError::internal)?;
+    // The state change comes first and only from `pending` (the check above
+    // ran outside the transaction): a concurrent approve or reject makes this
+    // a no-op, so an approved club is never purged and no second M-04 goes
+    // out. The personal data on the actor row (address, register data,
+    // website, coordinates) is cleared now; the row itself only keeps the
+    // slug reserved (§5.3) until the retention job removes it.
+    let changed = sqlx::query(
+        "UPDATE actor SET status = 'rejected', status_reason = ?, updated_at = ?,
+             street = NULL, postal_code = NULL, locality = NULL, lat = NULL, lon = NULL,
+             register_nr = NULL, register_court = NULL, website = NULL
+         WHERE id = ? AND status = 'pending'",
+    )
+    .bind(reason)
+    .bind(now_str())
+    .bind(club.id)
+    .execute(&mut *tx)
+    .await
+    .map_err(DomainError::internal)?
+    .rows_affected();
+    if changed == 0 {
+        return Err(DomainError::InvalidState);
+    }
     // M-04 with the reason (§5.11.7) before the account purge – the
     // address goes with the account (ADR 0019).
     let account = sqlx::query_scalar::<_, String>("SELECT email FROM account WHERE actor_id = ?")
@@ -372,16 +389,15 @@ pub async fn reject_club(
         .execute(&mut *tx)
         .await
         .map_err(DomainError::internal)?;
-    sqlx::query(
-        "UPDATE actor SET status = 'rejected', status_reason = ?, updated_at = ? WHERE id = ?",
-    )
-    .bind(reason)
-    .bind(now_str())
-    .bind(club.id)
-    .execute(&mut *tx)
-    .await
-    .map_err(DomainError::internal)?;
     tx.commit().await.map_err(DomainError::internal)?;
+    // Reactions and inbox items of a pending club (none can exist, it was
+    // never public) are cleaned anyway, like in `delete_club` (§5.13.2).
+    crate::db::reactions::remove_for_club(&data.db, &data.config.base_url(), club.id)
+        .await
+        .map_err(DomainError::internal)?;
+    crate::db::inbox_items::delete_for_club(&data.db, club.id)
+        .await
+        .map_err(DomainError::internal)?;
     audit::log(
         &data.db,
         actor.map(|a| a.account_id),
