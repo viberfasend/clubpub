@@ -1,6 +1,6 @@
 # ClubPub – Clubs in the Fediverse: Tech Stack and MVP Specification
 
-Last updated: 2026-12-15 · Author: Andreas
+Last updated: 2026-12-18 · Author: Andreas
 
 > This document is the **single source of truth** for ClubPub.
 > Code, tests and ADRs refer to its sections (`§5.5` etc.).
@@ -82,8 +82,11 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-15 | §5.11.7 | Mail sending made concrete and restart-safe: every mail is written to `mail_job` in the same transaction as the change that triggers it; a mail worker beside the delivery worker sends it; retries after 1, 5 and 24 minutes, then the failure is logged without the address and the mail is kept as `pending_mail`; `sent` jobs are purged after 24 h (M-12 throttle survives a restart). |
 | 2026-12-15 | §5.13.2 | Retention of `mail_job` (`sent` 24 h) added; `pending_mail` row covers mails without SMTP and after failed sends. |
 | 2026-12-15 | §5.10.5 | Clarified with the implementation: `POST /auth/verify-email` answers `409 invalid_state` when the new address was taken by another account between the change request and the verification. |
+| 2026-12-16 | §4.1, §5.10.3, §5.11.1 | Registration, email verification and approval (`auth/register`, `admin/clubs/{id}/approve`, `…/reject`, M-02 to M-04, AC-19) built ahead of the MVP (#26). `[instance] registration_open` is no longer forced to `false` in the pilot: it drives NodeInfo `openRegistrations`, `GET /api/v1/instance` and `auth/register` alike; the pilot instance sets it to `false` until the reference UI has registration pages. The registration limit (3 per IP per hour, §5.11.2) uses the client IP of §5.12 (`X-Forwarded-For` from trusted proxies). |
 | 2026-12-15 | §5.7.1 | Shutdown clarified after a bug (the 10 s HTTP limit ran from the start, so the server stopped 10 s after every start): both drain limits start at the signal and run in parallel; a server error without a signal stops the workers too and exits non-zero. |
 | 2026-12-15 | §0.3, §2.2, §5.7.4 | Q-05 decided: the reference UI (`viberfasend/clubpub-web`) is an Astro server-rendered Node application, because §5.10.4 requires every function except the map to work without JavaScript. Caddy proxies non-backend paths to the UI server instead of serving files; `[limits] trusted_proxies` lists Caddy and the UI server; the UI sends `Origin = [web] base_url` on non-GET API calls and serves the PMTiles file. |
+| 2026-12-18 | §5.11.1, §5.11.2 | Authentication hardening after review of #60/#63 (ADR 0020): registration checks ordered so no answer or timing depends on a registered email, data-dependent checks in one write transaction; approve/reject only from `pending` in the transaction; rejection clears the personal data on the actor row at once; login uses the §5.12 client IP; IPv6 limits per /64; limiter maps capped (fail closed); at most 4 concurrent Argon2 hashes; the rehash on login is now done; the common-password blocklist embeds the SecLists list. |
+| 2026-12-18 | §5.11.2, §5.8 AC-20 | Minimum password length raised from 12 to 15 characters (NIST SP 800-63B-4, password as the only factor). Checked when a password is set (registration, change, reset, CLI); existing shorter passwords still log in. The embedded blocklist holds only entries of 15+ characters. |
 
 ### 0.3 Open questions
 
@@ -252,25 +255,28 @@ the pilot leaves parts out, it does not change behaviour.
 | F-03 Announcements | create and delete | – |
 | F-04, F-05 Map data and feeds | complete (§5.9) | – |
 | F-06 Inbox | complete: incoming `Create{Note}` is routed to inbox items (§5.5.2, AC-05) and `Like`/`Announce`/`Undo` are counted (§5.5.1, AC-16) | – |
-| F-07 Accounts | clubs created by the admin with `clubpub club create` (status `active`); login, logout, sessions, CSRF, password change (§5.10.2, §5.11.2); password reset by mail and email change, built ahead of the MVP like AC-15/AC-16, including mail delivery (§5.11.7) and the mails it triggers (M-01, M-05 to M-10, M-12) | self-registration, email verification of registrations, approval flow (§5.11.1, M-02 to M-04) |
-| F-08 Moderation | CLI: `club suspend`, `club unsuspend`, `club delete`, `domain-block add/remove`; behaviour as in §5.11.5 including `Delete{Group}`; audit log entries for these commands; the mails of §5.11.7 (M-05, M-06, M-10) go out with these actions | report form, incoming `Flag` (answered `202` and discarded), admin API for approvals, reports and mail (§5.10.3: `approve`/`reject`, `reports`, `resolve`, `GET /admin/mail`; the other admin endpoints are built ahead of the MVP, issue #30), M-11 |
-| F-10 API | OpenAPI; public endpoints except `POST /reports`; `auth/login`, `auth/logout`, `auth/me`, `auth/password/forgot`, `auth/password/reset`, `auth/verify-email`, `PUT /me/email`; club endpoints for profile, events, announcements, password, inbox; data export; admin endpoints for clubs, domain blocks, hosts and audit log (issue #30, ahead of the MVP) | registration endpoint, admin endpoints for approvals, reports and mail |
+| F-07 Accounts | clubs created by the admin with `clubpub club create` (status `active`); login, logout, sessions, CSRF, password change (§5.10.2, §5.11.2); password reset by mail and email change, built ahead of the MVP like AC-15/AC-16, including mail delivery (§5.11.7) and the mails it triggers (M-01, M-05 to M-10, M-12); self-registration, email verification of registrations and the approval flow (§5.11.1, M-02 to M-04, AC-19), also built ahead of the MVP ([#26](https://github.com/viberfasend/clubpub/issues/26)) | – |
+| F-08 Moderation | CLI: `club suspend`, `club unsuspend`, `club delete`, `domain-block add/remove`; behaviour as in §5.11.5 including `Delete{Group}`; audit log entries for these commands; the mails of §5.11.7 (M-05, M-06, M-10) go out with these actions | report form, incoming `Flag` (answered `202` and discarded), admin API for reports and mail (§5.10.3: `reports`, `resolve`, `GET /admin/mail`; the other admin endpoints, including `approve`/`reject`, are built ahead of the MVP, issues #30 and #26), M-11 |
+| F-10 API | OpenAPI; public endpoints except `POST /reports`; `auth/register` (ahead of the MVP, #26), `auth/login`, `auth/logout`, `auth/me`, `auth/password/forgot`, `auth/password/reset`, `auth/verify-email`, `PUT /me/email`; club endpoints for profile, events, announcements, password, inbox; data export; admin endpoints for clubs (including `approve`/`reject`, #26), domain blocks, hosts and audit log (issue #30, ahead of the MVP) | admin endpoints for reports and mail |
 | Security and operations | §5.12 complete (SSRF, rate limits, clock); subcommands, backup, `[legal]`, terms of use, retention jobs, install guide, container image, startup order (§5.7) | – |
 | Reference UI | map and list, club page, event page, announcement page, login, club area (profile with map picker, events, announcements, password), `/impressum`, `/datenschutz`, `/nutzungsregeln` | registration, password reset, inbox view, report form, admin pages |
 
 **Configuration in the pilot:** `[smtp]` is honoured (without it, mails are
 stored as `pending_mail`, §5.11.1) and `[instance] registration_open` is
-forced to `false` (NodeInfo `openRegistrations: false`, `auth/register` not
-routed).
+honoured like everywhere else: it drives NodeInfo `openRegistrations`,
+`registration_open` in `GET /api/v1/instance` and whether `auth/register`
+answers (`403 registration_closed` when `false`, §5.11.1). The reference UI
+has no registration pages in the pilot, so the pilot instance sets
+`registration_open = false` until they exist.
 
 **Pilot acceptance:** AC-01 to AC-04, AC-06 to AC-14, AC-17, AC-18, AC-20 (login
 part: Argon2id, uniform failures, lockout), AC-21 to AC-25, AC-26, AC-27 (via
 CLI), AC-28 (via CLI and via the admin API, without the report part), AC-30,
-AC-31 (partly – the registration and report triggers follow in the MVP), and
+AC-31 (partly – the report trigger follows in the MVP), and
 the interoperability protocol §5.8.1 steps 1 to 10. Host health (AC-15),
 reactions (AC-16), inbox items (AC-05), content sanitizing (AC-25) and the
-mail part of AC-31 were deferred to the MVP and are built ahead of it.
-Deferred: AC-19, AC-29 (registration, reports).
+mail part of AC-31 were deferred to the MVP and are built ahead of it, as is
+registration with approval (AC-19). Deferred: AC-29 (reports).
 
 **Pilot exit:** the interoperability protocol passes on the staging instance,
 at least three clubs have published events for four weeks, and there is no
@@ -1194,7 +1200,7 @@ additionally checked against real Mastodon and Mobilizon (Q-08).
   notified; approval makes it `active` and discoverable; rejection sets
   `rejected`.
 - **AC-20** Passwords are stored as Argon2id PHC strings (m ≥ 19456 KiB);
-  passwords shorter than 12 characters or on the blocklist are refused; a
+  passwords shorter than 15 characters or on the blocklist are refused; a
   login with an unknown email and one with a wrong password give the same
   response; the 6th failed login within 15 minutes gives `429`.
 - **AC-21** The session cookie is `__Host-session` with `HttpOnly`, `Secure`,
@@ -1721,7 +1727,20 @@ Flow:
 3. Approve: status `active`, `approved_at`, mail to the club, audit entry.
    Nothing is federated until the club publishes.
 4. Reject (reason required): status `rejected`, mail with the reason, data
-   purged and slug released after 30 days. Nothing is federated.
+   purged at once (account, sessions, tokens, and the address, register data,
+   website and coordinates on the actor row); the slug stays reserved and is
+   released after 30 days. Nothing is federated.
+
+Approve and reject change the status only from `pending`, inside the
+transaction that queues the mail; a concurrent second decision gets `409
+invalid_state` and sends nothing.
+
+Order of the registration checks, so that no answer depends on whether the
+email is registered (§5.11.2): `registration_open`, IP limit, honeypot, field
+validation (`422`), then – for every valid request – password hashing and key
+generation, then in one write transaction slug taken (`422 slug_taken`),
+pending limit (`429`), and only last the email (registered → M-12, nothing
+stored; otherwise create). The same `201` in both cases.
 
 Without `[smtp]`, every mail is stored in `pending_mail` and shown to the admin
 (`GET /api/v1/admin/mail`), who passes the link on. Password reset without
@@ -1732,9 +1751,16 @@ SMTP: `clubpub admin reset-password`. `registration_open = false` disables
 
 - **Passwords:** Argon2id, m = 47104 KiB (46 MiB), t = 1, p = 1 (OWASP), PHC
   string, re-hashed on login when parameters change; hashing in
-  `spawn_blocking`. Length 12–128 characters, no composition rules, no expiry,
-  blocklist of common passwords plus club name, slug and email. Unknown
-  emails are checked against a dummy hash (same time).
+  `spawn_blocking`, at most 4 hashes at once (fewer on smaller machines;
+  further requests wait), so a flood cannot exhaust memory or CPU. Length
+  15–128 characters (NIST SP 800-63B-4: 15 when the password is the only
+  factor; existing shorter passwords keep working until they are changed),
+  no composition rules, no expiry, blocklist of common
+  passwords plus club name, slug and email. The blocklist embeds the
+  SecLists `Pwdb_top-1000000` entries of 15–128 printable ASCII characters
+  (MIT, about 5 000), matched case-insensitively as given and without
+  trailing digits and symbols, plus a few local entries matched as
+  substrings. Unknown emails are checked against a dummy hash (same time).
 - **Sessions:** random 256-bit value in cookie `__Host-session` (`HttpOnly;
   Secure; SameSite=Lax; Path=/`), only its SHA-256 in `session`. Idle timeout
   8 h, absolute 30 days; admin 2 h idle, 12 h absolute. New session on login;
@@ -1744,7 +1770,11 @@ SMTP: `clubpub admin reset-password`. `registration_open = false` disables
   account exists; the 6th failure within 15 min gives `429` for 15 min, the
   same for known and unknown addresses. Additionally per IP in memory. A
   successful login resets the counter. Registration 3 per IP per hour,
-  reports 5 per IP per hour, reset requests 3 per address per hour.
+  reports 5 per IP per hour, reset requests 3 per address per hour. Every
+  per-IP limit uses the client IP of §5.12 (`X-Forwarded-For` only from
+  `trusted_proxies`); IPv6 addresses count per /64 prefix. Each in-memory
+  limiter holds at most 100 000 keys; when it is full after removing
+  expired keys, new keys get `429` (fail closed).
 - **Tokens:** 256-bit random, stored hashed in `token`, single use; reset
   valid 1 h, verification 24 h. Responses of login, registration, email change
 and password reset never reveal whether an email exists.

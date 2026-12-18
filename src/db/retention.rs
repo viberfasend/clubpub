@@ -1,9 +1,11 @@
 //! Daily retention job (§5.13.2): sessions until expiry, received
 //! activities and inbox queue 7 days, delivery jobs `done` 24 h / `failed`
 //! 7 days, tombstones 90 days, remote actors 30 days after `last_used_at`,
-//! idle `host_health` rows 30 days, audit log 1 year. Runs daily in the server process.
+//! idle `host_health` rows 30 days, audit log 1 year, unverified
+//! registrations 3 days, rejected registrations (slug release) 30 days.
+//! Runs daily in the server process.
 //!
-//! Spec: §5.13.2, §5.7.1
+//! Spec: §5.13.2, §5.11.1, §5.7.1
 
 use sqlx::SqlitePool;
 use std::time::Duration;
@@ -63,6 +65,27 @@ pub async fn cleanup(pool: &SqlitePool) -> anyhow::Result<()> {
         .execute(pool)
         .await?;
     crate::db::tokens::purge_expired(pool).await?;
+    // Unverified registrations are deleted after 3 days (§5.11.1 step 2):
+    // the pending actor row with its account, sessions and tokens
+    // (cascades). A verified pending club waits for the admin and stays.
+    sqlx::query(
+        "DELETE FROM actor WHERE kind = 'group' AND status = 'pending' AND created_at < ?
+         AND NOT EXISTS (
+             SELECT 1 FROM account
+             WHERE account.actor_id = actor.id AND account.email_verified_at IS NOT NULL
+         )",
+    )
+    .bind(days_ago(3))
+    .execute(pool)
+    .await?;
+    // A rejected registration is purged at rejection (§5.11.1 step 4); the
+    // slug is released 30 days after the rejection (§5.3 Slugs).
+    sqlx::query(
+        "DELETE FROM actor WHERE kind = 'group' AND status = 'rejected' AND updated_at < ?",
+    )
+    .bind(days_ago(30))
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -126,6 +149,57 @@ mod tests {
             .await
             .unwrap();
 
+        // Unverified registrations are deleted after 3 days, verified
+        // pending clubs stay until the admin decides (§5.11.1 step 2).
+        for (slug, age_days, verified) in [
+            ("unverified-old", 4, false),
+            ("unverified-new", 1, false),
+            ("verified-old", 4, true),
+        ] {
+            sqlx::query(
+                "INSERT INTO actor (kind, slug, ap_id, name, status, private_key_pem, public_key_pem, created_at)
+                 VALUES ('group', ?, ?, 'x', 'pending', 'k', 'K', ?)",
+            )
+            .bind(slug)
+            .bind(format!("https://vereine.example/v/{slug}"))
+            .bind(days_ago(age_days))
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO account (actor_id, email, pw_hash, email_verified_at)
+                 VALUES ((SELECT id FROM actor WHERE slug = ?), ?, 'x', ?)",
+            )
+            .bind(slug)
+            .bind(format!("{slug}@example.org"))
+            .bind(if verified {
+                Some("2026-01-01T00:00:00Z".to_owned())
+            } else {
+                None
+            })
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // A rejected registration's slug is released 30 days after the
+        // rejection (§5.3 Slugs).
+        sqlx::query(
+            "INSERT INTO actor (kind, slug, ap_id, name, status, status_reason, private_key_pem, public_key_pem, updated_at)
+             VALUES ('group', 'rejected-old', 'https://vereine.example/v/rejected-old', 'x', 'rejected', 'r', 'k', 'K', ?)",
+        )
+        .bind(days_ago(31))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO actor (kind, slug, ap_id, name, status, status_reason, private_key_pem, public_key_pem, updated_at)
+             VALUES ('group', 'rejected-new', 'https://vereine.example/v/rejected-new', 'x', 'rejected', 'r', 'k', 'K', ?)",
+        )
+        .bind(days_ago(29))
+        .execute(&pool)
+        .await
+        .unwrap();
+
         cleanup(&pool).await.unwrap();
 
         let (sessions,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM session")
@@ -149,5 +223,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(audit, 0, "1-year retention on audit_log");
+        let (purged,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM actor WHERE slug = 'unverified-old'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(purged, 0, "unverified registration deleted after 3 days");
+        for (slug, why) in [
+            ("unverified-new", "kept before 3 days"),
+            ("verified-old", "verified pending club stays (§5.11.1)"),
+            ("rejected-new", "rejected slug kept 30 days (§5.3)"),
+        ] {
+            let (kept,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM actor WHERE slug = ?")
+                .bind(slug)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(kept, 1, "{why}");
+        }
+        let (rejected,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM actor WHERE slug = 'rejected-old'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rejected, 0, "rejected slug released after 30 days");
     }
 }

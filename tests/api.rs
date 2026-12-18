@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use common::DOMAIN;
 
 /// `GET /api/v1/instance` – metadata incl. language, declaration from the
-/// locale, `registration_open: false` in the pilot (§4.1).
+/// locale, `registration_open` from `[instance]` (§5.10.5).
 ///
 /// Spec: §5.10.3, §5.10.5, §4.1
 #[tokio::test]
@@ -24,8 +24,8 @@ async fn instance_endpoint() {
     assert_eq!(doc["region"], "Saarland");
     assert_eq!(doc["bbox"][0], 6.35);
     assert_eq!(
-        doc["registration_open"], false,
-        "pilot forces closed (§4.1)"
+        doc["registration_open"], true,
+        "registration is built (#26); the value follows [instance] (§5.10.5)"
     );
     assert_eq!(doc["smtp_enabled"], false);
     assert!(doc["declaration"]["version"].as_str().unwrap().len() == 12);
@@ -595,4 +595,749 @@ async fn admin_login_and_failed_admin_login_write_audit_entries() {
         .await
         .unwrap();
     assert_eq!(n, 2, "only the two admin entries exist");
+}
+
+// ---------------------------------------------------------------------------
+// Registration (§5.11.1, #26)
+// ---------------------------------------------------------------------------
+
+/// The current self-declaration version (§5.10.5: the UI sends back what
+/// `GET /api/v1/instance` shows).
+async fn declaration_version_of(app: &common::TestApp) -> String {
+    let doc = common::body_json(app.get("/api/v1/instance").await).await;
+    doc["declaration"]["version"].as_str().unwrap().to_owned()
+}
+
+/// A valid registration payload (§5.10.5).
+fn registration(slug: &str, email: &str, declaration_version: &str) -> serde_json::Value {
+    serde_json::json!({
+        "name": "TV Testdorf",
+        "slug": slug,
+        "legal_form": "registered",
+        "register_nr": "1234",
+        "register_court": "Saarbrücken",
+        "category": "sports",
+        "address": {"street": "Musterstraße 1", "postal_code": "66111", "locality": "Saarbrücken"},
+        "email": email,
+        "password": "s3cure!Enough#2027",
+        "declaration_accepted": true,
+        "declaration_version": declaration_version,
+        "terms_version": "",
+        "website_url": "",
+    })
+}
+
+#[tokio::test]
+async fn register_validates_fields_and_honeypot() {
+    let app = common::app().await;
+    let version = declaration_version_of(&app).await;
+
+    // Honeypot filled → 201, but nothing stored and no mail (§5.10.5).
+    let mut honeypot = registration("tv-honig", "honig@example.org", &version);
+    honeypot["website_url"] = "https://spam.example".into();
+    let response = app.post_json("/api/v1/auth/register", honeypot).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let stored: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM actor WHERE slug = 'tv-honig'")
+        .fetch_optional(&app.state.db)
+        .await
+        .unwrap();
+    assert!(stored.is_none(), "honeypot: nothing stored");
+    assert!(app.pending_mails().await.is_empty(), "honeypot: no mail");
+
+    // Field errors of §5.10.6, dotted for nested fields; outside-region
+    // postal codes are flagged, not refused (§5.11.1).
+    let mut bad = registration("TV", "vorstand@bad.example", &version);
+    bad["slug"] = "TV".into();
+    bad["legal_form"] = "ev".into();
+    bad["category"] = "nope".into();
+    bad["address"]["street"] = "".into();
+    bad["website"] = "http://example.org".into();
+    bad["location"] = serde_json::json!({"lat": 49.2});
+    bad["declaration_accepted"] = false.into();
+    bad["declaration_version"] = "stale".into();
+    bad["password"] = "short".into();
+    let response = app.post_json("/api/v1/auth/register", bad).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = common::body_json(response).await;
+    assert_eq!(body["error"], "validation_failed");
+    for (field, code) in [
+        ("slug", "invalid_format"),
+        ("legal_form", "invalid_choice"),
+        ("category", "invalid_choice"),
+        ("address.street", "required"),
+        ("website", "must_be_https"),
+        ("location", "incomplete_location"),
+        ("declaration_accepted", "must_be_true"),
+        ("declaration_version", "outdated"),
+        ("password", "password_too_short"),
+    ] {
+        assert_eq!(body["fields"][field], code, "field {field}");
+    }
+
+    // A slug that only differs in case is normalised, a reserved one is
+    // refused (§5.3); an unknown field → 400 unknown_field (§5.10.1).
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            serde_json::json!({"website_url": "", "extra": true}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(common::body_json(response).await["error"], "unknown_field");
+}
+
+#[tokio::test]
+async fn register_slug_rules() {
+    let app = common::app().await;
+    let version = declaration_version_of(&app).await;
+
+    // Reserved slug (§5.3: `register` among the fixed list).
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            registration("register", "a@example.org", &version),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        common::body_json(response).await["fields"]["slug"],
+        "slug_reserved"
+    );
+
+    // Uppercase is normalised to lowercase and stored.
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            registration("TV-Gross", "gross@example.org", &version),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let (slug,): (String,) = sqlx::query_as("SELECT slug FROM actor WHERE slug = 'tv-gross'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(slug, "tv-gross");
+}
+
+#[tokio::test]
+async fn register_duplicate_email_sends_m12_and_stores_nothing() {
+    let app = common::app().await;
+    let version = declaration_version_of(&app).await;
+    let club_id = app.insert_club("tv-da", "TV Da", "active").await;
+    app.insert_account(
+        Some(club_id),
+        "vorstand@da.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+
+    // Same address (case-insensitive) → 201 like any registration, but
+    // nothing is stored and M-12 goes to that address (§5.10.5, §5.11.7).
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            registration("tv-neu", "VORSTAND@da.example", &version),
+        )
+        .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::CREATED,
+        "does not reveal the registration"
+    );
+    let stored: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM actor WHERE slug = 'tv-neu'")
+        .fetch_optional(&app.state.db)
+        .await
+        .unwrap();
+    assert!(stored.is_none());
+    let rows = app.pending_mails().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, "m12");
+    assert_eq!(rows[0].to_address, "vorstand@da.example");
+
+    // At most one M-12 per address per 24 h (§5.11.7).
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            registration("tv-neu2", "vorstand@da.example", &version),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(app.pending_mails().await.len(), 1, "M-12 throttled");
+}
+
+#[tokio::test]
+async fn register_closed_gives_403() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::base_config(dir.path());
+    config.instance.registration_open = false;
+    let app = common::app_with_config(config).await;
+    let version = declaration_version_of(&app).await;
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            registration("tv-zu", "zu@example.org", &version),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        common::body_json(response).await["error"],
+        "registration_closed"
+    );
+}
+
+#[tokio::test]
+async fn register_rate_limit_3_per_ip_per_hour() {
+    let app = common::app().await;
+    let version = declaration_version_of(&app).await;
+    for i in 0..3 {
+        let response = app
+            .post_json(
+                "/api/v1/auth/register",
+                registration(&format!("tv-r{i}"), &format!("r{i}@example.org"), &version),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+    }
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            registration("tv-r4", "r4@example.org", &version),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        response.headers().contains_key("retry-after"),
+        "429 carries Retry-After (§5.10.6)"
+    );
+    let body = common::body_json(response).await;
+    assert_eq!(body["error"], "rate_limited");
+}
+
+#[tokio::test]
+async fn register_pending_limit_50_verified_pending_clubs() {
+    let app = common::app().await;
+    // 50 *verified* pending clubs, inserted directly (§5.11.1 step 2).
+    let keys = common::test_keypair();
+    for i in 0..50 {
+        let slug = format!("voll-{i:03}");
+        let club = clubpub::db::actors::NewClub {
+            slug: &slug,
+            name: "Voll example",
+            status: "pending",
+            summary: None,
+            category: Some("other"),
+            legal_form: None,
+            register_nr: None,
+            register_court: None,
+            website: None,
+            street: None,
+            postal_code: None,
+            locality: None,
+            lat: None,
+            lon: None,
+            keys: &keys,
+        };
+        let actor_id = app.insert_club_full(&club).await;
+        app.insert_account(
+            Some(actor_id),
+            &format!("voll{i}@example.org"),
+            "s3cure!Enough#2027",
+            false,
+        )
+        .await;
+    }
+    let version = declaration_version_of(&app).await;
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            registration("tv-51", "r51@example.org", &version),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(response.headers().contains_key("retry-after"));
+    let body = common::body_json(response).await;
+    assert_eq!(body["error"], "pending_limit_reached");
+}
+
+#[tokio::test]
+async fn register_requires_password_email_and_register_data() {
+    let app = common::app().await;
+    let version = declaration_version_of(&app).await;
+
+    // Missing password, name and address; malformed email; `registered`
+    // without register number and court → one 422 with every field code
+    // (§5.11.1, §5.10.6). A missing password is `required`, never an empty
+    // password (§5.11.2).
+    let mut bad = registration("tv-leer", "kein-punkt@localhost", &version);
+    let obj = bad.as_object_mut().unwrap();
+    for field in [
+        "password",
+        "name",
+        "address",
+        "register_nr",
+        "register_court",
+    ] {
+        obj.remove(field);
+    }
+    let response = app.post_json("/api/v1/auth/register", bad).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = common::body_json(response).await;
+    for (field, code) in [
+        ("password", "required"),
+        ("name", "required"),
+        ("email", "invalid_format"),
+        ("register_nr", "required"),
+        ("register_court", "required"),
+        ("address.street", "required"),
+        ("address.postal_code", "required"),
+        ("address.locality", "required"),
+    ] {
+        assert_eq!(body["fields"][field], code, "field {field}");
+    }
+
+    // Club name longer than 100 characters (§5.11.1).
+    let mut long = registration("tv-lang", "lang@example.org", &version);
+    long["name"] = "x".repeat(101).into();
+    let response = app.post_json("/api/v1/auth/register", long).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        common::body_json(response).await["fields"]["name"],
+        "too_long"
+    );
+
+    let (actors,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM actor WHERE slug IN ('tv-leer', 'tv-lang')")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(actors, 0, "nothing stored on validation errors");
+    assert!(app.pending_mails().await.is_empty(), "no mail");
+}
+
+/// The password blocklist covers the club name, slug and email (§5.11.2).
+#[tokio::test]
+async fn register_password_must_not_contain_slug() {
+    let app = common::app().await;
+    let version = declaration_version_of(&app).await;
+    let mut input = registration("tv-blockiert", "b@example.org", &version);
+    input["password"] = "Qz7-tv-blockiert-Xw".into();
+    let response = app.post_json("/api/v1/auth/register", input).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        common::body_json(response).await["fields"]["password"],
+        "password_blocked"
+    );
+}
+
+/// With terms configured, a stale `terms_version` is `outdated`; the
+/// current one is accepted and stored with the account (§5.11.1, §5.13).
+#[tokio::test]
+async fn register_checks_terms_version_when_terms_are_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::base_config(dir.path());
+    config.legal = Some(clubpub::config::LegalConfig {
+        operator_name: "Musterverein e.V.".to_owned(),
+        operator_address: "Musterstr. 1, 66111 Saarbrücken".to_owned(),
+        operator_email: "admin@vereine.example".to_owned(),
+        operator_representative: String::new(),
+        terms_path: Some("terms.md".into()),
+        declaration_path: None,
+    });
+    std::fs::write(dir.path().join("terms.md"), "# Nutzungsregeln\nDemo\n").unwrap();
+    let app = common::app_with_config(config).await;
+    let instance = common::body_json(app.get("/api/v1/instance").await).await;
+    let declaration_version = instance["declaration"]["version"].as_str().unwrap();
+    let terms_version = instance["legal"]["terms_version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let stale = registration("tv-alt", "alt@example.org", declaration_version);
+    let response = app.post_json("/api/v1/auth/register", stale).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        common::body_json(response).await["fields"]["terms_version"],
+        "outdated"
+    );
+
+    let mut current = registration("tv-neu", "neu@example.org", declaration_version);
+    current["terms_version"] = terms_version.clone().into();
+    let response = app.post_json("/api/v1/auth/register", current).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let (stored_terms, stored_declaration): (String, String) = sqlx::query_as(
+        "SELECT terms_version, declaration_version FROM account WHERE email = 'neu@example.org'",
+    )
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(stored_terms, terms_version);
+    assert_eq!(stored_declaration, declaration_version);
+}
+
+/// A slug in use by a club of any status is `slug_taken` (§5.3); nothing
+/// is stored and no mail goes out.
+#[tokio::test]
+async fn register_slug_taken_by_existing_club() {
+    let app = common::app().await;
+    let version = declaration_version_of(&app).await;
+    for (slug, status) in [("tv-aktiv", "active"), ("tv-geloescht", "deleted")] {
+        app.insert_club(slug, "TV", status).await;
+        let response = app
+            .post_json(
+                "/api/v1/auth/register",
+                registration(slug, &format!("{slug}@example.org"), &version),
+            )
+            .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{slug}"
+        );
+        assert_eq!(
+            common::body_json(response).await["fields"]["slug"],
+            "slug_taken",
+            "{slug}"
+        );
+    }
+    let (accounts,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM account")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(accounts, 0);
+    assert!(app.pending_mails().await.is_empty());
+}
+
+/// `POST /api/v1/auth/register` from `peer`, optionally with an
+/// `X-Forwarded-For` header (as the reverse proxy sends it).
+async fn register_from(
+    app: &common::TestApp,
+    peer: &str,
+    xff: Option<&str>,
+    body: serde_json::Value,
+) -> axum::http::Response<axum::body::Body> {
+    let mut builder = axum::http::Request::post("/api/v1/auth/register")
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .header(axum::http::header::ORIGIN, app.state.config.web_base_url());
+    if let Some(xff) = xff {
+        builder = builder.header("x-forwarded-for", xff);
+    }
+    let mut req = builder
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(
+            peer.parse().unwrap(),
+            8080,
+        )));
+    app.request(req).await
+}
+
+/// The registration limit (3 per IP per hour, §5.11.2) counts the client
+/// IP: behind a trusted proxy the `X-Forwarded-For` entry (§5.12), so
+/// clients behind the same reverse proxy do not share one bucket; from an
+/// untrusted peer the header is ignored.
+#[tokio::test]
+async fn register_rate_limit_uses_client_ip_behind_trusted_proxy() {
+    let app = common::app().await;
+    let version = declaration_version_of(&app).await;
+    let mut n = 0;
+    let mut next = || {
+        n += 1;
+        registration(
+            &format!("tv-ip{n}"),
+            &format!("ip{n}@example.org"),
+            &version,
+        )
+    };
+
+    // Client A behind the trusted proxy (127.0.0.1 by default).
+    for _ in 0..3 {
+        let r = register_from(&app, "127.0.0.1", Some("203.0.113.1"), next()).await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+    }
+    let r = register_from(&app, "127.0.0.1", Some("203.0.113.1"), next()).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS, "4th from A");
+    // Client B behind the same proxy has its own bucket.
+    let r = register_from(&app, "127.0.0.1", Some("203.0.113.2"), next()).await;
+    assert_eq!(r.status(), StatusCode::CREATED, "B is not limited by A");
+
+    // An untrusted peer cannot dodge the limit with a forged header.
+    for i in 0..3 {
+        let forged = format!("198.51.100.{i}");
+        let r = register_from(&app, "192.0.2.9", Some(&forged), next()).await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+    }
+    let r = register_from(&app, "192.0.2.9", Some("198.51.100.99"), next()).await;
+    assert_eq!(
+        r.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "X-Forwarded-For ignored from an untrusted peer"
+    );
+}
+
+/// Approve/reject outside the §5.11.1 state machine → `409 invalid_state`;
+/// unknown id → `404`; the reason is required and at most 1000 characters
+/// (§5.10.5); a club session gets `403` (AC-23). Errors change nothing.
+#[tokio::test]
+async fn admin_approve_and_reject_errors() {
+    let app = common::app().await;
+    let active = app.insert_club("tv-aktiv", "TV Aktiv", "active").await;
+    let pending = app.insert_club("tv-wartet", "TV Wartet", "pending").await;
+    app.insert_account(
+        Some(active),
+        "vorstand@aktiv.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+    app.insert_account(None, "admin@vereine.example", "s3cure!Enough#2027", true)
+        .await;
+    let admin = common::TestApp::session_cookie(
+        &app.login("admin@vereine.example", "s3cure!Enough#2027")
+            .await,
+    )
+    .expect("admin cookie");
+    let club = common::TestApp::session_cookie(
+        &app.login("vorstand@aktiv.example", "s3cure!Enough#2027")
+            .await,
+    )
+    .expect("club cookie");
+    let post = |path: String, cookie: String, body: serde_json::Value| {
+        let app = &app;
+        async move {
+            app.authed_json(axum::http::Method::POST, &path, &cookie, body)
+                .await
+        }
+    };
+    let no_body = serde_json::Value::Null;
+    let reason = serde_json::json!({"reason": "unvollständig"});
+
+    // A club session is not an admin (AC-23).
+    let r = post(
+        format!("/api/v1/admin/clubs/{pending}/approve"),
+        club.clone(),
+        no_body.clone(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(common::body_json(r).await["error"], "forbidden");
+
+    // Unknown id → 404.
+    for action in ["approve", "reject"] {
+        let r = post(
+            format!("/api/v1/admin/clubs/999999/{action}"),
+            admin.clone(),
+            reason.clone(),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{action}");
+    }
+
+    // An active club is neither approved nor rejected again.
+    for (action, body) in [("approve", no_body.clone()), ("reject", reason.clone())] {
+        let r = post(
+            format!("/api/v1/admin/clubs/{active}/{action}"),
+            admin.clone(),
+            body,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::CONFLICT, "{action} active");
+        assert_eq!(common::body_json(r).await["error"], "invalid_state");
+    }
+
+    // Reason too long → 422; the club stays pending.
+    let r = post(
+        format!("/api/v1/admin/clubs/{pending}/reject"),
+        admin.clone(),
+        serde_json::json!({"reason": "x".repeat(1001)}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(common::body_json(r).await["fields"]["reason"], "too_long");
+
+    // Reject, then approving the rejected club → 409.
+    let r = post(
+        format!("/api/v1/admin/clubs/{pending}/reject"),
+        admin.clone(),
+        reason.clone(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = common::body_json(r).await;
+    assert_eq!(body["status"], "rejected");
+    let r = post(
+        format!("/api/v1/admin/clubs/{pending}/approve"),
+        admin.clone(),
+        no_body.clone(),
+    )
+    .await;
+    assert_eq!(
+        r.status(),
+        StatusCode::CONFLICT,
+        "rejected cannot be approved"
+    );
+
+    let statuses: Vec<(String, String)> =
+        sqlx::query_as("SELECT slug, status FROM actor WHERE kind = 'group' ORDER BY slug")
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        statuses,
+        vec![
+            ("tv-aktiv".to_owned(), "active".to_owned()),
+            ("tv-wartet".to_owned(), "rejected".to_owned()),
+        ]
+    );
+    // Only the successful rejection is audited (one entry per action).
+    let actions: Vec<(String,)> =
+        sqlx::query_as("SELECT action FROM audit_log WHERE action IN ('approve', 'reject')")
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(actions, vec![("reject".to_owned(),)]);
+}
+
+/// Registration never reveals whether an email is registered (§5.11.2):
+/// field validation runs before the email is looked up, so invalid input
+/// gets the same `422` for a known and an unknown address, and a slug that
+/// is taken gets `slug_taken` for both.
+#[tokio::test]
+async fn register_answers_do_not_depend_on_known_email() {
+    let app = common::app().await;
+    let version = declaration_version_of(&app).await;
+    let club_id = app.insert_club("tv-da", "TV Da", "active").await;
+    app.insert_account(
+        Some(club_id),
+        "known@da.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+
+    for (peer, email) in [
+        ("192.0.2.1", "known@da.example"),
+        ("192.0.2.2", "unknown@da.example"),
+    ] {
+        let mut body = registration("tv-neu", email, &version);
+        body["category"] = serde_json::json!("no-such-category");
+        let r = register_from(&app, peer, None, body).await;
+        assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY, "{email}");
+        let doc = common::body_json(r).await;
+        assert_eq!(doc["fields"]["category"], "invalid_choice", "{email}");
+
+        let r = register_from(&app, peer, None, registration("tv-da", email, &version)).await;
+        assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY, "{email}");
+        let doc = common::body_json(r).await;
+        assert_eq!(doc["fields"]["slug"], "slug_taken", "{email}");
+    }
+    assert!(
+        app.pending_mails().await.is_empty(),
+        "no M-12 for refused input"
+    );
+}
+
+/// Concurrent registrations of the same slug: exactly one wins, the others
+/// get `slug_taken` – never a `500` from the unique index (§5.3).
+#[tokio::test]
+async fn register_concurrent_same_slug_one_wins() {
+    let app = std::sync::Arc::new(common::app().await);
+    let version = declaration_version_of(&app).await;
+    let mut tasks = Vec::new();
+    for i in 0..3 {
+        let app = app.clone();
+        let body = registration("tv-race", &format!("race{i}@example.org"), &version);
+        tasks.push(tokio::spawn(async move {
+            register_from(&app, &format!("192.0.2.{}", i + 1), None, body)
+                .await
+                .status()
+        }));
+    }
+    let mut statuses = Vec::new();
+    for t in tasks {
+        statuses.push(t.await.unwrap());
+    }
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|s| **s == StatusCode::CREATED)
+            .count(),
+        1,
+        "{statuses:?}"
+    );
+    assert!(
+        statuses
+            .iter()
+            .all(|s| *s == StatusCode::CREATED || *s == StatusCode::UNPROCESSABLE_ENTITY),
+        "{statuses:?}"
+    );
+}
+
+/// Sends a login from `peer`, optionally with `X-Forwarded-For`.
+async fn login_from(
+    app: &common::TestApp,
+    peer: &str,
+    xff: Option<&str>,
+    email: &str,
+    password: &str,
+) -> axum::http::Response<axum::body::Body> {
+    let mut builder = axum::http::Request::post("/api/v1/auth/login")
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .header(axum::http::header::ORIGIN, app.state.config.web_base_url());
+    if let Some(xff) = xff {
+        builder = builder.header("x-forwarded-for", xff);
+    }
+    let body = serde_json::json!({"email": email, "password": password});
+    let mut req = builder
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(
+            peer.parse().unwrap(),
+            8080,
+        )));
+    app.request(req).await
+}
+
+/// The per-IP login lockout (§5.11.2) counts the client IP behind a trusted
+/// proxy (§5.12): failures of one client must not lock out another client
+/// behind the same reverse proxy.
+#[tokio::test]
+async fn login_ip_lockout_uses_client_ip_behind_trusted_proxy() {
+    let app = common::app().await;
+    let club_id = app.insert_club("tv-ok", "TV Ok", "active").await;
+    app.insert_account(Some(club_id), "ok@example.org", "s3cure!Enough#2027", false)
+        .await;
+    // Client A fails with many different addresses → A's IP is locked.
+    for i in 0..6 {
+        let r = login_from(
+            &app,
+            "127.0.0.1",
+            Some("203.0.113.1"),
+            &format!("nobody{i}@example.org"),
+            "wrong-password-123",
+        )
+        .await;
+        assert_ne!(r.status(), StatusCode::OK);
+    }
+    let r = login_from(
+        &app,
+        "127.0.0.1",
+        Some("203.0.113.1"),
+        "ok@example.org",
+        "s3cure!Enough#2027",
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS, "A is locked");
+    // Client B behind the same proxy logs in normally.
+    let r = login_from(
+        &app,
+        "127.0.0.1",
+        Some("203.0.113.2"),
+        "ok@example.org",
+        "s3cure!Enough#2027",
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK, "B is not locked by A");
 }

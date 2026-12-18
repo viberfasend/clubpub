@@ -126,7 +126,9 @@ pub async fn suspend_club(
     if club.status != "active" {
         return Err(DomainError::InvalidState); // only active → suspended (§5.11.5)
     }
-    let mut tx = data.db.begin().await.map_err(DomainError::internal)?;
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(DomainError::internal)?;
     let updated = sqlx::query_as::<_, Actor>(
         "UPDATE actor SET status = 'suspended', status_reason = ?, updated_at = ?
          WHERE id = ? RETURNING *",
@@ -181,7 +183,9 @@ pub async fn unsuspend_club(
     if club.status != "suspended" {
         return Err(DomainError::InvalidState); // only suspended → active (§5.11.5)
     }
-    let mut tx = data.db.begin().await.map_err(DomainError::internal)?;
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(DomainError::internal)?;
     let updated = sqlx::query_as::<_, Actor>(
         "UPDATE actor SET status = 'active', status_reason = NULL, approved_at = COALESCE(approved_at, ?), updated_at = ?
          WHERE id = ? RETURNING *",
@@ -220,6 +224,190 @@ pub async fn unsuspend_club(
     .await
     .map_err(DomainError::internal)?;
     Ok(updated)
+}
+
+/// Approves a pending registration (§5.11.1 step 3): `pending` → `active`
+/// with `approved_at`; the club becomes discoverable everywhere. Nothing is
+/// federated until the club publishes. M-03 (§5.11.7) goes to the club's
+/// address in the same transaction as the status change (ADR 0019). Audit
+/// entry names the acting account (`detail = "api"`) or the CLI
+/// (`detail = "cli"`).
+///
+/// Spec: §5.11.1, §5.10.3, §5.11.7, §5.8 AC-19
+pub async fn approve_club(
+    data: &FedData,
+    slug: &str,
+    actor: Option<ModerationActor>,
+) -> DomainResult<Actor> {
+    let club = club_by_slug(data, slug).await?;
+    if club.status != "pending" {
+        return Err(DomainError::InvalidState); // only pending → active (§5.11.1)
+    }
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(DomainError::internal)?;
+    let updated = sqlx::query_as::<_, Actor>(
+        "UPDATE actor SET status = 'active', approved_at = COALESCE(approved_at, ?), updated_at = ?
+         WHERE id = ? AND status = 'pending' RETURNING *",
+    )
+    .bind(now_str())
+    .bind(now_str())
+    .bind(club.id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(DomainError::internal)?
+    // A concurrent approve or reject won the race (the check above ran
+    // outside the transaction): nothing changes, no second mail.
+    .ok_or(DomainError::InvalidState)?;
+    // M-03 to the club's address (§5.11.7), same transaction (ADR 0019).
+    let account = sqlx::query_scalar::<_, String>("SELECT email FROM account WHERE actor_id = ?")
+        .bind(club.id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(DomainError::internal)?;
+    if let Some(address) = account {
+        let handle = format!("@{}@{}", club.slug, data.config.domain);
+        let club_url = data.config.web_club_url(&club.slug);
+        let login_link = data.config.web_login_url();
+        let p = crate::mail::MailParams {
+            club: &club.name,
+            handle: &handle,
+            club_url: &club_url,
+            login_link: &login_link,
+            ..crate::mail::params_of(data, |_| ())
+        };
+        let mail =
+            crate::mail::render(data.config.locale(), crate::mail::MailId::M03, &address, &p);
+        if crate::mail::smtp_enabled(data) {
+            crate::mail::insert_job(&mut *tx, &mail).await
+        } else {
+            crate::mail::insert_pending(&mut *tx, &mail).await
+        }
+        .map_err(DomainError::internal)?;
+    }
+    tx.commit().await.map_err(DomainError::internal)?;
+    audit::log(
+        &data.db,
+        actor.map(|a| a.account_id),
+        "approve",
+        Some(slug),
+        audit_detail(actor),
+    )
+    .await
+    .map_err(DomainError::internal)?;
+    Ok(updated)
+}
+
+/// Rejects a pending registration (§5.11.1 step 4, reason required):
+/// `pending` → `rejected` with the reason as `status_reason`; M-04
+/// (§5.11.7) with the reason goes to the club's address in the same
+/// transaction; the data (events, notes, followers, account, sessions) is
+/// purged – nothing was ever federated, so no `Delete` is sent. The
+/// `actor` row stays (slug reserved, §5.3) until the retention job releases
+/// it 30 days after the rejection. Audit entry.
+///
+/// Spec: §5.11.1, §5.10.3, §5.11.7, §5.3 Slugs, §5.8 AC-19
+pub async fn reject_club(
+    data: &FedData,
+    slug: &str,
+    reason: &str,
+    actor: Option<ModerationActor>,
+) -> DomainResult<()> {
+    let club = club_by_slug(data, slug).await?;
+    if club.status != "pending" {
+        return Err(DomainError::InvalidState); // only pending → rejected (§5.11.1)
+    }
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(DomainError::internal)?;
+    // The state change comes first and only from `pending` (the check above
+    // ran outside the transaction): a concurrent approve or reject makes this
+    // a no-op, so an approved club is never purged and no second M-04 goes
+    // out. The personal data on the actor row (address, register data,
+    // website, coordinates) is cleared now; the row itself only keeps the
+    // slug reserved (§5.3) until the retention job removes it.
+    let changed = sqlx::query(
+        "UPDATE actor SET status = 'rejected', status_reason = ?, updated_at = ?,
+             street = NULL, postal_code = NULL, locality = NULL, lat = NULL, lon = NULL,
+             register_nr = NULL, register_court = NULL, website = NULL
+         WHERE id = ? AND status = 'pending'",
+    )
+    .bind(reason)
+    .bind(now_str())
+    .bind(club.id)
+    .execute(&mut *tx)
+    .await
+    .map_err(DomainError::internal)?
+    .rows_affected();
+    if changed == 0 {
+        return Err(DomainError::InvalidState);
+    }
+    // M-04 with the reason (§5.11.7) before the account purge – the
+    // address goes with the account (ADR 0019).
+    let account = sqlx::query_scalar::<_, String>("SELECT email FROM account WHERE actor_id = ?")
+        .bind(club.id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(DomainError::internal)?;
+    if let Some(address) = &account {
+        let p = crate::mail::MailParams {
+            club: &club.name,
+            reason,
+            ..crate::mail::params_of(data, |_| ())
+        };
+        let mail = crate::mail::render(data.config.locale(), crate::mail::MailId::M04, address, &p);
+        if crate::mail::smtp_enabled(data) {
+            crate::mail::insert_job(&mut *tx, &mail).await
+        } else {
+            crate::mail::insert_pending(&mut *tx, &mail).await
+        }
+        .map_err(DomainError::internal)?;
+    }
+    // Sessions cascade from account.
+    sqlx::query("DELETE FROM event WHERE actor_id = ?")
+        .bind(club.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(DomainError::internal)?;
+    sqlx::query("DELETE FROM note WHERE actor_id = ?")
+        .bind(club.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(DomainError::internal)?;
+    sqlx::query("DELETE FROM follower WHERE local_actor_id = ?")
+        .bind(club.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(DomainError::internal)?;
+    sqlx::query("DELETE FROM inbox_queue WHERE target_actor_id = ?")
+        .bind(club.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(DomainError::internal)?;
+    sqlx::query("DELETE FROM account WHERE actor_id = ?")
+        .bind(club.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(DomainError::internal)?;
+    tx.commit().await.map_err(DomainError::internal)?;
+    // Reactions and inbox items of a pending club (none can exist, it was
+    // never public) are cleaned anyway, like in `delete_club` (§5.13.2).
+    crate::db::reactions::remove_for_club(&data.db, &data.config.base_url(), club.id)
+        .await
+        .map_err(DomainError::internal)?;
+    crate::db::inbox_items::delete_for_club(&data.db, club.id)
+        .await
+        .map_err(DomainError::internal)?;
+    audit::log(
+        &data.db,
+        actor.map(|a| a.account_id),
+        "reject",
+        Some(slug),
+        audit_detail(actor),
+    )
+    .await
+    .map_err(DomainError::internal)?;
+    Ok(())
 }
 
 /// Deletes a club irreversibly (§5.11.5): `Delete{Group}` with a `Tombstone`
@@ -277,7 +465,9 @@ pub async fn delete_club(
     crate::db::inbox_items::delete_for_club(&data.db, club.id)
         .await
         .map_err(DomainError::internal)?;
-    let mut tx = data.db.begin().await.map_err(DomainError::internal)?;
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(DomainError::internal)?;
     let last_address =
         sqlx::query_scalar::<_, String>("SELECT email FROM account WHERE actor_id = ?")
             .bind(club.id)

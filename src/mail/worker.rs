@@ -151,7 +151,7 @@ pub async fn process_due_jobs(data: &FedData) -> Result<usize, sqlx::Error> {
 ///
 /// Spec: §5.11.7, §5.11.1
 async fn give_up(data: &FedData, job: &MailJob) -> Result<(), sqlx::Error> {
-    let mut tx = data.db.begin().await?;
+    let mut tx = crate::db::begin_write(&data.db).await?;
     sqlx::query("INSERT INTO pending_mail (kind, to_address, subject, body) VALUES (?, ?, ?, ?)")
         .bind(&job.kind)
         .bind(&job.to_address)

@@ -2660,9 +2660,318 @@ async fn ac18_browser_requests_to_e_and_n_are_redirected_to_web_ui() {
 ///
 /// Spec: §5.8 AC-19, §5.11.1
 #[tokio::test]
-#[ignore = "spec §5.8 AC-19 – F-07 registration not built yet"]
 async fn ac19_registration_and_approval_flow() {
-    todo!("write together with the feature (spec §5.11.1)");
+    // Without [smtp] every mail is stored as a pending_mail row (§5.11.1).
+    let app = common::app().await;
+
+    // The UI sends the self-declaration version of GET /api/v1/instance
+    // (§5.10.5); no terms are configured in the test config (§5.13).
+    let instance = common::body_json(app.get("/api/v1/instance").await).await;
+    let declaration_version = instance["declaration"]["version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Registration (§5.11.1 step 1) → 201 {status: "pending"}.
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            serde_json::json!({
+                "name": "TV Neuerdorf",
+                "slug": "tv-neuerdorf",
+                "legal_form": "registered",
+                "register_nr": "1234",
+                "register_court": "Saarbrücken",
+                "category": "sports",
+                "address": {"street": "Musterstraße 1", "postal_code": "66111", "locality": "Saarbrücken"},
+                "email": "vorstand@neuerdorf.example",
+                "password": "s3cure!Enough#2027",
+                "declaration_accepted": true,
+                "declaration_version": declaration_version,
+                "terms_version": "",
+                "website_url": "",
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = common::body_json(response).await;
+    assert_eq!(body["status"], "pending");
+
+    // The pending club is invisible everywhere (AC-19): AS2, WebFinger,
+    // API, feeds.
+    let as2 = app
+        .request(
+            Request::get("/v/tv-neuerdorf")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(as2.status(), StatusCode::NOT_FOUND, "AS2: pending → 404");
+    let webfinger = app
+        .get("/.well-known/webfinger?resource=acct:tv-neuerdorf@vereine.example")
+        .await;
+    assert_eq!(webfinger.status(), StatusCode::NOT_FOUND);
+    let api = app.get("/api/v1/clubs/tv-neuerdorf").await;
+    assert_eq!(api.status(), StatusCode::NOT_FOUND);
+    let list = common::body_json(app.get("/api/v1/clubs").await).await;
+    assert_eq!(
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["slug"] == "tv-neuerdorf")
+            .count(),
+        0,
+        "not in the clubs list"
+    );
+
+    // Login before verification → 403 email_not_verified (§5.10.5).
+    let early = app
+        .login("vorstand@neuerdorf.example", "s3cure!Enough#2027")
+        .await;
+    assert_eq!(early.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        common::body_json(early).await["error"],
+        "email_not_verified"
+    );
+
+    // M-01 to the registration address (§5.11.7), link from [web].
+    let rows = app.pending_mails().await;
+    assert_eq!(rows.len(), 1, "exactly the M-01");
+    assert_eq!(rows[0].kind, "m01");
+    assert_eq!(rows[0].to_address, "vorstand@neuerdorf.example");
+    let link = common::TestApp::first_link(&rows[0].body);
+    assert!(
+        link.starts_with("https://vereine.example/registrieren/bestaetigen?token="),
+        "link from [web] verify_email: {link}"
+    );
+
+    // Verification (§5.11.1 step 2) → 204, then the admin is notified
+    // (M-02) with the club data and the [web] admin_club link.
+    let verify = app
+        .post_json(
+            "/api/v1/auth/verify-email",
+            serde_json::json!({"token": common::TestApp::token_of(link)}),
+        )
+        .await;
+    assert_eq!(verify.status(), StatusCode::NO_CONTENT);
+    let rows = app.pending_mails().await;
+    assert_eq!(rows.len(), 2, "M-02 to the admin");
+    assert_eq!(rows[1].kind, "m02");
+    assert_eq!(rows[1].to_address, "admin@vereine.example");
+    assert_eq!(
+        rows[1].subject,
+        "Vereine im Saarland: Neue Registrierung – TV Neuerdorf"
+    );
+    assert!(rows[1]
+        .body
+        .contains("TV Neuerdorf (tv-neuerdorf), Saarbrücken"));
+    assert!(rows[1]
+        .body
+        .contains("https://vereine.example/admin/vereine/"));
+
+    // The verified pending club can log in and sees its status, but cannot
+    // publish (§5.10.5: pending/rejected → 403 forbidden).
+    let login = app
+        .login("vorstand@neuerdorf.example", "s3cure!Enough#2027")
+        .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let me = common::body_json(login).await;
+    assert_eq!(me["club"]["status"], "pending");
+    let login = app
+        .login("vorstand@neuerdorf.example", "s3cure!Enough#2027")
+        .await;
+    let cookie_value = common::TestApp::session_cookie(&login).expect("session cookie");
+    let create = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/events",
+            &cookie_value,
+            serde_json::json!({"name": "Probe", "start_local": "2027-06-01T19:00"}),
+        )
+        .await;
+    assert_eq!(
+        create.status(),
+        StatusCode::FORBIDDEN,
+        "pending club cannot create events"
+    );
+
+    // Approval (§5.11.1 step 3) by an admin via the API: pending → active.
+    app.insert_account(None, "admin@vereine.example", "s3cure!Enough#2027", true)
+        .await;
+    let admin_cookie = common::TestApp::session_cookie(
+        &app.login("admin@vereine.example", "s3cure!Enough#2027")
+            .await,
+    )
+    .expect("admin cookie");
+    let club_id: i64 = sqlx::query_scalar("SELECT id FROM actor WHERE slug = 'tv-neuerdorf'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let approve = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/admin/clubs/{club_id}/approve"),
+            &admin_cookie,
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(approve.status(), StatusCode::OK);
+    assert_eq!(common::body_json(approve).await["status"], "active");
+    // Approve again → 409 invalid_state (§5.10.5).
+    let again = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/admin/clubs/{club_id}/approve"),
+            &admin_cookie,
+            serde_json::Value::Null,
+        )
+        .await;
+    assert_eq!(again.status(), StatusCode::CONFLICT);
+
+    // The club is now discoverable (AC-19): API and WebFinger.
+    let api = app.get("/api/v1/clubs/tv-neuerdorf").await;
+    assert_eq!(api.status(), StatusCode::OK);
+    let webfinger = app
+        .get("/.well-known/webfinger?resource=acct:tv-neuerdorf@vereine.example")
+        .await;
+    assert_eq!(webfinger.status(), StatusCode::OK);
+    // M-03 to the club with the handle and the [web] links (§5.11.7).
+    let rows = app.pending_mails().await;
+    assert_eq!(rows.len(), 3, "M-03 for the approval");
+    assert_eq!(rows[2].kind, "m03");
+    assert_eq!(rows[2].to_address, "vorstand@neuerdorf.example");
+    assert!(rows[2].body.contains("@tv-neuerdorf@vereine.example"));
+    assert!(rows[2]
+        .body
+        .contains("https://vereine.example/verein/tv-neuerdorf"));
+    assert!(rows[2].body.contains("https://vereine.example/anmelden"));
+
+    // Second registration, rejected (§5.11.1 step 4): postal code outside
+    // the region is flagged in M-02, not refused (§5.11.1).
+    let instance = common::body_json(app.get("/api/v1/instance").await).await;
+    let declaration_version = instance["declaration"]["version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            serde_json::json!({
+                "name": "SV Plagwald",
+                "slug": "sv-plagwald",
+                "legal_form": "unregistered",
+                "category": "sports",
+                "address": {"street": "Waldweg 2", "postal_code": "1234", "locality": "Homburg"},
+                "email": "vorstand@plagwald.example",
+                "password": "s3cure!Enough#2027",
+                "declaration_accepted": true,
+                "declaration_version": declaration_version,
+                "terms_version": "",
+                "website_url": "",
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let m01 = app
+        .pending_mails()
+        .await
+        .into_iter()
+        .find(|mail| mail.kind == "m01" && mail.to_address == "vorstand@plagwald.example")
+        .expect("M-01 for the second registration");
+    let verify = app
+        .post_json(
+            "/api/v1/auth/verify-email",
+            serde_json::json!({"token": common::TestApp::token_of(common::TestApp::first_link(&m01.body))}),
+        )
+        .await;
+    assert_eq!(verify.status(), StatusCode::NO_CONTENT);
+    // M-02 lists the region warning (§5.10.5 flags, §5.11.7 {flags}).
+    let m02 = app
+        .pending_mails()
+        .await
+        .into_iter()
+        .find(|mail| mail.kind == "m02" && mail.body.contains("sv-plagwald"))
+        .expect("M-02 for the second registration");
+    assert!(m02.body.contains("Postleitzahl außerhalb der Region"));
+
+    // Rejection requires a reason (§5.10.5) and sets `rejected`.
+    let club_id: i64 = sqlx::query_scalar("SELECT id FROM actor WHERE slug = 'sv-plagwald'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let no_reason = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/admin/clubs/{club_id}/reject"),
+            &admin_cookie,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(no_reason.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        common::body_json(no_reason).await["fields"]["reason"],
+        "required"
+    );
+    let reject = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/admin/clubs/{club_id}/reject"),
+            &admin_cookie,
+            serde_json::json!({"reason": "unvollständige Angaben"}),
+        )
+        .await;
+    assert_eq!(reject.status(), StatusCode::OK);
+    assert_eq!(common::body_json(reject).await["status"], "rejected");
+
+    // M-04 with the reason (§5.11.7); the data is purged, the account is
+    // gone – the club is invisible again.
+    let rows = app.pending_mails().await;
+    let m04 = rows
+        .iter()
+        .find(|mail| mail.kind == "m04")
+        .expect("M-04 for the rejection");
+    assert_eq!(m04.to_address, "vorstand@plagwald.example");
+    assert!(m04.body.contains("unvollständige Angaben"));
+    let api = app.get("/api/v1/clubs/sv-plagwald").await;
+    assert_eq!(api.status(), StatusCode::NOT_FOUND);
+    let account: Option<(i64,)> =
+        sqlx::query_as("SELECT 1 FROM account WHERE email = 'vorstand@plagwald.example'")
+            .fetch_optional(&app.state.db)
+            .await
+            .unwrap();
+    assert!(account.is_none(), "the account is purged (§5.11.1 step 4)");
+
+    // The slug stays reserved until 30 days after the rejection (§5.3) –
+    // the third registration of the hour (3 per IP per hour, §5.11.2).
+    let instance = common::body_json(app.get("/api/v1/instance").await).await;
+    let declaration_version = instance["declaration"]["version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            serde_json::json!({
+                "name": "SV Plagwald neu",
+                "slug": "sv-plagwald",
+                "legal_form": "unregistered",
+                "category": "sports",
+                "address": {"street": "Waldweg 2", "postal_code": "66423", "locality": "Homburg"},
+                "email": "vorstand@plagwald2.example",
+                "password": "s3cure!Enough#2027",
+                "declaration_accepted": true,
+                "declaration_version": declaration_version,
+                "terms_version": "",
+                "website_url": "",
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = common::body_json(response).await;
+    assert_eq!(body["error"], "validation_failed");
+    assert_eq!(body["fields"]["slug"], "slug_taken");
 }
 
 /// AC-20: Argon2id PHC hashes (m=47104,t=1,p=1), password policy, uniform
@@ -2700,6 +3009,11 @@ async fn ac20_passwords_and_login_rate_limit() {
     // Password policy (§5.11.2): too short, too long, blocklist, personal.
     assert_eq!(
         clubpub::db::accounts::validate_password("short", None, None, None),
+        Err("password_too_short")
+    );
+    // 14 characters: below the minimum of 15 (§5.11.2).
+    assert_eq!(
+        clubpub::db::accounts::validate_password("Gz7#kQ2!vRw9xP", None, None, None),
         Err("password_too_short")
     );
     assert_eq!(

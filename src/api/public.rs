@@ -27,8 +27,7 @@ use sha2::{Digest, Sha256};
 /// `GET /api/v1/instance` – instance metadata (§5.10.3): name,
 /// description, domain, region, `bbox`, `registration_open`, legal data
 /// from `[legal]` (added in phase C), `smtp_enabled`, and the self-declaration
-/// (`{version, text}`; until `[legal] declaration_path` exists, the
-/// built-in text of the instance locale, §5.11.1).
+/// (`{version, text}`, §5.11.1).
 ///
 /// Spec: §5.10.3, §5.10.5, §5.11.1, §5.14
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
@@ -83,14 +82,13 @@ pub fn builtin_declaration(locale: crate::locale::Locale) -> Declaration {
 )]
 pub async fn instance(data: FedData) -> ApiResult<Json<InstancePublic>> {
     let config = &data.config;
-    // Pilot (§4.1): registration is forced closed.
     Ok(Json(InstancePublic {
         name: config.instance.name.clone(),
         description: config.instance.description.clone(),
         domain: config.domain.clone(),
         region: config.instance.region.clone(),
         bbox: config.instance.bbox,
-        registration_open: false,
+        registration_open: config.instance.registration_open,
         language: config.locale().tag().to_owned(),
         timezone: config.instance.timezone.clone(),
         smtp_enabled: config.smtp.is_some(),
