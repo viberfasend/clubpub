@@ -87,6 +87,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-15 | §0.3, §2.2, §5.7.4 | Q-05 decided: the reference UI (`viberfasend/clubpub-web`) is an Astro server-rendered Node application, because §5.10.4 requires every function except the map to work without JavaScript. Caddy proxies non-backend paths to the UI server instead of serving files; `[limits] trusted_proxies` lists Caddy and the UI server; the UI sends `Origin = [web] base_url` on non-GET API calls and serves the PMTiles file. |
 | 2026-12-18 | §5.11.1, §5.11.2 | Authentication hardening after review of #60/#63 (ADR 0020): registration checks ordered so no answer or timing depends on a registered email, data-dependent checks in one write transaction; approve/reject only from `pending` in the transaction; rejection clears the personal data on the actor row at once; login uses the §5.12 client IP; IPv6 limits per /64; limiter maps capped (fail closed); at most 4 concurrent Argon2 hashes; the rehash on login is now done; the common-password blocklist embeds the SecLists list. |
 | 2026-12-18 | §5.11.2, §5.8 AC-20 | Minimum password length raised from 12 to 15 characters (NIST SP 800-63B-4, password as the only factor). Checked when a password is set (registration, change, reset, CLI); existing shorter passwords still log in. The embedded blocklist holds only entries of 15+ characters. |
+| 2026-12-18 | §5.7.5 | Release image built in CI from the release binaries (no build on the server): tags `X.Y.Z`, `X.Y`, `latest` for the highest release, OCI labels, SBOM, provenance and attestations; releases only by admins via the tag ruleset and the environments `release` and `release-tagging` (ADR 0021). |
 
 ### 0.3 Open questions
 
@@ -1116,7 +1117,18 @@ Minimal systemd unit: `User=clubpub`, `ExecStart=/opt/clubpub/clubpub serve
   that names migrations, configuration changes and breaking API changes.
 - **Release artefacts:** static musl binaries for `x86_64` and `aarch64`, a
   container image, and SHA-256 checksums; built by CI from a release tag
-  `vX.Y.Z`. The release notes are the tag's `CHANGELOG.md` section.
+  `vX.Y.Z`. The release notes are the tag's `CHANGELOG.md` section. The
+  image (`ghcr.io/viberfasend/clubpub`, `linux/amd64` and `linux/arm64`) is
+  assembled from the same binaries, tagged `X.Y.Z`, `X.Y` and – for the
+  highest release only – `latest` (the major alone from 1.0 on), carries the
+  OCI version labels, an SBOM and build provenance; binaries and image have
+  GitHub artifact attestations. Operators pull it instead of building
+  (ADR 0021).
+- **Who can release:** only repository admins. Only they may create `v*`
+  tags (tag ruleset; the release App is the only other bypass actor), and
+  the publishing job runs in the environment `release`, which accepts only
+  `v*` tags and needs an admin's approval. The App's key lives in the
+  environment `release-tagging`, limited to `main` (ADR 0021).
 - **Release process (ADR 0018):** commit titles on `main` are Conventional
   Commits (squash merge: the PR title is the commit). The release automation
   (release-plz) keeps a release PR up to date with the next version and a
