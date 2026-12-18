@@ -1108,7 +1108,9 @@ pub async fn change_password(
         .map_err(|_| ApiError::Internal)?;
     // §5.11.7 (ADR 0019): the password change and the M-08 mail are written
     // in one transaction, so a crash can lose neither.
-    let mut tx = data.db.begin().await.map_err(|_| ApiError::Internal)?;
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(|_| ApiError::Internal)?;
     set_password_in_tx(&mut tx, account.id, &hash, Some(&session.id_hash))
         .await
         .map_err(|_| ApiError::Internal)?;
@@ -1233,7 +1235,9 @@ pub async fn change_email(
     }
     // M-01 with a change_email token to the new address (§5.10.5), in one
     // transaction with the token (ADR 0019).
-    let mut tx = data.db.begin().await.map_err(|_| ApiError::Internal)?;
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(|_| ApiError::Internal)?;
     let (token, _) = crate::db::tokens::create_token(
         &mut *tx,
         account.id,

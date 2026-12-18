@@ -154,7 +154,7 @@ pub async fn record_success(
     domain: &str,
     now: &str,
 ) -> Result<bool, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     let previous = sqlx::query_scalar::<_, i64>(
         "SELECT consecutive_failures FROM host_health
          WHERE domain = ? AND (consecutive_failures > 0 OR unavailable_since IS NOT NULL)",

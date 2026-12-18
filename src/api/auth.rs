@@ -682,7 +682,9 @@ pub async fn password_forgot(data: FedData, req: Request<Body>) -> ApiResult<Sta
     {
         // M-07 only for a known address (§5.11.7); the response is the
         // same either way.
-        let mut tx = data.db.begin().await.map_err(|_| ApiError::Internal)?;
+        let mut tx = crate::db::begin_write(&data.db)
+            .await
+            .map_err(|_| ApiError::Internal)?;
         let (token, _) = crate::db::tokens::create_token(
             &mut *tx,
             account.id,
@@ -764,7 +766,9 @@ pub async fn password_reset(data: FedData, req: Request<Body>) -> ApiResult<Stat
     }
     // New password + M-08 (§5.11.7) in one transaction; all sessions are
     // revoked (§5.11.2).
-    let mut tx = data.db.begin().await.map_err(|_| ApiError::Internal)?;
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(|_| ApiError::Internal)?;
     accounts::set_password_in_tx(&mut tx, account.id, &hash, None)
         .await
         .map_err(|_| ApiError::Internal)?;
@@ -842,7 +846,9 @@ pub async fn verify_email(data: FedData, req: Request<Body>) -> ApiResult<Status
         // is notified (M-02, §5.11.7) in the same transaction (ADR 0019) –
         // only for registrations, i.e. accounts with a club.
         let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-        let mut tx = data.db.begin().await.map_err(|_| ApiError::Internal)?;
+        let mut tx = crate::db::begin_write(&data.db)
+            .await
+            .map_err(|_| ApiError::Internal)?;
         sqlx::query(
             "UPDATE account SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?",
         )
@@ -892,7 +898,9 @@ pub async fn verify_email(data: FedData, req: Request<Body>) -> ApiResult<Status
             return Err(ApiError::InvalidState);
         }
     }
-    let mut tx = data.db.begin().await.map_err(|_| ApiError::Internal)?;
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(|_| ApiError::Internal)?;
     sqlx::query("UPDATE account SET email = ? WHERE id = ?")
         .bind(&new_email)
         .bind(account.id)
@@ -1307,7 +1315,9 @@ pub async fn register(
     };
     // Club + account + verification token + M-01 in one transaction
     // (§5.11.1 step 1, ADR 0019).
-    let mut tx = data.db.begin().await.map_err(|_| ApiError::Internal)?;
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(|_| ApiError::Internal)?;
     let club = crate::db::actors::insert_club(&mut *tx, &data.config, &new_club)
         .await
         .map_err(|_| ApiError::Internal)?;

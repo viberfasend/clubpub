@@ -46,6 +46,20 @@ pub async fn connect(path: &Path) -> Result<SqlitePool, sqlx::Error> {
         .await
 }
 
+/// Starts a write transaction with `BEGIN IMMEDIATE`: it takes the write
+/// lock at once and waits for it within the busy timeout. A deferred
+/// `BEGIN` that reads first and writes later fails with `SQLITE_BUSY`
+/// (`database is locked`) without waiting in WAL mode when another
+/// connection – the inbox, delivery or mail worker – commits in between.
+/// Every transaction that writes uses this.
+///
+/// Spec: §2.2 (SQLite in WAL mode)
+pub async fn begin_write(
+    pool: &SqlitePool,
+) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, sqlx::Error> {
+    pool.begin_with("BEGIN IMMEDIATE").await
+}
+
 /// Runs all migrations from `migrations/` (embedded into the binary).
 ///
 /// Spec: §5.3 Data model
