@@ -10,7 +10,10 @@ do not add entries under Unreleased in feature PRs.
 
 ## [Unreleased]
 
-Development towards the pilot (spec §4.1).
+## [0.1.0] - 2026-12-18
+
+First release: the pilot of spec §4.1, plus parts of the MVP built ahead of
+it.
 
 ### Added
 
@@ -21,54 +24,86 @@ Development towards the pilot (spec §4.1).
   a persistent inbound queue.
 - Follow/unfollow with automatic `Accept`; remote actor updates and deletions.
 - Persistent delivery queue with signing, retry schedule over about three
-  days, result classification and SSRF checks of inbox URLs.
-- Events: German date/place line, Mobilizon-compatible `Event` objects,
-  create, update (coalesced), cancel, postpone and delete; `GET /e/{uuid}`.
+  days, result classification and SSRF checks of inbox URLs; delivery host
+  health (unavailable hosts are probed instead of retried, AC-15).
+- Events: date/place line, Mobilizon-compatible `Event` objects, create,
+  update (coalesced), cancel, postpone and delete; `GET /e/{uuid}`.
 - Relay for Mobilizon instances: `Announce` by URI, backfill after a follow,
   relay outbox.
 - Announcements (`Note`) and club profile updates (`Update{Group}`).
-- Map data `/map.geojson`, iCal (`/events.ics`) and RSS (`/events.rss`) feeds, global and per club.
-- `[instance]`, `[web]` and `[limits]` configuration; startup with domain
-  guard, pre-migration backup and migrations.
-- Demo setup with Docker Compose, Caddy and a demo web UI (`demo/`).
+- `Like`/`Announce` counters on own events and notes (AC-16).
+- Club inbox: replies and mentions from the Fediverse as inbox items with
+  sanitized content, and the inbox API (`/api/v1/me/inbox`).
+- Map data `/map.geojson`, iCal (`/events.ics`) and RSS (`/events.rss`)
+  feeds, global and per club.
 - Region- and language-neutral core (ADR 0017): locales `en` and `de`
   selected by `[instance] language`; optional `region`, `country`, `bbox`,
-  `postal_code_pattern`; English `[web]` defaults.
+  `postal_code_pattern`.
 - Abuse protection: rate limits per IP and verified signing domain, DNS
   resolution that refuses private addresses, security response headers.
-- JSON API under `/api/v1`: OpenAPI 3.1 document (`utoipa` 5 + `utoipa-axum`),
-  public instance/categories/clubs/events/notes endpoints, club login with
-  Argon2id password hashing, server-side sessions (`__Host-session` cookie,
-  SHA-256 stored only), login lockout, CSRF checks on state-changing
-  requests, and the club endpoints `/api/v1/me/*` (profile, events, notes,
-  password, data export).
-- CLI (`clubpub`): `serve`, `healthcheck`, `backup` (VACUUM INTO with
-  0600 files, daily/weekly pruning), `admin create`, `club
+- JSON API under `/api/v1` with an OpenAPI 3.1 document: public endpoints,
+  login with server-side sessions (`__Host-session` cookie), CSRF checks,
+  club endpoints `/api/v1/me/*` (profile, events, notes, password, email
+  change, data export).
+- Self-registration with email verification and admin approval or
+  rejection (`POST /api/v1/auth/register`, AC-19); unverified registrations
+  are deleted after 3 days, rejected slugs released after 30 days.
+- Admin API: stats, clubs (approve, reject, suspend, unsuspend, delete),
+  domain blocks, delivery hosts, audit log.
+- Mails M-01 to M-12 in both locales over SMTP (`lettre`), with a durable
+  queue and retries, or stored as pending mails without `[smtp]`; password
+  reset by mail.
+- CLI (`clubpub`): `serve`, `healthcheck`, `backup` (VACUUM INTO with 0600
+  files, daily/weekly pruning), `admin create`, `club
   create|set-password|suspend|unsuspend|delete`, `domain-block
   add|remove|list`; moderation writes `audit_log` entries.
 - `[legal]` configuration with operator data and terms of use
   (`GET /api/v1/terms`); `[backup]` configuration.
-- Graceful shutdown on SIGTERM/SIGINT (HTTP drain 10 s, workers 15 s, WAL
-  checkpoint) and a daily retention job (§5.13.2).
-- Operations: container image with `HEALTHCHECK` via `clubpub healthcheck`,
-  release workflow (musl binaries x86_64/aarch64 + checksums, GHCR
-  multi-arch image), production files in `deploy/` (compose, Caddyfile,
-  config example, backup timer) and the install guide `docs/install.md`.
-- Release process: Conventional Commit PR titles (checked in CI), release
-  PRs and `v*` tags by release-plz, release notes from the tag's
-  `CHANGELOG.md` section (ADR 0018).
+- Graceful shutdown on SIGTERM/SIGINT (both drain limits start at the
+  signal) and a daily retention job (§5.13.2).
+- Operations: production files in `deploy/` (compose, Caddyfile, config
+  example, backup timer) and the install guide `docs/install.md`.
+- Releases: static musl binaries for x86_64 and aarch64 with checksums, and
+  a multi-arch container image `ghcr.io/viberfasend/clubpub:0.1.0`, built in
+  CI from the release binaries, with SBOM, provenance and attestations
+  (ADR 0021). Versions and release notes come from the Conventional Commit
+  PR titles (release-plz, ADR 0018); only admins can release.
+
+### Security
+
+- Passwords: Argon2id, at least 15 characters, checked against an embedded
+  list of common passwords; outdated hashes are re-hashed on login; at most
+  four hashes run at once.
+- Registration and login never reveal whether an email is registered
+  (answers and timing); login lockout per email and per client IP (behind
+  the reverse proxy via `[limits] trusted_proxies`, IPv6 per /64), with
+  bounded in-memory limiters (ADR 0020).
 
 ### Changed
 
-- Feed routes renamed to English: `/map.geojson`, `/events.ics`, `/events.rss`.
+- Feed routes are English: `/map.geojson`, `/events.ics`, `/events.rss`.
 - `legal_form` values are `registered` / `unregistered`.
 - Default `[instance] timezone` is `UTC`, default language `en`.
+- `[instance] registration_open` is honoured (NodeInfo, `GET
+  /api/v1/instance`, `auth/register`); set it to `false` while your web UI
+  has no registration pages.
+- The local demo stack (`demo/`) was removed; the reference UI lives in
+  `viberfasend/clubpub-web`, the demo seed is `examples/demo_seed.rs`.
 
 ### Database migrations
 
 - `20261212000000_initial`, `20261213000000_revision2_actor`,
   `20261214000000_revision3_receive_pipeline`, `20261215000000_revision4_event`,
   `20261216000000_revision5_note`, `20261217000000_revision6_legal_form`,
-  `20261218000000_revision7_accounts`, `20261219000000_revision8_audit_log`.
-- New configuration sections: `[backup]`, `[legal]` (both optional;
-  `[legal] terms_path` required unless `debug = true`).
+  `20261218000000_revision7_accounts`, `20261219000000_revision8_audit_log`,
+  `20261220000000_revision9_host_health`,
+  `20261221000000_revision10_object_reaction`,
+  `20261222000000_revision11_mails`, `20261223000000_revision12_inbox_item`.
+
+### Configuration
+
+- Sections `[instance]`, `[web]`, `[limits]`, `[legal]`, `[backup]` and the
+  optional `[smtp]`; see `deploy/config.example.toml`. `[legal] terms_path`
+  is required unless `debug = true`.
+- `deploy/compose.yml` pulls `ghcr.io/viberfasend/clubpub:${CLUBPUB_VERSION}`;
+  set `CLUBPUB_VERSION=0.1.0` in `.env` next to it.
