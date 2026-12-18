@@ -1,0 +1,118 @@
+# AGENTS.md – Project knowledge for coding agents
+
+For every AI coding agent working on ClubPub (Claude Code, Mistral Vibe,
+Codex, Copilot, …). The **working rules** are in [`CLAUDE.md`](CLAUDE.md) and
+apply to all agents, whatever their name: spec first, then test, then code;
+English in the repository; Conventional Commit PR titles; signed-off commits;
+linear history; never push to `main`; never merge your own PR. This file adds
+the knowledge that is not obvious from the code and is easy to get wrong.
+
+## Where things are
+
+| What | Where |
+|---|---|
+| Single source of truth | `docs/spec.md` (change log §0.2, acceptance criteria §5.8) |
+| Tasks, each with its spec section | `docs/tasks.md` |
+| Architecture decisions | `docs/adr/` (numbered consecutively) |
+| Acceptance tests (`AC-xx` in the name) | `tests/acceptance.rs` |
+| Install guide for operators | `docs/install.md`, `deploy/` |
+| How a release is made | `docs/maintainers/releasing.md` |
+| What reviewers check, security-sensitive code | `docs/maintainers/pr-review.md` |
+| Reference web UI (separate repository) | https://github.com/viberfasend/clubpub-web |
+
+The backend is headless (ADR 0009): it serves no HTML. The web UI is an Astro
+SSR Node server in its own repository; the backend links to it through the
+`[web]` paths in `config.toml`, which must match the UI's routes.
+
+## Before every commit
+
+```sh
+cargo fmt --all
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+## How work is split between agents
+
+Implementation is often done in slices handed to another coding agent (for
+example the Mistral Vibe CLI). The planning agent then:
+
+1. surveys what is open in `docs/tasks.md` and the spec,
+2. writes **one self-contained prompt**: scope, the spec sections to read,
+   the rules from `CLAUDE.md`, which `AC-xx` tests to enable or sharpen, and
+   the PR rules (title, sign-off, branch). PR #53 is a good model for the
+   shape of the result,
+3. raises open spec decisions with the maintainer **before** the hand-off
+   instead of letting the implementing agent decide them,
+4. reviews the resulting PR afterwards.
+
+The planning agent does not start the implementing agent headless itself:
+that agent pushes branches and opens PRs on its own.
+
+## Releases and container images
+
+Full process: `docs/maintainers/releasing.md`, ADR 0018 and ADR 0021. Points
+that trip agents up:
+
+- Do not bump the version or edit `CHANGELOG.md` release sections by hand.
+  release-plz opens a release PR (`chore: release vX.Y.Z`) from the
+  Conventional Commit titles of squash-merged PRs.
+- After the release PR is merged, an admin pushes a signed `vX.Y.Z` tag.
+  `release.yml` builds static musl binaries (x86_64, aarch64), then the job
+  **"GitHub Release and container image" waits** for an admin to approve the
+  `release` environment ("deployment protection rules", *Review deployments*
+  in the run). A run in state `waiting` is normal, not an error. Agents must
+  not approve it unless the maintainer asks explicitly: approving publishes
+  the release and the image, and tags cannot be moved.
+- The image is `ghcr.io/viberfasend/clubpub:X.Y.Z` (also `X.Y` and
+  `latest`), multi-arch (`linux/amd64`, `linux/arm64`). It is assembled from
+  the release binaries by `Dockerfile.release`; nothing is compiled in it.
+- The first push of a new GHCR package may leave it **private**. Anonymous
+  `docker pull` then fails with `denied`; the owner sets the package to
+  public once (Packages → package settings → visibility).
+- `Dockerfile.release` and `Dockerfile` produce the same runtime layout:
+  `scratch`, user `65534:65534`, volume `/data`, `ENTRYPOINT ["/clubpub"]`,
+  `CMD ["/config.toml"]`, built-in `HEALTHCHECK` (no shell in the image).
+  So an installation that built its own image from `Dockerfile` switches to
+  the release image by changing only the `image:` line; config, data volume
+  and commands (`docker compose exec <service> /clubpub backup`, `admin
+  create`, `club create`) stay the same. Keep both files in step.
+- The web UI image is `ghcr.io/viberfasend/clubpub-web:<full commit sha>`
+  (and `:main`), built on every push to `main` of that repository,
+  `linux/amd64` only. Operators should pin the SHA, not `:main`.
+
+## Operating an instance (what to tell operators)
+
+- **Pin versions** in `compose.yml` / `.env` (`CLUBPUB_VERSION=0.1.0`),
+  never run `latest` in production.
+- **Update** = read the release notes (breaking changes, new `config.toml`
+  keys, new `[web]` paths), `clubpub backup`, `docker compose pull`,
+  `docker compose up -d`, check `/healthz` and the restart count after about
+  45 seconds.
+- **Migrations are forward-only.** If one is pending, the backend first writes
+  `backups/pre-migrate-<migration>-<timestamp>.sqlite` (spec §5.7.5).
+  There are no downgrades: going back means the old image *plus* the backup
+  from before the update.
+- **Switching from a self-built image:** the release must be the same commit
+  or newer than the one the running image was built from, for the same
+  reason.
+- **Order when both change:** backend first, check it, then the UI. A newer UI
+  can need a newer backend (for example, the UI's login, password reset and
+  admin pages need the auth hardening of v0.1.0, #64).
+- `config.toml`'s `domain` is permanent: every ActivityPub id contains it and
+  the server refuses to start if it changes.
+- `PUBLIC_ORIGIN` of the UI must equal the public origin exactly, otherwise
+  every form answers 403 (CSRF origin check).
+- Backups contain the actors' private keys: copy them off the server only
+  encrypted, together with `config.toml`.
+
+## Known stale documentation
+
+Fix these in a PR when you touch the area:
+
+- `docs/install.md` §4 says the reference UI "does not ship a container
+  image yet". It does now (`ghcr.io/viberfasend/clubpub-web:<sha>`), so the
+  Compose stack could start it.
+- clubpub-web `docs/deploy.md` still says the login, password, registration
+  and admin pages are not built; they are on its `main` since the S4–S6
+  slices.

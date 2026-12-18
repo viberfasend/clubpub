@@ -1,5 +1,9 @@
 # CLAUDE.md – Working rules for ClubPub
 
+These rules apply to every coding agent. Project knowledge that is easy to get
+wrong (releases, images, operating an instance, multi-agent hand-offs) is in
+[`AGENTS.md`](AGENTS.md).
+
 ## Core rule: spec first, then test, then code
 
 1. **Spec:** `docs/spec.md` is the single source of truth. Every change in
