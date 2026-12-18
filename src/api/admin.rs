@@ -1,6 +1,6 @@
 //! Admin endpoints under `/api/v1/admin/*` (§5.10.3, issue #30): stats,
-//! clubs, domain blocks, hosts and the audit log. The endpoints whose
-//! features do not exist yet – approve/reject (registration, §5.11.1),
+//! clubs, approve/reject (registration, §5.11.1, issue #26), domain blocks,
+//! hosts and the audit log. The endpoints whose features do not exist yet –
 //! reports/resolve (§5.11.5) and mail (§5.11.7) – are not routed (§5.10.3).
 //!
 //! The [`AdminSession`] guard implements AC-23: without a session →
@@ -75,6 +75,7 @@ fn map_domain(err: DomainError) -> ApiError {
         DomainError::NotFound => ApiError::NotFound,
         DomainError::Gone => ApiError::Gone,
         DomainError::Forbidden => ApiError::Forbidden,
+        DomainError::PendingLimitReached => ApiError::PendingLimitReached,
         DomainError::Internal(_) => ApiError::Internal,
     }
 }
@@ -497,6 +498,60 @@ pub async fn unsuspend_club(
     let updated = moderation::unsuspend_club(&data, &club.slug, actor_of(&admin))
         .await
         .map_err(map_domain)?;
+    Ok(Json(admin_club(&data, &updated).await?))
+}
+
+/// `POST /api/v1/admin/clubs/{id}/approve` – approves a registration
+/// (§5.11.1 step 3): `pending` → `active`, `approved_at` set, M-03 to the
+/// club, audit entry; no body (§5.10.5). `409 invalid_state` when the club
+/// is not pending, `404` unknown id.
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.1, §5.11.7, §5.8 AC-19
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/clubs/{id}/approve",
+    params(("id" = String, Path, description = "actor.id")),
+    responses((status = 200, body = AdminClub), (status = 404, description = "not found", body = serde_json::Value), (status = 409, description = "invalid state", body = serde_json::Value))
+)]
+pub async fn approve_club(
+    admin: AdminSession,
+    data: FedData,
+    Path(id): Path<String>,
+) -> ApiResult<Json<AdminClub>> {
+    let club = club_by_id(&data, parse_id(&id)?).await?;
+    let updated = crate::domain::registration::approve_club(&data, &club.slug, actor_of(&admin))
+        .await
+        .map_err(map_domain)?;
+    Ok(Json(admin_club(&data, &updated).await?))
+}
+
+/// `POST /api/v1/admin/clubs/{id}/reject` – rejects a registration
+/// (§5.11.1 step 4): `pending` → `rejected` with the reason, M-04 with the
+/// reason to the club, audit entry. Body `{reason}` (required, max 1000,
+/// §5.10.5). `409 invalid_state` when the club is not pending, `404`
+/// unknown id.
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.1, §5.11.7, §5.8 AC-19
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/clubs/{id}/reject",
+    params(("id" = String, Path, description = "actor.id")),
+    request_body = serde_json::Value,
+    responses((status = 200, body = AdminClub), (status = 404, description = "not found", body = serde_json::Value), (status = 409, description = "invalid state", body = serde_json::Value), (status = 422, description = "reason required/too long", body = serde_json::Value))
+)]
+pub async fn reject_club(
+    admin: AdminSession,
+    data: FedData,
+    Path(id): Path<String>,
+    req: Request<Body>,
+) -> ApiResult<Json<AdminClub>> {
+    let club = club_by_id(&data, parse_id(&id)?).await?;
+    let input: ReasonInput = parse_json(req).await?;
+    let reason = validate_reason(input.reason)?;
+    let updated =
+        crate::domain::registration::reject_club(&data, &club.slug, &reason, actor_of(&admin))
+            .await
+            .map_err(map_domain)?;
     Ok(Json(admin_club(&data, &updated).await?))
 }
 

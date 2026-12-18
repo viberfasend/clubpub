@@ -8,9 +8,9 @@ use axum::http::StatusCode;
 use common::DOMAIN;
 
 /// `GET /api/v1/instance` – metadata incl. language, declaration from the
-/// locale, `registration_open: false` in the pilot (§4.1).
+/// locale, `registration_open` from `[instance]` (§5.11.1).
 ///
-/// Spec: §5.10.3, §5.10.5, §4.1
+/// Spec: §5.10.3, §5.10.5, §5.11.1
 #[tokio::test]
 async fn instance_endpoint() {
     let app = common::app().await;
@@ -24,8 +24,8 @@ async fn instance_endpoint() {
     assert_eq!(doc["region"], "Saarland");
     assert_eq!(doc["bbox"][0], 6.35);
     assert_eq!(
-        doc["registration_open"], false,
-        "pilot forces closed (§4.1)"
+        doc["registration_open"], true,
+        "from [instance] registration_open (§5.11.1)"
     );
     assert_eq!(doc["smtp_enabled"], false);
     assert!(doc["declaration"]["version"].as_str().unwrap().len() == 12);

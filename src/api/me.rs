@@ -59,6 +59,7 @@ fn map_domain(err: DomainError, club: &Actor) -> ApiError {
                 ApiError::Forbidden
             }
         }
+        DomainError::PendingLimitReached => ApiError::PendingLimitReached,
         DomainError::Internal(_) => ApiError::Internal,
     }
 }

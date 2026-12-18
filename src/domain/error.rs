@@ -30,6 +30,10 @@ pub enum DomainError {
     /// `403 forbidden` (e.g. suspended club cannot change anything, §5.11.3).
     #[error("forbidden")]
     Forbidden,
+    /// `429 pending_limit_reached` (at most 50 verified pending clubs,
+    /// §5.11.1).
+    #[error("pending_limit_reached")]
+    PendingLimitReached,
     /// Unexpected internal error (maps to `500` in the API).
     #[error("internal: {0}")]
     Internal(String),

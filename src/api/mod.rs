@@ -43,8 +43,8 @@ pub const MAX_API_BODY: usize = 64 * 1024;
 #[derive(OpenApi)]
 #[openapi(
     info(title = "ClubPub", version = env!("CARGO_PKG_VERSION"), description = "ActivityPub platform for clubs (spec §5.10)"),
-    paths(public::instance, public::categories, legal::terms, auth::login, auth::logout, auth::me, auth::password_forgot, auth::password_reset, auth::verify_email, admin::stats, admin::clubs, admin::club_detail, admin::suspend_club, admin::unsuspend_club, admin::delete_club, admin::domain_blocks, admin::create_domain_block, admin::delete_domain_block, admin::hosts, admin::audit_log, me::me_club, me::patch_club, me::me_events, me::create_me_event, me::me_event_detail, me::patch_me_event, me::delete_me_event, me::cancel_me_event, me::me_notes, me::create_me_note, me::delete_me_note, me::me_inbox, me::patch_me_inbox_item, me::delete_me_inbox_item, me::change_password, me::change_email, me::export, openapi_json),
-    components(schemas(public::InstancePublic, legal::LegalPublic, public::CategoryPublic, public::ClubPublic, public::EventPublic, public::NotePublic, public::ClubRef, public::Address, public::Location, public::EventLocation, me::ClubOwn, me::EventOwn, me::NoteOwn, me::NoteInput, me::InboxItemJson, me::InboxAuthor, me::InReplyTo, me::InboxItemPatch, me::PasswordChange, me::EmailChange, auth::Me, auth::MeClub, auth::LoginInput, auth::PasswordForgotInput, auth::PasswordResetInput, auth::VerifyEmailInput, admin::AdminStats, admin::AdminClub, admin::DomainBlockView, admin::HostHealthView, admin::AuditEntry, Page::<serde_json::Value>))
+    paths(public::instance, public::categories, legal::terms, auth::login, auth::logout, auth::me, auth::register, auth::password_forgot, auth::password_reset, auth::verify_email, admin::stats, admin::clubs, admin::club_detail, admin::approve_club, admin::reject_club, admin::suspend_club, admin::unsuspend_club, admin::delete_club, admin::domain_blocks, admin::create_domain_block, admin::delete_domain_block, admin::hosts, admin::audit_log, me::me_club, me::patch_club, me::me_events, me::create_me_event, me::me_event_detail, me::patch_me_event, me::delete_me_event, me::cancel_me_event, me::me_notes, me::create_me_note, me::delete_me_note, me::me_inbox, me::patch_me_inbox_item, me::delete_me_inbox_item, me::change_password, me::change_email, me::export, openapi_json),
+    components(schemas(public::InstancePublic, legal::LegalPublic, public::CategoryPublic, public::ClubPublic, public::EventPublic, public::NotePublic, public::ClubRef, public::Address, public::Location, public::EventLocation, me::ClubOwn, me::EventOwn, me::NoteOwn, me::NoteInput, me::InboxItemJson, me::InboxAuthor, me::InReplyTo, me::InboxItemPatch, me::PasswordChange, me::EmailChange, auth::Me, auth::MeClub, auth::LoginInput, auth::RegisterInput, auth::RegisterAddress, auth::RegisterLocation, auth::RegisterResponse, auth::PasswordForgotInput, auth::PasswordResetInput, auth::VerifyEmailInput, admin::AdminStats, admin::AdminClub, admin::DomainBlockView, admin::HostHealthView, admin::AuditEntry, Page::<serde_json::Value>))
 )]
 pub struct ApiDoc;
 
@@ -71,12 +71,15 @@ pub fn api_router() -> Router {
         .routes(routes![auth::login])
         .routes(routes![auth::logout])
         .routes(routes![auth::me])
+        .routes(routes![auth::register])
         .routes(routes![auth::password_forgot])
         .routes(routes![auth::password_reset])
         .routes(routes![auth::verify_email])
         .routes(routes![admin::stats])
         .routes(routes![admin::clubs])
         .routes(routes![admin::club_detail])
+        .routes(routes![admin::approve_club])
+        .routes(routes![admin::reject_club])
         .routes(routes![admin::suspend_club])
         .routes(routes![admin::unsuspend_club])
         .routes(routes![admin::delete_club])
@@ -275,6 +278,8 @@ pub enum ApiError {
     TokenExpired,
     #[error("rate_limited")]
     RateLimited(Option<u64>),
+    #[error("pending_limit_reached")]
+    PendingLimitReached,
     #[error("internal")]
     Internal,
 }
@@ -314,7 +319,9 @@ impl ApiError {
             ApiError::ValidationFailed(_) | ApiError::InvalidToken | ApiError::TokenExpired => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
-            ApiError::RateLimited(_) => StatusCode::TOO_MANY_REQUESTS,
+            ApiError::RateLimited(_) | ApiError::PendingLimitReached => {
+                StatusCode::TOO_MANY_REQUESTS
+            }
             ApiError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -339,6 +346,7 @@ impl ApiError {
             ApiError::InvalidToken => "invalid_token",
             ApiError::TokenExpired => "token_expired",
             ApiError::RateLimited(_) => "rate_limited",
+            ApiError::PendingLimitReached => "pending_limit_reached",
             ApiError::Internal => "internal",
         }
     }

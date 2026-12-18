@@ -83,14 +83,13 @@ pub fn builtin_declaration(locale: crate::locale::Locale) -> Declaration {
 )]
 pub async fn instance(data: FedData) -> ApiResult<Json<InstancePublic>> {
     let config = &data.config;
-    // Pilot (§4.1): registration is forced closed.
     Ok(Json(InstancePublic {
         name: config.instance.name.clone(),
         description: config.instance.description.clone(),
         domain: config.domain.clone(),
         region: config.instance.region.clone(),
         bbox: config.instance.bbox,
-        registration_open: false,
+        registration_open: config.instance.registration_open,
         language: config.locale().tag().to_owned(),
         timezone: config.instance.timezone.clone(),
         smtp_enabled: config.smtp.is_some(),

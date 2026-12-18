@@ -2660,9 +2660,249 @@ async fn ac18_browser_requests_to_e_and_n_are_redirected_to_web_ui() {
 ///
 /// Spec: §5.8 AC-19, §5.11.1
 #[tokio::test]
-#[ignore = "spec §5.8 AC-19 – F-07 registration not built yet"]
 async fn ac19_registration_and_approval_flow() {
-    todo!("write together with the feature (spec §5.11.1)");
+    let app = common::app().await;
+    // Admin account for the approve/reject steps.
+    app.insert_account(None, "admin@example.org", "s3cure!Enough#2027", true)
+        .await;
+    let login_admin = app.login("admin@example.org", "s3cure!Enough#2027").await;
+    let cookie_admin = common::TestApp::session_cookie(&login_admin).unwrap();
+
+    // The current declaration version (the UI reads it from /api/v1/instance).
+    let instance = common::body_json(app.get("/api/v1/instance").await).await;
+    let declaration_version = instance["declaration"]["version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let register_body = |slug: &str, email: &str| {
+        serde_json::json!({
+            "name": "TV Musterdorf 1890 e.V.",
+            "slug": slug,
+            "legal_form": "registered",
+            "register_nr": "VR 1234",
+            "register_court": "AG Saarbrücken",
+            "category": "sports",
+            "address": {
+                "street": "Hauptstr. 1",
+                "postal_code": "66123",
+                "locality": "Musterdorf"
+            },
+            "location": {"lat": 49.23, "lon": 7.0},
+            "website": "https://tv-musterdorf.example",
+            "email": email,
+            "password": "s3cure!Enough#2027",
+            "declaration_accepted": true,
+            "declaration_version": declaration_version,
+            "terms_version": "",
+            "website_url": ""
+        })
+    };
+
+    // 1. Register → 201 {status: "pending"}; M-01 with the verify link.
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            register_body("tv-musterdorf", "vorstand@musterdorf.example"),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(common::body_json(response).await["status"], "pending");
+
+    let mails = app.pending_mails().await;
+    assert_eq!(mails.len(), 1, "M-01 verification mail");
+    assert_eq!(mails[0].kind, "m01");
+    assert_eq!(mails[0].to_address, "vorstand@musterdorf.example");
+    let link = common::TestApp::first_link(&mails[0].body);
+    assert!(
+        link.starts_with("https://vereine.example/registrieren/bestaetigen?token="),
+        "link from [web] verify_email: {link}"
+    );
+    let token = common::TestApp::token_of(link);
+
+    // The pending club is invisible everywhere (AC-19): WebFinger 404, AS2
+    // 404, public API lists exclude it, feeds exclude it.
+    let actor = clubpub::db::actors::find_actor_by_slug(&app.state.db, "tv-musterdorf")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(actor.status, "pending");
+    let webfinger = app
+        .get("/.well-known/webfinger?resource=acct:tv-musterdorf@vereine.example")
+        .await;
+    assert_eq!(webfinger.status(), StatusCode::NOT_FOUND, "WebFinger 404");
+    let as2 = app
+        .request(
+            Request::get("/v/tv-musterdorf")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(as2.status(), StatusCode::NOT_FOUND, "AS2 404");
+    let clubs = common::body_json(app.get("/api/v1/clubs").await).await;
+    assert_eq!(clubs["total"], 0, "public API excludes pending clubs");
+
+    // Login before verification → 403 email_not_verified (after the password
+    // check, §5.10.5).
+    let login = app
+        .login("vorstand@musterdorf.example", "s3cure!Enough#2027")
+        .await;
+    assert_eq!(login.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        common::body_json(login).await["error"],
+        "email_not_verified"
+    );
+
+    // 2. Verify the email → 204; M-02 to the admin.
+    let verify = app
+        .post_json(
+            "/api/v1/auth/verify-email",
+            serde_json::json!({"token": token}),
+        )
+        .await;
+    assert_eq!(verify.status(), StatusCode::NO_CONTENT);
+    let mails = app.pending_mails().await;
+    assert_eq!(mails.len(), 2, "M-02 admin notification");
+    assert_eq!(mails[1].kind, "m02");
+    assert_eq!(mails[1].to_address, "admin@vereine.example");
+    assert!(mails[1].body.contains("TV Musterdorf 1890 e.V."));
+    assert!(mails[1].body.contains("tv-musterdorf"));
+
+    // The token is single use (§5.11.2).
+    let again = app
+        .post_json(
+            "/api/v1/auth/verify-email",
+            serde_json::json!({"token": token}),
+        )
+        .await;
+    assert_eq!(again.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 3. Approve via the admin API → active, M-03 to the club, audit entry.
+    let approve = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/admin/clubs/{}/approve", actor.id),
+            &cookie_admin,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(approve.status(), StatusCode::OK);
+    assert_eq!(common::body_json(approve).await["status"], "active");
+    let mails = app.pending_mails().await;
+    assert_eq!(mails.len(), 3, "M-03 approval mail");
+    assert_eq!(mails[2].kind, "m03");
+    assert_eq!(mails[2].to_address, "vorstand@musterdorf.example");
+
+    // The club is now discoverable: WebFinger and AS2 resolve, the public
+    // API lists it.
+    let webfinger = app
+        .get("/.well-known/webfinger?resource=acct:tv-musterdorf@vereine.example")
+        .await;
+    assert_eq!(webfinger.status(), StatusCode::OK, "WebFinger resolves");
+    let clubs = common::body_json(app.get("/api/v1/clubs").await).await;
+    assert_eq!(clubs["total"], 1, "public API lists the active club");
+
+    // Login now works (§5.11.2).
+    let login = app
+        .login("vorstand@musterdorf.example", "s3cure!Enough#2027")
+        .await;
+    assert_eq!(login.status(), StatusCode::OK);
+
+    // Approve again → 409 invalid_state (§5.11.5 state machine).
+    let approve_again = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/admin/clubs/{}/approve", actor.id),
+            &cookie_admin,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(approve_again.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        common::body_json(approve_again).await["error"],
+        "invalid_state"
+    );
+
+    // 4. A second registration is rejected → rejected with reason, M-04.
+    let response = app
+        .post_json(
+            "/api/v1/auth/register",
+            register_body("sv-musterdorf", "vorstand@sv-musterdorf.example"),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let mails = app.pending_mails().await;
+    let m01 = mails
+        .iter()
+        .find(|m| m.kind == "m01" && m.to_address == "vorstand@sv-musterdorf.example")
+        .unwrap();
+    let token2 = common::TestApp::token_of(common::TestApp::first_link(&m01.body));
+    let verify2 = app
+        .post_json(
+            "/api/v1/auth/verify-email",
+            serde_json::json!({"token": token2}),
+        )
+        .await;
+    assert_eq!(verify2.status(), StatusCode::NO_CONTENT);
+
+    let actor2 = clubpub::db::actors::find_actor_by_slug(&app.state.db, "sv-musterdorf")
+        .await
+        .unwrap()
+        .unwrap();
+    let reject = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/admin/clubs/{}/reject", actor2.id),
+            &cookie_admin,
+            serde_json::json!({"reason": "kein eingetragener Verein"}),
+        )
+        .await;
+    assert_eq!(reject.status(), StatusCode::OK);
+    let rejected = common::body_json(reject).await;
+    assert_eq!(rejected["status"], "rejected");
+    assert_eq!(rejected["status_reason"], "kein eingetragener Verein");
+    let mails = app.pending_mails().await;
+    let m04 = mails
+        .iter()
+        .find(|m| m.kind == "m04")
+        .expect("M-04 rejection mail");
+    assert_eq!(m04.to_address, "vorstand@sv-musterdorf.example");
+    assert!(m04.body.contains("kein eingetragener Verein"));
+
+    // The rejected club stays invisible (AC-19).
+    let as2 = app
+        .request(
+            Request::get("/v/sv-musterdorf")
+                .header(header::ACCEPT, ACTIVITY_JSON)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(
+        as2.status(),
+        StatusCode::NOT_FOUND,
+        "rejected club is invisible"
+    );
+
+    // Audit entries for approve and reject, naming the admin (§5.11.5).
+    let log = app
+        .authed_get("/api/v1/admin/audit-log?per_page=100", &cookie_admin)
+        .await;
+    let doc = common::body_json(log).await;
+    let entries = doc["items"].as_array().unwrap();
+    assert!(
+        entries.iter().any(|e| e["action"] == "approve"
+            && e["target"] == "tv-musterdorf"
+            && e["account_email"] == "admin@example.org"),
+        "approve audit entry"
+    );
+    assert!(
+        entries.iter().any(|e| e["action"] == "reject"
+            && e["target"] == "sv-musterdorf"
+            && e["account_email"] == "admin@example.org"),
+        "reject audit entry"
+    );
 }
 
 /// AC-20: Argon2id PHC hashes (m=47104,t=1,p=1), password policy, uniform
@@ -4657,10 +4897,10 @@ async fn ac30_startup_backup_and_domain_guard() {
 ///
 /// Built with #27: M-05 (suspend), M-06 (unsuspend), M-07 (forgot), M-08
 /// (password change and reset), M-09 (email changed), M-10 (delete) and the
-/// M-01 + M-12 of the email change. **Triggers that #26 (registration)
-/// must add here:** M-01 on registration, M-02 (verified registration),
-/// M-03 (approved), M-04 (rejected), M-12 on registration with a taken
-/// address. **Triggers that #29 (reports) must add:** M-11 (new reports,
+/// M-01 + M-12 of the email change. The registration triggers of #26 (M-01
+/// on registration, M-02 verified registration, M-03 approved, M-04
+/// rejected, M-12 on registration with a taken address) are covered by
+/// AC-19. **Triggers that #29 (reports) must add here:** M-11 (new reports,
 /// at most one mail per hour). Their templates exist (locale tests cover
 /// all twelve) – only the trigger flows are missing.
 ///

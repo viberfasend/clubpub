@@ -1,12 +1,14 @@
 //! Authentication endpoints (§5.10.3): `POST /api/v1/auth/login`,
-//! `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`. Sessions are server-side
+//! `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`,
+//! `POST /api/v1/auth/register` (§5.11.1), password reset and email
+//! verification. Sessions are server-side
 //! rows; the cookie `__Host-session` carries a random 256-bit value, only its
 //! SHA-256 is stored (§5.11.2, ADR 0011). Failed logins are counted per
 //! normalised email (SHA-256 key) in memory: the 6th failure within 15 min
 //! gives `429` for 15 min, for known and unknown emails alike (uniform
-//! failures, dummy hash). Registration is not routed in the pilot (§4.1).
+//! failures, dummy hash).
 //!
-//! Spec: §5.10.2, §5.10.3, §5.10.5, §5.11.2, §4.1, ADR 0011
+//! Spec: §5.10.2, §5.10.3, §5.10.5, §5.11.1, §5.11.2, ADR 0011
 
 use crate::api::{ApiError, ApiResult};
 use crate::db::accounts::{
@@ -80,6 +82,54 @@ impl AddressRateLimit {
         times.retain(|t| now.saturating_duration_since(*t) <= window);
         if times.len() > limit {
             // Wait until the oldest counted request leaves the window.
+            let first = *times.front()?;
+            let remaining = window.saturating_sub(now.saturating_duration_since(first));
+            return Some(remaining.as_secs().max(1));
+        }
+        None
+    }
+}
+
+/// Registrations allowed per IP within the window before `429`
+/// (§5.11.2: 3 per IP per hour).
+///
+/// Spec: §5.11.2
+pub const REGISTRATION_LIMIT: usize = 3;
+
+/// Window of the registration rate limit (§5.11.2): 1 h.
+///
+/// Spec: §5.11.2
+pub const REGISTRATION_WINDOW: Duration = Duration::from_secs(3600);
+
+/// Sliding-window rate limit per client IP (§5.11.2): registrations – 3
+/// per IP per hour. IPs are kept only in memory (§5.7.3).
+///
+/// Spec: §5.11.2, §5.7.3
+#[derive(Default)]
+pub struct IpRateLimit {
+    hits: Mutex<HashMap<std::net::IpAddr, VecDeque<Instant>>>,
+}
+
+impl IpRateLimit {
+    /// Records one request for `ip` and returns `Some(seconds to wait)`
+    /// when the limit is reached → `429 rate_limited` with `Retry-After`
+    /// (§5.10.6); the caller then does not act on the request.
+    ///
+    /// Spec: §5.11.2, §5.10.6
+    pub fn record_and_check(
+        &self,
+        ip: std::net::IpAddr,
+        limit: usize,
+        window: Duration,
+    ) -> Option<u64> {
+        let now = Instant::now();
+        let Ok(mut hits) = self.hits.lock() else {
+            return None;
+        };
+        let times = hits.entry(ip).or_default();
+        times.push_back(now);
+        times.retain(|t| now.saturating_duration_since(*t) <= window);
+        if times.len() > limit {
             let first = *times.front()?;
             let remaining = window.saturating_sub(now.saturating_duration_since(first));
             return Some(remaining.as_secs().max(1));
@@ -819,17 +869,22 @@ pub async fn verify_email(data: FedData, req: Request<Body>) -> ApiResult<Status
         return Err(ApiError::InvalidToken);
     }
     if purpose == VERIFY_EMAIL {
-        // §5.11.1 step 2 for registrations (#26 builds the flow around
-        // it); the account simply counts as verified.
-        let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-        sqlx::query(
-            "UPDATE account SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?",
-        )
-        .bind(&now)
-        .bind(account.id)
-        .execute(&data.db)
-        .await
-        .map_err(|_| ApiError::Internal)?;
+        // §5.11.1 step 2 for registrations: sets `email_verified_at` and
+        // notifies the admin (M-02) while the club is still pending
+        // (domain::registration::confirm_registration, ADR 0019).
+        crate::domain::registration::confirm_registration(&data, &account)
+            .await
+            .map_err(|err| match err {
+                crate::domain::error::DomainError::NotFound => ApiError::InvalidToken,
+                crate::domain::error::DomainError::Validation { field, code } => {
+                    ApiError::validation(field, code)
+                }
+                crate::domain::error::DomainError::InvalidState => ApiError::InvalidState,
+                crate::domain::error::DomainError::PendingLimitReached => {
+                    ApiError::PendingLimitReached
+                }
+                _ => ApiError::Internal,
+            })?;
         return Ok(StatusCode::NO_CONTENT);
     }
     // change_email (§5.10.5): set the new address, M-09 to the old one.
@@ -869,4 +924,180 @@ pub async fn verify_email(data: FedData, req: Request<Body>) -> ApiResult<Status
     queue_mail_in_tx(&data, &mut tx, &mail).await?;
     tx.commit().await.map_err(|_| ApiError::Internal)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/v1/auth/register` body (§5.10.5). Unknown fields → `400
+/// unknown_field` (deny_unknown_fields + the §5.10.1 mapping).
+///
+/// Spec: §5.10.5, §5.11.1
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterInput {
+    pub name: Option<String>,
+    pub slug: Option<String>,
+    pub legal_form: Option<String>,
+    pub register_nr: Option<String>,
+    pub register_court: Option<String>,
+    pub category: Option<String>,
+    pub address: Option<RegisterAddress>,
+    pub location: Option<RegisterLocation>,
+    pub website: Option<String>,
+    pub email: Option<String>,
+    pub password: Option<String>,
+    pub declaration_accepted: Option<bool>,
+    pub declaration_version: Option<String>,
+    pub terms_version: Option<String>,
+    /// Honeypot (§5.11.1): must be empty; a filled honeypot answers `201`
+    /// like a success but stores nothing and sends no mail.
+    pub website_url: Option<String>,
+}
+
+/// `address` part of [`RegisterInput`] (§5.10.5): all three fields required.
+///
+/// Spec: §5.10.5
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterAddress {
+    pub street: Option<String>,
+    pub postal_code: Option<String>,
+    pub locality: Option<String>,
+}
+
+/// `location` part of [`RegisterInput`] (§5.10.5): `lat` and `lon`, both or
+/// none (§5.11.6).
+///
+/// Spec: §5.10.5, §5.11.6
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterLocation {
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+}
+
+/// `POST /api/v1/auth/register` response (§5.10.5): always `201` with
+/// `{status: "pending"}` – also when the email is already registered or the
+/// honeypot is filled (then nothing is stored).
+///
+/// Spec: §5.10.5
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct RegisterResponse {
+    pub status: &'static str,
+}
+
+/// Maps a registration domain error to the §5.10.6 API error.
+///
+/// Spec: §5.10.6
+fn map_registration_error(err: crate::domain::error::DomainError) -> ApiError {
+    use crate::domain::error::DomainError;
+    match err {
+        DomainError::Validation { field, code } => ApiError::validation(field, code),
+        DomainError::InvalidState => ApiError::InvalidState,
+        DomainError::NotFound => ApiError::NotFound,
+        DomainError::Gone => ApiError::Gone,
+        DomainError::Forbidden => ApiError::Forbidden,
+        DomainError::PendingLimitReached => ApiError::PendingLimitReached,
+        DomainError::Internal(_) => ApiError::Internal,
+    }
+}
+
+/// `POST /api/v1/auth/register` – self-registration (§5.11.1, AC-19).
+///
+/// `registration_open = false` → `403 registration_closed`; 3 registrations
+/// per IP per hour (§5.11.2) → `429 rate_limited`. A filled honeypot
+/// (`website_url`) answers `201 {status: "pending"}` but stores nothing and
+/// sends no mail. A known email answers the same `201`, stores nothing and
+/// queues M-12 to that address (§5.10.5, §5.11.7). Otherwise the pending
+/// club, its account, a `verify_email` token (24 h) and M-01 are created in
+/// one transaction (ADR 0019); the club is invisible everywhere until
+/// approved (AC-19).
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.1, §5.11.2, §5.11.7, §5.8 AC-19
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/register",
+    request_body = RegisterInput,
+    responses(
+        (status = 201, body = RegisterResponse),
+        (status = 403, description = "registration closed", body = serde_json::Value),
+        (status = 422, description = "validation failed", body = serde_json::Value),
+        (status = 429, description = "rate limit or pending limit", body = serde_json::Value)
+    )
+)]
+pub async fn register(
+    data: FedData,
+    peer: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
+    req: Request<Body>,
+) -> ApiResult<Response> {
+    // §5.11.1: `registration_open = false` disables register (`403`).
+    if !data.config.instance.registration_open {
+        return Err(ApiError::RegistrationClosed);
+    }
+    // §5.11.2: 3 registrations per IP per hour.
+    let ip = peer
+        .map(|p| p.0.ip())
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    if let Some(secs) =
+        data.registration_limit
+            .record_and_check(ip, REGISTRATION_LIMIT, REGISTRATION_WINDOW)
+    {
+        return Err(ApiError::RateLimited(Some(secs)));
+    }
+
+    let input: RegisterInput = crate::api::parse_json(req).await?;
+
+    // Honeypot (§5.11.1): filled → `201` like a success, nothing stored, no
+    // mail.
+    if input.website_url.as_deref().is_some_and(|w| !w.is_empty()) {
+        return Ok((
+            StatusCode::CREATED,
+            Json(RegisterResponse { status: "pending" }),
+        )
+            .into_response());
+    }
+
+    let required = |field: &'static str, value: Option<String>| -> ApiResult<String> {
+        value
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| ApiError::validation(field, "required"))
+    };
+    let address = input
+        .address
+        .ok_or_else(|| ApiError::validation("address", "required"))?;
+    let (lat, lon) = match &input.location {
+        Some(loc) => (loc.lat, loc.lon),
+        None => (None, None),
+    };
+    let registration = crate::domain::registration::RegistrationInput {
+        name: required("name", input.name)?,
+        slug: required("slug", input.slug)?,
+        legal_form: required("legal_form", input.legal_form)?,
+        register_nr: input.register_nr,
+        register_court: input.register_court,
+        category: required("category", input.category)?,
+        street: required("address.street", address.street)?,
+        postal_code: required("address.postal_code", address.postal_code)?,
+        locality: required("address.locality", address.locality)?,
+        lat,
+        lon,
+        website: input.website,
+        email: required("email", input.email)?,
+        password: required("password", input.password)?,
+        declaration_accepted: input.declaration_accepted.unwrap_or(false),
+        declaration_version: required("declaration_version", input.declaration_version)?,
+        // `terms_version` is required as a field but may be empty when no
+        // terms are configured (§5.13: GET /api/v1/terms answers 404 then).
+        terms_version: input
+            .terms_version
+            .ok_or_else(|| ApiError::validation("terms_version", "required"))?,
+    };
+
+    crate::domain::registration::register(&data, &registration)
+        .await
+        .map_err(map_registration_error)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(RegisterResponse { status: "pending" }),
+    )
+        .into_response())
 }
