@@ -17,6 +17,11 @@
 # RELEASE_APP_CLIENT_ID, secret RELEASE_APP_PRIVATE_KEY, bypass in the
 # `protect-release-tags` ruleset): docs/maintainers/releasing.md. Until the
 # variable RELEASE_APP_CLIENT_ID is set, both jobs are skipped.
+#
+# The App's private key is a secret of the environment `release-tagging`,
+# which only accepts the branch `main` (ADR 0021). A repository secret would
+# be readable by any workflow on any branch, and the App may create `v*`
+# tags, so whoever could push a branch could mint a release tag.
 name: Release PR and tag
 
 on:
@@ -42,6 +47,7 @@ jobs:
       vars.RELEASE_APP_CLIENT_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: release-tagging
     # All writes use the App token below; GITHUB_TOKEN stays read-only.
     permissions:
       contents: read
@@ -80,6 +86,7 @@ jobs:
       vars.RELEASE_APP_CLIENT_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    environment: release-tagging
     permissions:
       contents: read
     steps:

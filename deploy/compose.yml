@@ -9,7 +9,9 @@ name: clubpub
 
 services:
   backend:
-    image: ghcr.io/viberfasend/clubpub:latest
+    # Release image built by CI (§5.7.5, ADR 0021) – pulled, never built here.
+    # Pin the version in `.env` (CLUBPUB_VERSION=0.1.0) and change it to upgrade.
+    image: ghcr.io/viberfasend/clubpub:${CLUBPUB_VERSION:-latest}
     command: ["/clubpub", "serve", "/config.toml"]
     environment:
       RUST_LOG: "info,clubpub=debug"

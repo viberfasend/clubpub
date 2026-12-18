@@ -1,17 +1,29 @@
-# Release workflow (spec §5.7.5): triggered by tags `v*`.
-# Builds static musl binaries for x86_64 and aarch64 with SHA-256 checksums,
-# creates a GitHub Release with the CHANGELOG section, and pushes a
-# multi-arch container image (linux/amd64, linux/arm64) to
-# ghcr.io/viberfasend/clubpub with the tag and `latest`.
+# Release workflow (spec §5.7.5, ADR 0018, ADR 0021): triggered by tags `v*`.
 #
-# Secrets needed: none beyond GITHUB_TOKEN (packages:write for GHCR;
-# the GHCR package visibility is a maintainer decision).
-# Hardening: write permissions only on the jobs that need them, no build
-# caches (a release must not consume caches other workflows can write),
-# actions pinned to commit SHAs.
-# Runners: the musl binary builds run on Blacksmith (tags are pushed only by
-# maintainers); the release and the QEMU multi-arch image job stay on
-# GitHub-hosted runners.
+# Who can start it: only repository admins can create `v*` tags (ruleset
+# `protect-release-tags`; the release App is its only other bypass actor),
+# and the publishing jobs run in the environment `release`, which accepts
+# only `v*` tags and waits for an admin's approval (docs/maintainers/
+# releasing.md, "One-time setup"). For a tag push GitHub runs the workflow
+# file of the tagged commit, so a branch cannot change what a release does.
+#
+# 1. binaries – static musl binaries, built natively per architecture on
+#    Blacksmith (x86_64 and arm64 runners) in the same `rust:alpine` toolchain
+#    as `Dockerfile`; no `cross`, no QEMU. Checks that `clubpub --version`
+#    equals the tag. No secrets, read-only token.
+# 2. publish – GitHub Release with the tag's CHANGELOG.md section as notes,
+#    the binaries, SHA-256 checksums and build provenance attestations; then
+#    the multi-arch image (linux/amd64, linux/arm64) assembled from the
+#    same binaries with `Dockerfile.release` (COPY only, seconds, no QEMU),
+#    pushed to ghcr.io/viberfasend/clubpub as `X.Y.Z`, `X.Y` and `latest`
+#    (`latest` only for the highest version), with OCI labels, SBOM,
+#    provenance and an attestation.
+#
+# Hardening: credentials (contents/packages write, OIDC for attestations) only
+# in jobs on GitHub-hosted runners behind the `release` environment; the
+# Blacksmith job gets none. No build caches: a release must not restore a
+# cache that other workflows can write (cache poisoning); with native runners
+# and no QEMU the build is fast without one. Actions pinned to commit SHAs.
 name: Release
 
 on:
@@ -22,59 +34,82 @@ on:
 permissions:
   contents: read
 
+# Never two releases at once, never cancel a running one.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 env:
-  CARGO_TERM_COLOR: always
-  REGISTRY: ghcr.io
   IMAGE: ghcr.io/viberfasend/clubpub
+  # Same toolchain as `Dockerfile` (musl-native, bundled SQLite and ring
+  # build with its gcc). Pinned by digest; bump it with the Dockerfile.
+  RUST_IMAGE: rust:1-alpine@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0
 
 jobs:
   binaries:
     name: musl binary ${{ matrix.arch }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 60
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
-          - { arch: x86_64, target: x86_64-unknown-linux-musl }
-          - { arch: aarch64, target: aarch64-unknown-linux-musl }
+          - { arch: x86_64, runner: blacksmith-8vcpu-ubuntu-2404 }
+          - { arch: aarch64, runner: blacksmith-8vcpu-ubuntu-2404-arm }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
-      - name: Install cross (musl static build)
-        run: cargo install cross --locked
-      - name: Build static binary
-        env:
-          TARGET: ${{ matrix.target }}
-        run: cross build --release --locked --target "$TARGET"
-      - name: Strip and checksum
-        env:
-          TARGET: ${{ matrix.target }}
-          ARCH: ${{ matrix.arch }}
+      - name: Build static binary (native, rust:alpine)
         run: |
-          strip "target/$TARGET/release/clubpub"
-          sha256sum "target/$TARGET/release/clubpub" > "clubpub-$ARCH.sha256"
+          mkdir -p dist
+          docker run --rm \
+            -v "$PWD":/src:ro -v "$PWD/dist":/out -w /src \
+            -e CARGO_TERM_COLOR=always \
+            "$RUST_IMAGE" sh -euc '
+              apk add --no-cache musl-dev gcc
+              cargo build --release --locked --target-dir /tmp/target
+              strip /tmp/target/release/clubpub
+              cp /tmp/target/release/clubpub /out/clubpub
+            '
+      - name: Check static linking, architecture and version
+        env:
+          ARCH: ${{ matrix.arch }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sudo chown "$(id -u)" dist/clubpub
+          file dist/clubpub | tee /dev/stderr | grep -q "static" \
+            || { echo "::error::binary is not statically linked"; exit 1; }
+          [ "$(uname -m)" = "$ARCH" ] || { echo "::error::runner is $(uname -m), expected $ARCH"; exit 1; }
+          got="$(dist/clubpub --version)"
+          [ "$got" = "clubpub ${TAG#v}" ] \
+            || { echo "::error::'$got' does not match tag $TAG (Cargo.toml version?)"; exit 1; }
+          mv dist/clubpub "dist/clubpub-$ARCH"
+          (cd dist && sha256sum "clubpub-$ARCH" > "clubpub-$ARCH.sha256")
+          cat "dist/clubpub-$ARCH.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: clubpub-${{ matrix.arch }}
-          path: |
-            target/${{ matrix.target }}/release/clubpub
-            clubpub-${{ matrix.arch }}.sha256
+          path: dist/
+          if-no-files-found: error
 
-  release:
-    name: GitHub Release
+  # One job for the GitHub Release and the image, so the `release`
+  # environment asks for one approval per release, and both use the same
+  # verified binaries. Runs on a GitHub-hosted runner: the write tokens never
+  # reach a third-party runner.
+  publish:
+    name: GitHub Release and container image
     needs: binaries
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    environment: release
     permissions:
       contents: write # create the GitHub Release
+      packages: write # push to ghcr.io
+      id-token: write # sign the provenance attestations (Sigstore)
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,6 +119,9 @@ jobs:
           path: artifacts
           pattern: clubpub-*
           merge-multiple: true
+      - name: Verify checksums
+        working-directory: artifacts
+        run: sha256sum -c clubpub-x86_64.sha256 clubpub-aarch64.sha256
       - name: CHANGELOG section for this tag
         # The section `## [X.Y.Z]` of tag vX.Y.Z becomes this release's notes
         # (§5.7.5); the release PR writes it (release-plz.toml, ADR 0018).
@@ -99,42 +137,93 @@ jobs:
             echo "::error::CHANGELOG.md has no section '## [${TAG#v}]'"
             exit 1
           fi
+          {
+            echo
+            echo "### Container image"
+            echo
+            echo '```sh'
+            echo "docker pull ${IMAGE}:${TAG#v}"
+            echo '```'
+          } >> release-notes.md
+      - name: Attest the binaries
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            artifacts/clubpub-x86_64
+            artifacts/clubpub-aarch64
+      - name: Lay out the image build context
+        run: |
+          mkdir image-context
+          cp artifacts/clubpub-x86_64 image-context/clubpub-amd64
+          cp artifacts/clubpub-aarch64 image-context/clubpub-arm64
+      - name: Is this the highest release? (decides `latest`)
+        # Re-running an older release must not move `latest` back.
+        id: latest
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          highest="$(git ls-remote --tags --refs "https://github.com/${GITHUB_REPOSITORY}.git" 'v*' \
+            | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)"
+          echo "highest release tag: $highest"
+          if [ "$highest" = "$TAG" ]; then echo "latest=true" >> "$GITHUB_OUTPUT"; else echo "latest=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tags and labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: |
+            latest=${{ steps.latest.outputs.latest }}
+          # X.Y.Z and X.Y; the major alone (`1`) only from 1.0 on, since below
+          # 1.0 a minor bump may break (SemVer §4).
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref_name, 'v0.') }}
+          labels: |
+            org.opencontainers.image.title=ClubPub
+            org.opencontainers.image.description=ActivityPub server for clubs
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ github.ref_name }}
+          annotations: |
+            org.opencontainers.image.description=ActivityPub server for clubs
+            org.opencontainers.image.licenses=AGPL-3.0-only
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: image-context
+          file: Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          provenance: mode=max
+          sbom: true
+      - name: Attest the image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      # Last, so the release appears only when the image it names exists.
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
           body_path: release-notes.md
+          fail_on_unmatched_files: true
           files: |
             artifacts/clubpub-x86_64
             artifacts/clubpub-aarch64
             artifacts/clubpub-x86_64.sha256
             artifacts/clubpub-aarch64.sha256
 
-  image:
-    name: Container image (multi-arch)
-    needs: binaries
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      packages: write # push to ghcr.io
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push (tag + latest)
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: |
-            ${{ env.IMAGE }}:${{ github.ref_name }}
-            ${{ env.IMAGE }}:latest
