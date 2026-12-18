@@ -53,7 +53,7 @@ fn argon2() -> Result<Argon2<'static>, argon2::Error> {
 /// Minimum password length (characters, §5.11.2).
 ///
 /// Spec: §5.11.2
-pub const MIN_PASSWORD_LEN: usize = 12;
+pub const MIN_PASSWORD_LEN: usize = 15;
 
 /// Maximum password length (characters, §5.11.2).
 ///
@@ -103,10 +103,10 @@ const PASSWORD_BLOCKLIST: [&str; 16] = [
     "clubpubclubpub",
 ];
 
-/// Common passwords of at least 12 characters (§5.11.2 blocklist): the
+/// Common passwords of at least 15 characters (§5.11.2 blocklist): the
 /// entries of the SecLists `Pwdb_top-1000000` list (MIT, see
-/// `common-passwords.LICENSE`) that are 12–128 printable ASCII characters,
-/// lowercased, sorted and deduplicated (about 30 000). Shorter entries are
+/// `common-passwords.LICENSE`) that are 15–128 printable ASCII characters,
+/// lowercased, sorted and deduplicated (about 5 000). Shorter entries are
 /// already refused by the minimum length.
 ///
 /// Spec: §5.11.2
@@ -123,7 +123,7 @@ fn is_common_password(lower: &str) -> bool {
     list.binary_search(&lower).is_ok() || (stem != lower && list.binary_search(&stem).is_ok())
 }
 
-/// Validates a password: 12–128 characters, not on the blocklist, not
+/// Validates a password: 15–128 characters, not on the blocklist, not
 /// containing the club name, slug or email (§5.11.2). Returns the §5.10.6
 /// field code.
 ///
@@ -521,7 +521,7 @@ mod tests {
         // Common passwords of the embedded list (§5.11.2), in any case and
         // with trailing digits or symbols appended.
         assert_eq!(
-            validate_password("Iloveyou1123", None, None, None),
+            validate_password("Iloveyou123456789", None, None, None),
             Err("password_blocked")
         );
         let entry = COMMON_PASSWORDS
@@ -532,12 +532,12 @@ mod tests {
             validate_password(&format!("{}2027!", entry.to_uppercase()), None, None, None),
             Err("password_blocked")
         );
-        // The list is sorted, deduplicated and holds only 12–128 printable
+        // The list is sorted, deduplicated and holds only 15–128 printable
         // ASCII characters, as the binary search and the policy assume.
         let lines: Vec<&str> = COMMON_PASSWORDS.lines().collect();
-        assert!(lines.len() > 20_000);
+        assert!(lines.len() > 5_000);
         assert!(lines.windows(2).all(|w| w[0] < w[1]));
-        assert!(lines.iter().all(|l| (12..=128).contains(&l.len())
+        assert!(lines.iter().all(|l| (15..=128).contains(&l.len())
             && l.bytes()
                 .all(|b| (0x21..0x7f).contains(&b) && !b.is_ascii_uppercase())));
         // Club name contained → blocked.

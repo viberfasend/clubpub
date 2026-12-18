@@ -3011,6 +3011,11 @@ async fn ac20_passwords_and_login_rate_limit() {
         clubpub::db::accounts::validate_password("short", None, None, None),
         Err("password_too_short")
     );
+    // 14 characters: below the minimum of 15 (§5.11.2).
+    assert_eq!(
+        clubpub::db::accounts::validate_password("Gz7#kQ2!vRw9xP", None, None, None),
+        Err("password_too_short")
+    );
     assert_eq!(
         clubpub::db::accounts::validate_password(&"x".repeat(129), None, None, None),
         Err("password_too_long")

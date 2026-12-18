@@ -40,7 +40,8 @@ Service cheat sheets and ASVS 5.0 (V6) found gaps, some of them already on
 - **Argon2:** a process-wide semaphore of `min(cores, 4)` permits around hash
   and verify; RSA key generation in `spawn_blocking`.
 - **Blocklist:** the SecLists `Pwdb_top-1000000` list (MIT), filtered to
-  12–128 printable ASCII characters (about 30 000 entries, 420 KB), embedded
+  15–128 printable ASCII characters (the minimum length, see below; about
+  5 000 entries, 94 KB), embedded
   with `include_str!` and binary-searched. Chosen over `zxcvbn`: its
   dictionaries are English-only, it adds a regex stack and scores instead of
   a deterministic, auditable list. An online breach check (HIBP) is out:
@@ -48,7 +49,10 @@ Service cheat sheets and ASVS 5.0 (V6) found gaps, some of them already on
 
 ## Consequences
 
-- About 420 KB more in the binary; the list file is checked by a unit test
+- The minimum password length is 15 (NIST SP 800-63B-4 §3.1.1.2 for a
+  password that is the only factor), up from 12. It applies when a password
+  is set; existing shorter passwords keep working.
+- The list adds about 94 KB to the binary; the list file is checked by a unit test
   (sorted, unique, allowed characters).
 - Under a hash flood, logins queue behind the semaphore instead of taking
   the server down.
@@ -60,5 +64,4 @@ Service cheat sheets and ASVS 5.0 (V6) found gaps, some of them already on
 Forgot-password timing and per-IP limit, invalidating older reset tokens and
 claiming the token in the password transaction, a limit on current-password
 checks in `PUT /me/password` and `PUT /me/email`, a cap of sessions per
-account, Unicode normalisation of passwords and emails, and the minimum
-length (NIST SP 800-63B-4 asks for 15 when the password is the only factor).
+account, and Unicode normalisation of passwords and emails.

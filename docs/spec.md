@@ -85,7 +85,8 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-16 | §4.1, §5.10.3, §5.11.1 | Registration, email verification and approval (`auth/register`, `admin/clubs/{id}/approve`, `…/reject`, M-02 to M-04, AC-19) built ahead of the MVP (#26). `[instance] registration_open` is no longer forced to `false` in the pilot: it drives NodeInfo `openRegistrations`, `GET /api/v1/instance` and `auth/register` alike; the pilot instance sets it to `false` until the reference UI has registration pages. The registration limit (3 per IP per hour, §5.11.2) uses the client IP of §5.12 (`X-Forwarded-For` from trusted proxies). |
 | 2026-12-15 | §5.7.1 | Shutdown clarified after a bug (the 10 s HTTP limit ran from the start, so the server stopped 10 s after every start): both drain limits start at the signal and run in parallel; a server error without a signal stops the workers too and exits non-zero. |
 | 2026-12-15 | §0.3, §2.2, §5.7.4 | Q-05 decided: the reference UI (`viberfasend/clubpub-web`) is an Astro server-rendered Node application, because §5.10.4 requires every function except the map to work without JavaScript. Caddy proxies non-backend paths to the UI server instead of serving files; `[limits] trusted_proxies` lists Caddy and the UI server; the UI sends `Origin = [web] base_url` on non-GET API calls and serves the PMTiles file. |
-| 2026-12-18 | §5.11.1, §5.11.2 | Authentication hardening after review of #60/#63 (ADR 0020): registration checks ordered so no answer or timing depends on a registered email, data-dependent checks in one write transaction; approve/reject only from `pending` in the transaction; rejection clears the personal data on the actor row at once; login uses the §5.12 client IP; IPv6 limits per /64; limiter maps capped (fail closed); at most 4 concurrent Argon2 hashes; the rehash on login is now done; the common-password blocklist embeds the SecLists list (≥ 12 characters). |
+| 2026-12-18 | §5.11.1, §5.11.2 | Authentication hardening after review of #60/#63 (ADR 0020): registration checks ordered so no answer or timing depends on a registered email, data-dependent checks in one write transaction; approve/reject only from `pending` in the transaction; rejection clears the personal data on the actor row at once; login uses the §5.12 client IP; IPv6 limits per /64; limiter maps capped (fail closed); at most 4 concurrent Argon2 hashes; the rehash on login is now done; the common-password blocklist embeds the SecLists list. |
+| 2026-12-18 | §5.11.2, §5.8 AC-20 | Minimum password length raised from 12 to 15 characters (NIST SP 800-63B-4, password as the only factor). Checked when a password is set (registration, change, reset, CLI); existing shorter passwords still log in. The embedded blocklist holds only entries of 15+ characters. |
 
 ### 0.3 Open questions
 
@@ -1199,7 +1200,7 @@ additionally checked against real Mastodon and Mobilizon (Q-08).
   notified; approval makes it `active` and discoverable; rejection sets
   `rejected`.
 - **AC-20** Passwords are stored as Argon2id PHC strings (m ≥ 19456 KiB);
-  passwords shorter than 12 characters or on the blocklist are refused; a
+  passwords shorter than 15 characters or on the blocklist are refused; a
   login with an unknown email and one with a wrong password give the same
   response; the 6th failed login within 15 minutes gives `429`.
 - **AC-21** The session cookie is `__Host-session` with `HttpOnly`, `Secure`,
@@ -1752,10 +1753,12 @@ SMTP: `clubpub admin reset-password`. `registration_open = false` disables
   string, re-hashed on login when parameters change; hashing in
   `spawn_blocking`, at most 4 hashes at once (fewer on smaller machines;
   further requests wait), so a flood cannot exhaust memory or CPU. Length
-  12–128 characters, no composition rules, no expiry, blocklist of common
+  15–128 characters (NIST SP 800-63B-4: 15 when the password is the only
+  factor; existing shorter passwords keep working until they are changed),
+  no composition rules, no expiry, blocklist of common
   passwords plus club name, slug and email. The blocklist embeds the
-  SecLists `Pwdb_top-1000000` entries of 12–128 printable ASCII characters
-  (MIT, about 30 000), matched case-insensitively as given and without
+  SecLists `Pwdb_top-1000000` entries of 15–128 printable ASCII characters
+  (MIT, about 5 000), matched case-insensitively as given and without
   trailing digits and symbols, plus a few local entries matched as
   substrings. Unknown emails are checked against a dummy hash (same time).
 - **Sessions:** random 256-bit value in cookie `__Host-session` (`HttpOnly;
