@@ -37,7 +37,22 @@ Stand: {Datum}
   Ob und wann fremde Server die Kopie löschen, kann der Betreiber nicht
   beeinflussen.
 
-## 5. Moderation
+## 5. Feed-Import (nur wenn aktiviert)
+
+- Der Verein bestätigt, dass er die eingereichten Feed-Inhalte importieren und
+  als Termine oder Mitteilungen veröffentlichen darf und die erforderlichen
+  Rechte an den Inhalten hat.
+- ClubPub ruft nur die vom Verein eingetragenen Feed-Adressen ab, nicht die
+  übrige Website. Welche Einträge automatisch veröffentlicht werden, ergibt
+  sich aus der vom Verein geprüften Konfiguration; unklare oder unvollständige
+  Einträge werden nicht automatisch veröffentlicht.
+- Das Verschwinden eines Eintrags aus einem Feed löscht oder sagt einen
+  bereits veröffentlichten Termin nicht automatisch ab.
+- Eine KI-gestützte Klassifizierung erfolgt nur nach gesonderter Freigabe und
+  mit dem dort beschriebenen Transparenzhinweis zu Empfängern,
+  Datenkategorien und Speicherfristen.
+
+## 6. Moderation
 
 - Inhalte können von allen gemeldet werden.
 - Der Betreiber darf Inhalte entfernen, Vereine sperren oder löschen und
@@ -46,19 +61,19 @@ Stand: {Datum}
   mitgeteilt.
 - Beschwerden über Moderationsentscheidungen: {E-Mail}.
 
-## 6. Verfügbarkeit und Haftung
+## 7. Verfügbarkeit und Haftung
 
 - Der Dienst wird ehrenamtlich und ohne Gewähr betrieben. Es gibt keinen
   Anspruch auf ständige Verfügbarkeit.
 - Der Betreiber haftet nur für Vorsatz und grobe Fahrlässigkeit, soweit
   gesetzlich zulässig.
 
-## 7. Kündigung
+## 8. Kündigung
 
 - Ein Verein kann sein Konto jederzeit selbst löschen.
 - Der Betreiber kann den Dienst mit einer Frist von {Frist} einstellen und
   informiert die Vereine per E-Mail.
 
-## 8. Änderungen
+## 9. Änderungen
 
 Änderungen dieser Regeln werden den Vereinen per E-Mail mitgeteilt.

@@ -88,6 +88,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-18 | §5.11.1, §5.11.2 | Authentication hardening after review of #60/#63 (ADR 0020): registration checks ordered so no answer or timing depends on a registered email, data-dependent checks in one write transaction; approve/reject only from `pending` in the transaction; rejection clears the personal data on the actor row at once; login uses the §5.12 client IP; IPv6 limits per /64; limiter maps capped (fail closed); at most 4 concurrent Argon2 hashes; the rehash on login is now done; the common-password blocklist embeds the SecLists list. |
 | 2026-12-18 | §5.11.2, §5.8 AC-20 | Minimum password length raised from 12 to 15 characters (NIST SP 800-63B-4, password as the only factor). Checked when a password is set (registration, change, reset, CLI); existing shorter passwords still log in. The embedded blocklist holds only entries of 15+ characters. |
 | 2026-12-18 | §5.7.5 | Release image built in CI from the release binaries (no build on the server): tags `X.Y.Z`, `X.Y`, `latest` for the highest release, OCI labels, SBOM, provenance and attestations; releases only by admins: the release PR is opened with `GITHUB_TOKEN` (CI started on it by `workflow_dispatch`), the admin tags by hand, the publishing job waits in the environment `release` (ADR 0021; the release App of ADR 0018 is dropped). |
+| 2026-12-18 | §4, §5.3, §5.7–§5.13, new §5.15 | **Proposed F-11 inbound RSS/Atom import** (#68, ADR 0022): versioned source mappings, persistent preview/review, deterministic opt-in automatic publishing, durable idempotent polling, explicit update/delete semantics, `Update{Note}`, and optional AI suggestions behind legal/privacy gates. Research and Rust 1.94 parser spike in `docs/feed-import-research.md`; AC-32 to AC-38 added ignored. |
 
 ### 0.3 Open questions
 
@@ -125,6 +126,17 @@ deployment's configuration, not built-in behaviour.
   email to the operator (address in the Impressum and the terms of use). Check
   with a lawyer whether that meets the notice-and-action duty of hosting
   services (Art. 16 DSA) for a small pilot; the report form follows in the MVP.
+- **Q-11 Pilot feed fixtures and presets.** Open. Collect 5–10 real club feeds
+  and decide which mapping presets, if any, are reliable. Real fixtures are a
+  release gate for F-11; no preset may infer event start from `pubDate`.
+- **Q-12 AI provider and legal review.** Open and blocking only for
+  `[feeds.ai] enabled = true`: operator/controller roles, lawful basis, provider
+  DPA/subprocessors, international transfers, retention/deletion, DPIA/article
+  22 assessment, copyright/feed terms and AI Act intended purpose need review
+  under Q-06. Deterministic F-11 does not depend on this decision.
+- **Q-13 Additional feed formats.** Open. RSS 1.0/RDF, JSON Feed and iCalendar
+  need real-world fixtures and a parser decision (`feed-rs` is the candidate for
+  the first two). They are not promised by F-11 slice 1.
 
 ## 1. Summary
 
@@ -224,8 +236,9 @@ The figures are estimates, not measurements. A load test belongs in the pilot.
 | F-08 Moderation: report, suspend, block servers | Yes | | |
 | F-09 Relay actor for Mobilizon instances | Yes | | |
 | F-10 JSON API with OpenAPI for any web UI (same origin) | Yes | | |
+| F-11 RSS/Atom import with preview, review and durable publishing (§5.15) | | Yes, deterministic; AI suggestions after Q-12 | Automatic AI publishing and additional formats |
 | Replying to inbox items from the club account | | Yes | |
-| Editing announcements (`Update{Note}`) | | Yes | |
+| Editing announcements (`Update{Note}`) | | With F-11 | |
 | Event banners (`Image`/`Document` attachment) after interop tests | | Yes | |
 | API for UIs on other origins (bearer tokens, CORS) | | Yes | |
 | RSVP via Join, capacity limit, waiting list (TentativeAccept) | | Yes | |
@@ -372,7 +385,7 @@ a later migration.
 | `instance` | id (always 1), domain, name, description, default_timezone (from `[instance] timezone`), created_at – mirror of `[instance]`, see below | 1 (+ column new) |
 | `actor` | id, kind (`group` = club, `relay`), slug (immutable), ap_id, name, summary, category (§5.9.6 slug), legal_form (`registered`, `unregistered`), register_nr, register_court, website, street, postal_code, locality, lat, lon, osm_ref, status (`pending`, `active`, `suspended`, `rejected`, `deleted`), status_reason, approved_at, discoverable (default 1), private_key_pem (NULL after deletion is delivered), public_key_pem, created_at, updated_at | 1 (+ columns new) |
 | `event` | uuid, actor_id, name, content, category (NULL = club's), start_time, end_time, previous_start_time, federate_after, timezone, all_day, status (`scheduled`, `cancelled`, `postponed`), location_name, street, postal_code, locality, lat, lon, sequence (default 0), likes_count, announces_count, published, updated, deleted; `CHECK (end_time IS NULL OR end_time >= start_time)` | 1 (+ columns new) |
-| `note` | uuid, actor_id, content, published, updated, deleted, likes_count, announces_count | new |
+| `note` | uuid, actor_id, content, published, updated, deleted, sequence (default 0), federate_after, likes_count, announces_count | new (+ columns with F-11) |
 | `follower` | id, local_actor_id (club or relay), remote_actor_id (URI), inbox, shared_inbox, follow_activity_id, created_at; unique (local_actor_id, remote_actor_id) | 1 (+ columns new) |
 | `delivery_job` | id, actor_id (signing actor), activity_id, inbox_url, host (lowercased host of `inbox_url`), payload, attempts, next_attempt_at, status (`pending`, `done`, `failed`), last_error, created_at | 1 (+ columns new) |
 | `host_health` | domain (PK), consecutive_failures, probe_count, first_failure_at, last_success_at, next_probe_at, unavailable_since | new |
@@ -384,8 +397,11 @@ a later migration.
 | `account` | id, actor_id (unique; NULL for admins), email (unique, lowercase), pw_hash (Argon2id PHC string), is_admin, email_verified_at, declaration (verbatim text), declaration_version, terms_version, declared_at, created_at, last_login_at | new |
 | `session` | id_hash (PK, SHA-256 of the cookie value), account_id, created_at, last_seen_at, expires_at | new |
 | `token` | hash (PK), account_id, purpose (`verify_email`, `change_email`, `reset_password`), new_email (only for `change_email`), expires_at, used_at | new |
-| `mail_job` | id, kind (`m01`–`m12`), to_address, subject, body, attempts, next_attempt_at, status (`pending`, `sent`), last_error, created_at – durable mail queue (§5.11.7); `sent` rows are purged after 24 h | new |
-| `pending_mail` | id, kind (`m01`–`m12`), to_address, subject, body, created_at – without SMTP (§5.11.1) or after failed sends (§5.11.7), purged after 7 days | new |
+| `mail_job` | id, kind (`m01`–`m15`), to_address, subject, body, attempts, next_attempt_at, status (`pending`, `sent`), last_error, created_at – durable mail queue (§5.11.7); `sent` rows are purged after 24 h | new |
+| `pending_mail` | id, kind (`m01`–`m15`), to_address, subject, body, created_at – without SMTP (§5.11.1) or after failed sends (§5.11.7), purged after 7 days | new |
+| `feed_source` | id (UUID), actor_id, url, url_hash, status (`pending`, `active`, `paused`, `error`, `deleted`), default_kind (`event`, `note`, `review`), publish_policy (`review`, `automatic`), mapping_json, mapping_version, poll_interval_seconds, ai_assistance, ai_notice_version (NULL), terms_version, etag, last_modified, last_polled_at, last_success_at, next_poll_at, consecutive_failures, last_error_code, last_error_at, failure_notified_at, review_notified_at, created_at, updated_at – §5.15 | new |
+| `feed_item` | id (UUID), source_id, actor_id, external_id, identity_key, identity_strong, source_url, title, content_text, content_hash, source_published_at, source_updated_at, categories_json, payload_json (normalized event/note draft), suggested_kind (`event`, `note`, `unknown`), classification_source (`manual`, `rule`, `default`, `structured`, `ai`), ai_metadata_json (NULL), reviewed_kind (NULL/`event`/`note`), status (`pending`, `approved`, `ignored`, `published`, `failed`), validation_json, object_type (NULL/`event`/`note`), object_uuid (NULL), ignore_reason (NULL), first_seen_at, last_seen_at, created_at, updated_at – §5.15; unique (source_id, external_id), strong (actor_id, identity_key) unique across sources | new |
+| `feed_poll_job` | id, source_id, attempts, next_attempt_at, claimed_until, status (`pending`, `done`, `failed`), last_error, created_at – durable feed poll queue (§5.15.4) | new |
 | `report` | id, source (`visitor`, `club`, `federation`), reporter (remote actor URI or account id, NULL for visitors), contact_email, target_type (`club`, `event`, `note`, `remote_object`), target_ref, reason (`spam`, `illegal`, `not_a_club`, `other`), comment, activity_id (unique, NULL), status (`open`, `resolved`, `dismissed`), resolution, created_at, notified_at, resolved_at, resolved_by | new |
 | `domain_block` | domain (PK), reason (internal), public_note, created_at, created_by | new |
 | `audit_log` | id, at, account_id, action, target, detail – append-only, kept 1 year | new |
@@ -426,11 +442,16 @@ midnight after the last day (exclusive), both in `timezone` converted to UTC.
 **Indexes:** `event(actor_id, start_time) WHERE deleted IS NULL`,
 `event(start_time) WHERE deleted IS NULL`, `actor(kind, status, category)`,
 `note(actor_id, published) WHERE deleted IS NULL`,
+`note(federate_after) WHERE deleted IS NULL` (F-11),
 `delivery_job(status, next_attempt_at)`, `follower(remote_actor_id)`,
 `inbox_item(actor_id, read, received_at)`, `session(expires_at)`,
 `token(expires_at)`, `mail_job(status, next_attempt_at)`,
 `mail_job(kind, to_address, created_at)` (M-12 throttle),
-`object_reaction(object_uri)`.
+`object_reaction(object_uri)`, `feed_source(actor_id, status)`,
+`feed_source(status, next_poll_at)`, `feed_item(source_id, status, last_seen_at)`,
+`feed_item(actor_id, status)`, unique `feed_item(source_id, external_id)`,
+unique `feed_item(actor_id, identity_key) WHERE identity_strong = 1`,
+`feed_poll_job(status, next_attempt_at)`, `feed_poll_job(source_id, status)`.
 
 **Retention:** tombstones (`event.deleted`, `note.deleted`) are kept 90 days
 for `410` answers, then purged. Other periods are listed in §5.13.
@@ -703,8 +724,9 @@ upcoming public events. `GET /relay/followers`: `totalItems` only.
 
 Activity ids: `Create` = `{object id}#create`, `Update{Event}` =
 `{object id}#update-{sequence}`, `Update{Group}` = `{actor id}#update-{unix_ms}`
-(milliseconds of the change), `Delete` = `{object id}#delete`, `Accept` =
-`{actor id}#accept-{random}`, relay `Announce` = `{base_url}/relay/announces/{uuid}`.
+(milliseconds of the change), `Update{Note}` = `{object id}#update-{sequence}`,
+`Delete` = `{object id}#delete`, `Accept` = `{actor id}#accept-{random}`, relay
+`Announce` = `{base_url}/relay/announces/{uuid}`.
 
 ### 5.5 Incoming activities
 
@@ -850,7 +872,8 @@ ignored (no secure mode in the MVP).
 ### 5.6 Delivery
 
 - **Recipients:**
-  - `Create{Event}`, `Create{Note}`, `Delete{Note}`, `Update{Group}`: club followers.
+  - `Create{Event}`, `Create{Note}`, `Update{Note}`, `Delete{Note}`,
+    `Update{Group}`: club followers.
   - Relay `Announce{Event}`: relay followers (§5.5.3).
   - `Update{Event}`, `Delete{Event}`, `Delete{Group}`: club followers **and**
     relay followers.
@@ -858,9 +881,12 @@ ignored (no secure mode in the MVP).
     [Spec 7.1.3]; duplicates removed by URL. Blocked domains (§5.11.5) and
     unavailable hosts (below) get no jobs.
 - **Shapes [Spec]:**
-  - Change: `Update{actor: club, object: <full Event>, to: [Public], cc:
+  - Event change: `Update{actor: club, object: <full Event>, to: [Public], cc:
     [club followers]}` with a new `updated`; `event.sequence` +1 in the same
     transaction. The embedded object is applied [Conv: Mobilizon, Mastodon].
+  - Announcement change: `Update{actor: club, object: <full Note>, to: [Public],
+    cc: [club followers]}` with a strictly newer `updated` and `note.sequence` +1
+    in the same transaction (with F-11).
   - Cancellation: `Update` with status `CANCELLED`, never `Delete`.
   - Deletion: `Delete{actor: club, object: {"type": "Tombstone", "id":
     <event id>, "formerType": "Event", "deleted": <ts>}, to: [Public], cc:
@@ -877,7 +903,8 @@ ignored (no secure mode in the MVP).
   because it comes from a remote actor document.
 - **Concurrency:** global 16 requests in flight, per host 2 (configurable,
   §5.7.2). The worker polls every 5 s for `status='pending' AND
-  next_attempt_at <= now`, ordered by `next_attempt_at`.
+  next_attempt_at <= now`, ordered by `next_attempt_at`. It also processes due
+  event and, with F-11, note federation rows using the §5.11.3 coalescing rules.
 - **Claiming:** a job is claimed by setting `next_attempt_at = now + 2 min`
   before sending; a crash re-sends at most once. Receivers deduplicate by `id`.
 - **Result classification:**
@@ -979,7 +1006,8 @@ ignored (no secure mode in the MVP).
   migrations; sync the instance row; open the listener. A failure at any step
   aborts with a non-zero exit.
 - Graceful shutdown on SIGTERM/SIGINT: stop accepting; finish HTTP requests
-  (10 s) and drain the workers (15 s, §5.6) in parallel; checkpoint the WAL;
+  (10 s) and drain the inbound, delivery, mail and F-11 feed workers (15 s,
+  §5.6, §5.15.4) in parallel; checkpoint the WAL;
   exit. Both limits start at the signal – before it, the server and the
   workers run without any time limit. Total at most about 20 s; the systemd
   unit allows 30 s. If the HTTP server stops without a signal (an error), the
@@ -1011,6 +1039,8 @@ base_url = "https://vereine.example"   # scheme://domain only, no path or traili
 club = "/clubs/{slug}"
 event = "/events/{uuid}"
 note = "/notes/{uuid}"
+feed_source = "/club/feeds/{id}"       # F-11 source health/setup (§5.15)
+feed_review = "/club/feed-items"      # F-11 review queue (§5.15)
 verify_email = "/verify-email?token={token}"
 reset_password = "/reset-password?token={token}"
 login = "/login"
@@ -1040,6 +1070,15 @@ delivery_per_host = 2
 inbox_per_minute_per_ip = 60
 trusted_proxies = ["127.0.0.1", "::1"]
 
+[feeds]                        # optional, F-11 disabled by default (§5.15.7)
+enabled = false
+poll_interval_seconds = 900
+max_sources_per_club = 3
+max_preview_items = 25
+max_response_bytes = 1048576
+max_items_per_poll = 100
+# Optional [feeds.ai] provider and notice settings: §5.15.7; disabled until Q-12.
+
 [backup]                       # optional, defaults shown
 dir = "backups"                # relative to data_dir
 keep_daily = 14
@@ -1047,10 +1086,10 @@ keep_weekly = 8
 ```
 
 `[web]` lets anyone run the backend with their own UI: the paths are templates
-with `{slug}`, `{uuid}`, `{token}` and `{id}` (= `actor.id`). `[web]
-base_url` must equal `{base_url}` (§5.3); the backend refuses to start
-otherwise. Config key `[instance] timezone` is stored as
-`instance.default_timezone`.
+with `{slug}`, `{uuid}`, `{token}` and `{id}` (= `actor.id`, or the feed source
+id in `feed_source`). `[web] base_url` must equal `{base_url}` (§5.3); the
+backend refuses to start otherwise. Config key `[instance] timezone` is stored
+as `instance.default_timezone`.
 
 #### 5.7.3 Backup, logging, privacy
 
@@ -1060,8 +1099,10 @@ otherwise. Config key `[instance] timezone` is stored as
   timer or cron; no HTTP endpoint. The tile file belongs to the web UI
   deployment and is backed up there.
 - **Logging:** application logs to stdout via `tracing`, level via `RUST_LOG`.
-  No IP addresses, request bodies or email addresses in application logs.
-  The reverse proxy holds the only IP logs, kept at most 7 days.
+  No IP addresses, request bodies or email addresses in application logs. Feed
+  URLs are represented by `feed_source.url_hash`; raw feed/AI payloads and
+  provider keys are never logged (§5.15). The reverse proxy holds the only IP
+  logs, kept at most 7 days.
 - **Privacy:** no tracking, no external scripts or requests from the browser
   (also a rule for the reference UI), only the session cookie (§5.11.2).
 
@@ -1249,6 +1290,34 @@ additionally checked against real Mastodon and Mobilizon (Q-08).
   `pending_mail` row without SMTP) to the right recipient, with a working link
   built from `[web]`, and no mail reveals whether an address is registered.
 
+**Inbound feed import (proposed F-11)**
+
+- **AC-32** A club creates a pending source, previews at most 25 items, classifies
+  and corrects persistent drafts, then activates with each baseline policy; another
+  club gets `404`, CSRF rules apply and OpenAPI lists exactly the implemented routes.
+- **AC-33** Dedicated valid event/note sources publish without a session and after
+  a restart; conditional `304`, strong-identity deduplication across two sources,
+  weak-identity review and transaction retry create exactly one local object and
+  one logical federation sequence.
+- **AC-34** Changed items follow §5.15.4: valid deterministic event and Note updates
+  federate once with increasing `updated`/sequence, unapproved changes leave the
+  published version untouched, kind changes need review and feed-window disappearance
+  never deletes or cancels anything.
+- **AC-35** Mixed, conflicting, incomplete, overlong, past-event and AI-assisted drafts
+  never auto-publish; exact defaults/rules publish only valid deterministic items,
+  and manual approval/publish uses the same validation and transaction as the worker.
+- **AC-36** Feed fetching/parsing refuses credentials, blocked/private/redirect-
+  unsafe targets, HTML instead of a feed, oversized bodies/items/text, DOCTYPE/
+  entity expansion, deep nesting and active HTML; retries/backoff/concurrency follow
+  §5.15 and logs contain no full feed URL, body or provider key.
+- **AC-37** AI is unavailable without instance and club opt-in; the accepted notice
+  version is enforced, payloads are minimized, malformed/hostile provider output and
+  timeouts fall back to review, and no AI-assisted item auto-publishes or raw prompt/
+  response/key is logged.
+- **AC-38** Suspension pauses without replay; source deletion preserves published
+  objects and replay tombstones; club deletion purges feed data; retention/export
+  match §5.13.2 and M-13 to M-15 are deduplicated per incident/7 days.
+
 #### 5.8.1 Interoperability test protocol
 
 Automated tests cannot prove AC-01 to AC-06; real servers can. Before every
@@ -1429,7 +1498,7 @@ one category; an event inherits it unless it sets its own. Output to Mobilizon u
 
 | Method, path | Purpose |
 |---|---|
-| `GET /api/v1/instance` | Name, description, domain, region, `bbox`, `registration_open`, legal data from `[legal]`, `smtp_enabled`, `declaration: {version, text}` |
+| `GET /api/v1/instance` | Name, description, domain, region, `bbox`, `registration_open`, legal data from `[legal]`, `smtp_enabled`, `declaration: {version, text}`, `feeds: {enabled, max_sources_per_club, ai: {enabled, provider_name, notice: {version, text}}?` (§5.15; never an API key) |
 | `GET /api/v1/categories` | §5.9.6 with labels |
 | `GET /api/v1/terms` | Terms of use: `{version, text}` (§5.13) |
 | `GET /api/v1/clubs` | Active clubs; `category`, `place`, `q` (name), paging |
@@ -1459,7 +1528,10 @@ one category; an event inherits it unless it sets its own. Output to Mobilizon u
 | `GET`, `POST /api/v1/me/events` | List (also past), create |
 | `GET`, `PATCH`, `DELETE /api/v1/me/events/{uuid}` | Read, edit, delete |
 | `POST /api/v1/me/events/{uuid}/cancel` | Cancel |
-| `GET`, `POST /api/v1/me/notes`; `DELETE /api/v1/me/notes/{uuid}` | Announcements |
+| `GET`, `POST /api/v1/me/notes`; `PATCH`, `DELETE /api/v1/me/notes/{uuid}` | Announcements; PATCH edits content and federates `Update{Note}` (with F-11) |
+| `GET`, `POST /api/v1/me/feed-sources`; `GET`, `PATCH`, `DELETE /api/v1/me/feed-sources/{id}` | F-11 source setup/configuration (§5.15.6) |
+| `POST /api/v1/me/feed-sources/{id}/preview`, `/activate`, `/poll` | F-11 preview, activation/baseline and manual poll (§5.15.6) |
+| `GET /api/v1/me/feed-items`; `GET`, `PATCH /api/v1/me/feed-items/{id}`; `POST /api/v1/me/feed-items/{id}/publish` | F-11 persistent review and publication (§5.15.6) |
 | `GET /api/v1/me/inbox` | Inbox items, `unread` filter |
 | `PATCH`, `DELETE /api/v1/me/inbox/{id}` | Mark read, delete |
 | `POST /api/v1/me/inbox/{id}/report` | Report a remote item |
@@ -1596,8 +1668,11 @@ event that starts before now → `fields.start_local = start_in_past`. A
 **Announcement**
 
 `NotePublic`: `uuid`, `ap_id`, `url`, `club` (`ClubRef`), `content_html`,
-`published`, `likes_count`, `announces_count`. `NoteOwn` adds `content`
-(plain text). `NoteInput`: `content`, required, 1–500 characters.
+`published`, `updated?`, `likes_count`, `announces_count`. `NoteOwn` adds
+`content` (plain text) and `sequence`. `NoteInput`: `content`, required, 1–500 characters;
+`PATCH /me/notes/{uuid}` takes the same field optionally and returns `NoteOwn`.
+F-11 `FeedSource`, `FeedSourceInput`, `FeedItem` and review payloads are defined
+in §5.15.6 and included in the same generated OpenAPI document.
 
 **Inbox item** (`GET /api/v1/me/inbox`)
 
@@ -1634,7 +1709,9 @@ notes (`403 forbidden`).
 `GET /api/v1/instance` returns `declaration: {version, text}` – the
 self-declaration wording of §5.11.1, a constant in code with a version string
 – so the UI shows exactly what is stored. The terms of use have their own
-`terms_version` (§5.13, `GET /api/v1/terms`).
+`terms_version` (§5.13, `GET /api/v1/terms`). With F-11 it also returns the feed
+capabilities and, when AI is enabled, the current notice `{version, text}` of
+§5.15.8 so the UI can show exactly what the club accepts; never an API key.
 
 **Report**
 
@@ -1700,7 +1777,10 @@ Field codes: `required`, `too_short`, `too_long`, `invalid_format`,
 `end_before_start`, `start_in_past`, `too_long_duration`,
 `invalid_local_time`, `invalid_timezone`, `password_too_short`,
 `password_too_long`, `password_blocked`, `must_be_https`, `must_be_true`,
-`incomplete_location`, `outdated` (stale `declaration_version` or `terms_version`).
+`incomplete_location`, `outdated` (stale `declaration_version`, `terms_version`
+or `ai_notice_version`), `invalid_feed_url`, `unsupported_feed_format`,
+`invalid_mapping`, `incomplete_draft`, `stale_draft`, `feed_fetch_failed`,
+`feed_parse_failed`, `feed_too_large`, `ai_not_enabled` (§5.15).
 
 ### 5.11 Accounts, registration, content and moderation
 
@@ -1799,10 +1879,13 @@ and password reset never reveal whether an email exists.
 | Postpone | `PATCH` with new times and/or `status=postponed`, `sequence+1`; `previous_start_time` per §5.4.3 | `Update{Event}` with `previousStartTime` |
 | Delete event | `deleted=now`, content cleared | `Delete` with `Tombstone`; `410` |
 | Create announcement | insert `note` | `Create{Note}` |
+| Edit announcement | update `content`, strictly newer `updated`, `sequence+1`, `federate_after=now+60 s`; at most 10 updates/hour, further edits move to the next free slot | `Update{Note}` with full Note (with F-11) |
 | Delete announcement | `deleted=now` | `Delete` with `Tombstone`; `410` |
+| F-11 feed create/update | same event/note rules plus origin mapping in one transaction (§5.15.5) | same activities; never a duplicate on retry |
 
 An event cannot start in the past at creation. An event lasts at most 14
-days. Suspended clubs cannot change anything.
+days. Suspended clubs cannot change anything. F-11 adds no exception: stale or
+past imported events wait for review instead of being published automatically.
 
 **Event states:**
 
@@ -1824,9 +1907,11 @@ names in `remote_actor`, stored as plain text – markup is stripped); it is
 sanitized with the incoming whitelist of §5.4 before storing. Sanitized
 remote Note content is limited to 10 000 characters: longer content is
 truncated to 10 000 characters and sanitized again, so no dangling tag
-survives the cut, and the item is stored (decided with issue #28). Limits:
-event name 3–200, location name 150, event description 5000, announcement
-500, club summary 500 characters.
+survives the cut, and the item is stored (decided with issue #28). F-11 feed
+HTML is instead converted to bounded plain text before storage; raw feed HTML is
+not retained and preview HTML is regenerated/sanitized from that text (§5.15.2).
+Limits: event name 3–200, location name 150, event description 5000,
+announcement 500, club summary 500 characters.
 
 #### 5.11.5 Moderation (F-08)
 
@@ -1840,11 +1925,13 @@ event name 3–200, location name 150, event description 5000, announcement
 - **Suspend** (reversible): status `suspended` with reason. The club's AS2
   URLs and inbox answer `403` (§5.2), WebFinger `404`; it disappears from the
   API lists and feeds; no new deliveries. Remote copies stay as they were. **Nothing is federated**, data
-  and keys are kept, unsuspend restores everything (no replay). The club can
-  log in and sees the reason.
+  and keys are kept, unsuspend restores everything (no replay). F-11 sources
+  pause and remain paused after unsuspend until the owner resumes them (§5.15.5).
+  The club can log in and sees the reason.
 - **Delete club** (irreversible; club or admin): `Delete{Group}` (§5.6), then
-  events, notes, followers, inbox items, account and sessions are purged; the
-  `actor` row stays with status `deleted` (slug reserved, `410`).
+  events, notes, followers, inbox items, feed sources/items/jobs/origin mappings,
+  account and sessions are purged; the `actor` row stays with status `deleted`
+  (slug reserved, `410`).
 - **Domain block:** domain, internal reason, optional public note. Inbound
   activities from the domain (and subdomains) get `403`; no deliveries or
   fetches; pending jobs become `failed`; its followers and inbox items are
@@ -1855,8 +1942,10 @@ event name 3–200, location name 150, event description 5000, announcement
   Any other admin action → `409 invalid_state`.
 - **Audit log:** approve, reject, suspend, unsuspend, delete (by admin or by
   the club), block, unblock, resolve report, changes of `legal_form`,
-  `register_nr` or `register_court`, admin login, failed admin login, and the
-  CLI commands `admin create` and `admin reset-password`. Append-only; the
+  `register_nr` or `register_court`, admin login, failed admin login, F-11 source
+  activation/configuration/AI-notice changes (target = source id, never feed
+  content or URL query), and the CLI commands `admin create` and
+  `admin reset-password`. Append-only; the
   entry survives deletion of the account (§5.3). Entries name the acting
   account (`account_id`, shown as `account_email` in the API); CLI entries
   have `account_id` NULL and `detail = 'cli'`, API moderation entries
@@ -1912,6 +2001,9 @@ placeholders and structure in English.
 | M-10 | Club deleted | last address | `{instance}: Ihr Verein wurde gelöscht` |
 | M-11 | New report | `admin_email`, at most one mail per hour listing all reports with `notified_at` NULL, which are then set | `{instance}: Neue Meldungen ({count})` |
 | M-12 | Registration or email change with an address that is already registered | that address | `{instance}: Registrierungsversuch mit Ihrer E-Mail-Adresse` |
+| M-13 | F-11 source enters `error` or its third consecutive poll fails, whichever comes first; at most one per incident | club | `{instance}: Problem mit einem Feed` |
+| M-14 | First successful F-11 poll after M-13 | club | `{instance}: Feed wieder erreichbar` |
+| M-15 | F-11 review queue is non-empty; at most one digest per club per 7 days | club | `{instance}: {count} Feed-Einträge zur Prüfung` |
 
 Bodies (each ends with the signature `– {instance}\n{web.base_url}`):
 
@@ -1948,6 +2040,15 @@ Bodies (each ends with the signature `– {instance}\n{web.base_url}`):
   bleibt unverändert. Haben Sie Ihr Passwort vergessen? {reset_link}. Waren
   Sie das nicht, können Sie diese E-Mail ignorieren.“ – at most one M-12 per
   address per 24 h.
+- **M-13:** „Der Feed {feed_name} konnte nicht verarbeitet werden
+  ({error_code}). Die automatische Verarbeitung ist vorerst unterbrochen.
+  Prüfen Sie die Quelle: {feed_source_link}.“
+- **M-14:** „Der Feed {feed_name} ist wieder erreichbar. Die automatische
+  Verarbeitung wird fortgesetzt. Prüfen Sie die Eintragsliste:
+  {feed_source_link}.“
+- **M-15:** „{count} importierte Einträge warten auf Ihre Prüfung:
+  {feed_review_link}. Diese Einträge werden bis zur Freigabe nicht
+  veröffentlicht.“
 
 No mail goes out for a reset request to an unknown address, and the API
 answer is the same either way (§5.11.2).
@@ -1962,21 +2063,26 @@ address** (§5.7.3), the mail is kept as a `pending_mail` row and the job is
 removed. `pending_mail` is what `GET /api/v1/admin/mail` shows (§5.10.3).
 Without `[smtp]` no job is created: the mail is stored as a `pending_mail`
 row directly. Successful jobs keep status `sent` for 24 hours – so the M-12
-throttle of the last 24 h survives a restart – and are then purged
-(§5.13.2). Recipient addresses appear in no application log and live only in
+throttle of the last 24 h survives a restart – and are then purged (§5.13.2).
+F-11 stores `failure_notified_at`/`review_notified_at` on the source, so M-13
+incident deduplication and the M-15 7-day throttle also survive a restart.
+Recipient addresses appear in no application log and live only in
 `mail_job` and `pending_mail` (§5.7.3).
 
 ### 5.12 Inbound limits and security
 
 - **Body size:** inbox `POST` max 200 KiB (§5.5.4), API requests max 64 KiB;
-  the reverse proxy caps all bodies at 1 MB.
+  feed responses max `[feeds] max_response_bytes` (default 1 MiB, §5.15.7);
+  the reverse proxy caps all incoming bodies at 1 MB.
 - **Rate limiting:** in the application (plain Caddy has none): token bucket
   per IP, 60 inbox requests per minute; 10 failed signature checks per 10 min
   → `429` for 10 min; per signing domain 600 requests per minute. The client
   IP is taken from `X-Forwarded-For` only if the peer is in
-  `trusted_proxies`. Counters live in memory only.
-- **SSRF protection for remote fetches** (actors, keys, WebFinger) and
-  deliveries: `https` only and port 443; DNS resolved first, refusing
+  `trusted_proxies`. Counters live in memory only. F-11 adds the per-source
+  manual-poll limit and global/per-host worker concurrency of §5.15.4.
+- **SSRF protection for remote fetches** (actors, keys, WebFinger, F-11 feeds
+  and operator-configured AI endpoints) and deliveries: `https` only and port
+  443; DNS resolved first, refusing
   loopback, private (RFC 1918), link-local, CGNAT, ULA, multicast and
   unspecified addresses, then connecting to the checked address; no
   credentials in URLs; fetches follow at most 1 redirect, re-checked;
@@ -2008,11 +2114,13 @@ Germany, where the pilot runs.
   at `/impressum` and linked from every page. Club pages show the club's name,
   register number and court; they need no own Impressum while they are hosted
   content of the operator's service.
-- **Privacy notice** (Art. 13 GDPR) at `/datenschutz`: controller, purposes and
-  legal bases (Art. 6(1)(b) club accounts, 6(1)(f) logs and federation),
+- **Privacy notice** (Arts. 13/14 GDPR) at `/datenschutz`: controller, purposes
+  and legal bases (Art. 6(1)(b) club accounts, 6(1)(f) logs and federation),
   recipients (federated servers – copies cannot be recalled technically),
   retention, rights, supervisory authority (Unabhängiges Datenschutzzentrum
-  Saarland), cookie statement.
+  Saarland), cookie statement. With F-11 it also names feed sources and
+  republication purposes; with AI enabled it includes §5.15.8's provider,
+  source, recipient, transfer and retention information.
 - **Cookies:** only the session cookie after login, strictly necessary under
   §25(2) no. 2 TDDDG – no consent banner. Anonymous visitors get no cookie.
 #### 5.13.2 Retention, deletion, export (all jurisdictions)
@@ -2032,6 +2140,10 @@ Germany, where the pilot runs.
 | Rejected registrations | `actor`, `account` | 30 days after rejection |
 | Unverified registrations | `actor`, `account` | 3 days |
 | Delivery payloads | `delivery_job` | `done` 24 h, `failed` 7 days |
+| Feed source configuration | `feed_source` | while the club exists; pending payloads removed on source deletion |
+| Unpublished feed drafts | `feed_item` | 90 days after `last_seen_at`; published normalized drafts/origin mappings while the object/tombstone exists, reduced to origin tombstones on source deletion (§5.15.7) |
+| Feed poll jobs | `feed_poll_job` | `done` 24 h, `failed` 7 days |
+| Raw feed documents and AI prompts/responses | not stored | not retained; only bounded normalized drafts and classification metadata |
 | Received activity ids, inbound queue | `received_activity`, `inbox_queue` | 7 days |
 | Tombstones | `event`, `note` | 90 days |
 | Sessions, tokens | `session`, `token` | until expiry |
@@ -2044,8 +2156,10 @@ Germany, where the pilot runs.
 - **Export** (Art. 15 and 20 GDPR): `GET /api/v1/me/export` returns one JSON
   document with the account (email, dates, declaration), the club profile, all
   events and notes including past ones (plain-text source and generated HTML),
-  the follower count and the inbox items. Follower URIs are not exported
-  (third-party data); deleted objects are not included.
+  the follower count, the inbox items, and F-11 source configuration, review
+  drafts, AI notice acceptances and origin mappings (§5.15.7). Follower URIs,
+  raw feed documents and raw AI payloads are not exported (third-party data or
+  not retained); deleted objects are not included.
 - **Terms of use** (pilot: „Nutzungsregeln“): text file at `[legal]
   terms_path` (Markdown, in the instance language), maintained by the
   operator; required unless
@@ -2059,7 +2173,10 @@ Germany, where the pilot runs.
   what may be published (club events and announcements, no advertising for
   third parties, no unlawful content), that content is copied to other
   servers, moderation rights of the operator (suspend, delete), contact for
-  complaints, and the operator's liability limits. A template ships as
+  complaints, and the operator's liability limits. With F-11 it also covers the
+  club's right to import/republish feed content and the optional AI processing;
+  source creation stores the accepted `terms_version`, and AI uses the separate
+  versioned notice of §5.15.8. A template ships as
   `docs/terms.example.md` (to be reviewed by a lawyer, Q-06).
 
 ### 5.14 Region and language neutrality
@@ -2098,6 +2215,341 @@ core (ADR 0017):
   Saarland `bbox`, `postal_code_pattern = "^[0-9]{5}$"` and German `[web]`
   paths (commented values in `config.example.toml`).
 
+### 5.15 Inbound feed import (F-11)
+
+**Status: proposed for Phase 2; not implemented. AC-32 to AC-38 are ignored.
+Research and parser evidence: [`feed-import-research.md`](feed-import-research.md);
+architecture: ADR 0022.**
+
+#### 5.15.1 Goals and non-goals
+
+A club may register one or more RSS/Atom sources and maintain its existing
+website instead of re-entering every item. Once per-source setup is complete,
+valid deterministic items are polled, published and federated without a club
+session, including after a server restart.
+
+- The API supports multiple sources per club; a source has an explicit default
+  kind (`event`, `note` or `review`), field/category mapping and publish policy.
+- Setup offers a persistent preview of the latest items, manual classification
+  and correction, and an explicit activation/baseline decision.
+- `review` policy never publishes without approval. `automatic` is an explicit
+  per-source opt-in and applies only to complete, deterministic, valid items.
+- Unknown, conflicting, incomplete and weak-identity items remain reviewable.
+  AI may suggest kind or fields, but any draft whose classification or published
+  fields depend on AI output remains reviewable and never auto-publishes in this
+  slice.
+- Only the submitted feed document is fetched. General HTML crawling, arbitrary
+  website scraping, media import, geocoding and AI-generated publication prose
+  are out of scope.
+- RSS 2.0 and Atom 1.0 are supported initially. RSS 1.0/RDF and JSON Feed answer
+  `unsupported_feed_format`; they are not silently treated as RSS 2.0.
+- iCalendar may later use the same normalized draft/review/publication pipeline;
+  it is not implied by this section.
+
+#### 5.15.2 Feed adapter and mapping
+
+`src/feeds` outbound serialization remains independent. A new inbound adapter
+uses `rss` 2.1.2 and `atom_syndication` 0.12.10 and emits ClubPub-owned
+`NormalizedFeed`/`NormalizedItem` values (ADR 0022). Domain and API types do not
+expose parser crate types.
+
+A normalized item contains source identity, original and canonical links,
+title, sanitized plain text, publication/update timestamps, categories,
+namespace-qualified extension values and a content hash. Raw XML and active
+HTML are not stored. HTML is converted deterministically to the plain-text model
+of §5.11.4; preview HTML is generated from that text and sanitized. Scripts,
+event handlers, external resources and tracking attributes never survive.
+Enclosures and other media are ignored in this slice.
+
+The source stores a versioned JSON mapping. Extension selectors match
+**namespace URI + local name**, never an XML prefix; core fields use adapter
+logical names. An optional attribute selects values such as a link `href`.
+Example (illustrative, not a universal preset):
+
+```json
+{
+  "version": 1,
+  "event": {
+    "start": [{"namespace": "http://purl.org/rss/1.0/modules/event/", "name": "startdate"}],
+    "end": [{"namespace": "http://purl.org/rss/1.0/modules/event/", "name": "enddate"}],
+    "location_name": [{"namespace": "http://purl.org/rss/1.0/modules/event/", "name": "location"}]
+  },
+  "categories": {
+    "event": ["Termine", "Events"],
+    "note": ["Neuigkeiten", "News"]
+  }
+}
+```
+
+- The first selector that yields a valid value is used. If several selectors
+  yield conflicting values, the item needs review instead of silently choosing.
+- Mapping `pubDate`, `atom:published` or `dc:date` to event start is allowed only
+  as an explicit per-source mapping. Preview displays a warning that publication
+  and event times can differ; no preset may do this implicitly.
+- Category mappings are exact case-folded labels. Keyword or date inference is
+  not deterministic classification in this slice.
+- Structured event fields may use the old `ev:` module, schema.org XML elements
+  or another explicitly mapped namespace. JSON-LD in a linked HTML page is not
+  fetched. Coordinates are never geocoded; §5.11.6 still applies.
+- Mapping format changes increment `version`. Unknown versions/fields are
+  rejected with `invalid_mapping`; additive mapping revisions are migration-
+  tested before rollout.
+
+#### 5.15.3 Setup, classification and review
+
+A new source starts `pending` and performs no fetch until preview is requested.
+Preview fetches at most the requested number of recent items (default 10,
+maximum 25), upserts normalized drafts and returns them. It never publishes and
+does not activate polling. Drafts persist so classification survives logout.
+
+Classification precedence is:
+
+1. the owner's current manual decision;
+2. an exact per-item/category rule explicitly selected in the mapping;
+3. a complete structured event mapping, marked
+   `classification_source="structured"`, unless it conflicts with the source
+   default;
+4. the source default `event` or `note`;
+5. an optional AI suggestion, marked `classification_source="ai"`;
+6. `unknown` → review.
+
+Automatic eligibility additionally requires that no published field depends on
+AI output; `ai_metadata_json` records such contributions even when the kind came
+from a default/rule. A conflict between explicit structured fields and the
+selected kind, missing required event fields, invalid local times/location,
+overlong text, unstable identity or stale approval always produces validation
+errors and prevents
+automatic publication. Required fields and limits are exactly §5.10.5 and
+§5.11.4; text is not truncated silently to make an item fit.
+
+An item draft has `suggested_kind`, `classification_source` (`manual`, `rule`,
+`default`, `structured`, `ai`), optional provider confidence, `reviewed_kind`,
+`status` (`pending`, `approved`, `ignored`, `published`, `failed`) and normalized
+`event` or `note` input. `approved` requires a complete valid draft. Material
+source changes reset an unpublished approval to `pending`; published objects
+remain unchanged until an approved update is published.
+
+Activation chooses how items already seen during setup are handled:
+
+- `skip`: mark the current baseline ignored with reason `baseline`;
+- `review`: leave them pending;
+- `publish_approved`: publish every currently approved, valid baseline item and
+  leave all others pending.
+
+The source then becomes `active` and schedules its first poll. Manual review and
+activation are the only setup actions requiring a session.
+
+#### 5.15.4 Polling, identity and changes
+
+A durable `feed_poll_job` worker polls active sources independently of sessions.
+The instance default is 15 minutes; each source may select 5 minutes to 24 hours.
+Polling uses jitter, at most 2 global fetches and 1 per host, connect timeout
+5 s/total 10 s, and no fetch while its club is suspended.
+
+- Send `User-Agent: ClubPub/<version> (+{base_url})`,
+  `Accept: application/rss+xml, application/atom+xml, application/xml, text/xml`
+  and `Accept-Encoding: identity`. Accept common XML feed media types;
+  sniff only the bounded body to distinguish a feed from HTML, never to crawl.
+- Store ETag/Last-Modified when supplied and use conditional GET. `304` schedules
+  the next poll without changing items. Feed `ttl`/syndication hints may increase
+  but never decrease the source's selected minimum interval.
+- Retry network errors, `408`, `425`, `429` and `5xx` with capped exponential
+  backoff (1 min, 5 min, 15 min, 1 h, 6 h, 24 h), honouring `Retry-After` up to
+  24 h. Other `4xx`, invalid mappings and malformed feeds become source `error`
+  after the applicable retry and stop automatic publication until reviewed.
+- A successful poll clears the error streak. Failure/recovery and review
+  notifications use the durable mail queue, at most one failure mail per incident
+  and one review digest per 7 days; response bodies and URLs with credentials are
+  never logged.
+
+Identity is determined in this order:
+
+1. Atom `id` or RSS `guid` as an opaque value (`id:<value>`), regardless of
+   `isPermaLink`;
+2. otherwise the canonical alternate link (`url:<normalized URL>`);
+3. otherwise a weak hash of source URL, title, publication timestamp and content
+   (`weak:<sha256>`).
+
+Strong identity keys are unique per club across all its sources, preventing a
+second feed from replaying the same item. Weak keys are unique only per source,
+are labelled `identity_strong=false` and never auto-publish. A parser-generated
+random UUID is never used as identity. Recurring events with different strong
+IDs remain distinct; the same ID with a changed start is an update.
+
+The content hash covers normalized title/text/link/categories/mapped fields, not
+XML formatting. Same identity + same hash is a no-op. Same identity + a new hash
+updates the draft. For a published item:
+
+- automatic mode may apply a valid deterministic update through §5.11.3, with
+  the existing event coalescing and strictly increasing `updated`;
+- every other change becomes `pending` review and leaves the published version
+  untouched;
+- changing `event` ↔ `note` or deleting requires explicit owner action.
+  Automatic kind changes and deletes are forbidden. Cancellation/postponement is
+  accepted only from an explicit source status mapping and follows the normal
+  event lifecycle.
+
+An item disappearing from a feed window changes nothing and supplies no status
+inference; there is no automatic deletion from feed absence.
+
+#### 5.15.5 Transactional publication and lifecycle
+
+One internal `FeedPublisher` serves worker and API requests. For each item it
+validates the current source revision and draft, then in **one SQLite
+transaction** writes the item state, event/note mutation, origin mapping and all
+outbox/delivery jobs. Existing event/note domain functions gain transactional
+variants rather than duplicating federation rules.
+
+- First publication creates the normal Event or Note and relay/follower jobs.
+- An approved changed draft for an already published item updates that object;
+  it never creates a second object. `Update{Note}` is included in F-11 and uses
+  the same coalescing principle as events.
+- A crash retries with the stored object UUID and origin mapping. Unique source
+  identity plus the transaction prevents duplicate local objects/jobs; existing
+  ActivityPub id deduplication protects remote servers.
+- Suspending a club pauses its sources and creates no deliveries. Unsuspending
+  does not replay a backlog: sources remain paused until the owner resumes and
+  chooses how to handle current items.
+- Pausing/deleting a source never deletes already published events/notes. Source
+  deletion removes pending payloads but retains minimal origin tombstones while
+  published objects/tombstones exist, so re-adding a feed cannot replay them.
+- Club deletion purges sources, drafts, jobs and origin mappings with the club.
+
+#### 5.15.6 Club API
+
+All routes use §5.10 authentication, club isolation, CSRF, paging, error envelope
+and generated OpenAPI. Another club's source/item answers `404`. The reference
+UI is a client only; no UI route or provider credential appears here.
+
+| Method, path | Purpose |
+|---|---|
+| `GET`, `POST /api/v1/me/feed-sources` | List/create sources; create starts `pending` and does not fetch |
+| `GET`, `PATCH`, `DELETE /api/v1/me/feed-sources/{id}` | Read, reconfigure or delete; configuration changes return the source to `pending` |
+| `POST /api/v1/me/feed-sources/{id}/preview` | `{limit?}`; fetch/upsert recent drafts without publishing or activating |
+| `POST /api/v1/me/feed-sources/{id}/activate` | `{existing: "skip" \| "review" \| "publish_approved"}`; start durable polling |
+| `POST /api/v1/me/feed-sources/{id}/poll` | Manual poll, rate-limited to once per source per minute |
+| `GET /api/v1/me/feed-items?source_id=&status=` | Paged drafts, newest source update first |
+| `GET`, `PATCH /api/v1/me/feed-items/{id}` | Read or review `{reviewed_kind, event?, note?, decision}`; decision = `pending`, `approved`, `ignored` |
+| `POST /api/v1/me/feed-items/{id}/publish` | Publish an approved draft or its approved update; `201` create, `200` update |
+
+`FeedSourceInput`: `url`, `default_kind`, `publish_policy` (`review` /
+`automatic`), `mapping`, `poll_interval_seconds`, `ai_assistance` (default
+`false`), `ai_notice_version?` (required when AI is requested) and the current
+`terms_version`. URLs are absolute HTTPS without userinfo; §5.12 address/domain
+rules apply.
+
+`FeedSource`: `id`, `url`, `status` (`pending`, `active`, `paused`, `error`,
+`deleted`), `default_kind`, `publish_policy`, `mapping`, `poll_interval_seconds`,
+`ai_assistance`, `terms_version`, `last_polled_at?`, `last_success_at?`,
+`consecutive_failures`, `last_error: {code, at}?`, pending/approved counts and
+timestamps. Secrets and
+raw response bodies are never returned.
+
+`FeedItem`: `id`, `source_id`, `external_id`, `identity_strong`, `source_url`,
+`title`, plain `content`, generated `content_html`, `source_published_at?`,
+`source_updated_at?`, `categories`, `content_hash`, `suggested_kind`,
+`classification_source`, `reviewed_kind?`, `status`, `event?`, `note?`,
+`validation_errors: [{field, code}]`, `object_type?`, `object_uuid?`,
+`first_seen_at`, `last_seen_at`. AI metadata contains provider/model/prompt and
+notice versions, never a key or raw prompt/response.
+
+New field/error codes are `invalid_feed_url`, `unsupported_feed_format`,
+`invalid_mapping`, `incomplete_draft`, `stale_draft`, `feed_fetch_failed`,
+`feed_parse_failed`, `feed_too_large`, `ai_not_enabled` and `outdated` for an
+AI notice version. Fetch/parse failures are normally represented on the source
+or item so a UI can render them without losing the review queue.
+
+#### 5.15.7 Configuration, security, retention and export
+
+Optional configuration, feature-disabled by default (§5.7.2):
+
+```toml
+[feeds]
+enabled = false
+poll_interval_seconds = 900
+max_sources_per_club = 3
+max_preview_items = 25
+max_response_bytes = 1048576
+max_items_per_poll = 100
+
+# Optional; absent means no AI capability. The operator must also complete
+# the legal/provider review in §5.15.8 before setting enabled = true.
+[feeds.ai]
+enabled = false
+provider = "openai_compatible"
+provider_name = "Example inference provider"
+endpoint = "https://inference.example/v1/chat/completions"
+model = "..."
+api_key_env = "CLUBPUB_FEED_AI_API_KEY"
+notice_path = "feed-ai-notice.md"
+provider_privacy_url = "https://inference.example/privacy"
+request_timeout_seconds = 20
+max_items_per_day = 1000
+```
+
+Configuration validation enforces 5 minutes ≤ `poll_interval_seconds` ≤ 24 hours,
+1 ≤ `max_preview_items` ≤ 25, 64 KiB ≤ `max_response_bytes` ≤ 1 MiB and
+1 ≤ `max_items_per_poll` ≤ 100. AI responses are capped at 64 KiB. The API key
+environment variable must be present when AI is enabled; missing configuration
+aborts startup rather than silently disabling a club's chosen source.
+
+Feed fetches reuse §5.12: HTTPS/port 443, no URL credentials, blocked-domain
+checks, DNS resolution and pinning through `SafeResolver`, private/loopback /
+link-local/CGNAT/ULA/multicast/unspecified refusal, at most one revalidated
+redirect, bounded streaming response and no browser requests. `debug` has the
+same narrow meaning as elsewhere. XML/HTML parser limits, entity/DOCTYPE tests,
+per-source/per-host rate limits and cost caps are mandatory. Source URLs may
+contain sensitive query values; `url_hash` is the SHA-256 of the full URL and
+logs store only that hash, never the full URL.
+
+Raw feed documents and raw AI payloads are not retained. Source configuration is
+kept while the club exists. Unpublished item payloads are kept 90 days after
+`last_seen_at`, then purged. Published normalized drafts and origin mappings live
+as long as the object/tombstone so updates remain possible; source deletion
+reduces them to the minimal origin tombstone. Done poll jobs are purged after
+24 h and failed jobs after 7 days. Source/item configuration, reviews, AI notice
+acceptance and origin links are included in `GET /api/v1/me/export`; third-party
+provider raw payloads are not. Retention details are added to §5.13.2.
+
+#### 5.15.8 Optional AI classification and legal/privacy gate
+
+AI is an internal `ClassificationProvider` port, not an API key held by a UI.
+The provider receives only a bounded plain-text title/excerpt, categories and a
+strict target schema. Author email addresses, media, tracking parameters and
+precise coordinates are excluded by default. The endpoint uses HTTPS, a timeout,
+bounded response, rate/cost limits and a circuit breaker; its key is read only
+from `api_key_env`.
+
+Provider output is untrusted data: no tools, URL fetching or code execution;
+strict JSON schema, enum/range/length checks and deterministic validation are
+mandatory. Feed text must not be able to change instructions. Timeout/error or
+invalid output falls back to the deterministic classification or review. Drafts
+record provider/model/prompt/notice versions and `classification_source="ai"`
+when AI supplied the kind; `ai_metadata_json` also records AI-supplied fields.
+Raw prompts, responses, feed bodies and keys are not logged. Every AI-assisted
+draft remains `pending` even when the source is `automatic`. A changed notice
+version invalidates the club's AI opt-in and returns affected sources to
+`pending` until the current version is accepted.
+
+Before per-club opt-in, the API serves the operator's just-in-time notice from
+`notice_path`; its version is the first 12 hex digits of the file's SHA-256, as
+for the terms. The notice covers: controller and roles, purpose/lawful basis,
+source and data categories, provider/subprocessors as recipients, regions and
+transfer safeguards,
+retention/deletion, rights, and any automated-decision information required by
+the operator's assessment. The accepted version is stored on the source.
+
+*Not legal advice.* Public feed content can still contain personal data. GDPR
+Articles 13/14 transparency, Article 6 lawful basis, Article 28 processor terms,
+Chapter V transfers and a risk-based Article 35 DPIA assessment must be reviewed
+for the actual deployment; Article 22 and copyright/feed terms also need
+consideration. AI Act Article 50 depends on intended purpose/output, especially
+AI-generated public-interest text without human review. Slice 1 therefore does
+not generate prose and keeps AI-derived drafts under human editorial control.
+AI stays disabled until the Q-06 operator/lawyer/DPO review is complete; the
+deterministic feature does not depend on that review. See
+[`feed-import-research.md`](feed-import-research.md) for sources.
+
 ## 6. Sources
 
 - [GoToSocial documentation](https://docs.gotosocial.org/en/)
@@ -2115,6 +2567,9 @@ core (ADR 0017):
 - [W3C ActivityPub](https://www.w3.org/TR/activitypub/)
 - [draft-cavage-http-signatures-12](https://datatracker.ietf.org/doc/html/draft-cavage-http-signatures-12)
 - [RFC 5545 iCalendar](https://www.rfc-editor.org/rfc/rfc5545), [RFC 7946 GeoJSON](https://www.rfc-editor.org/rfc/rfc7946)
+- [RSS 2.0](https://www.rssboard.org/rss-specification), [RFC 4287 Atom](https://www.rfc-editor.org/rfc/rfc4287), [RSS 1.0 Event module draft](https://web.resource.org/rss/1.0/modules/event/), [Schema.org Event](https://schema.org/Event)
+- [rust-syndication/rss](https://github.com/rust-syndication/rss), [rust-syndication/atom](https://github.com/rust-syndication/atom), [feed-rs](https://github.com/feed-rs/feed-rs) (F-11 parser research, 2026-12-18)
+- [GDPR](https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng), [EDPB processor opinion 22/2024](https://www.edpb.europa.eu/system/files/documents/2024-10/edpb_opinion_202422_relianceonprocessors-sub-processors_en.pdf), [EDPB AI-model opinion 28/2024](https://www.edpb.europa.eu/news/edpb-opinion-on-ai-models-gdpr-principles-support-responsible-ai_en), [EU AI Act transparency guidelines](https://digital-strategy.ec.europa.eu/en/policies/guidelines-ai-transparency-obligations)
 - [OWASP Password Storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html), [OWASP CSRF](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html), [NIST SP 800-63B](https://pages.nist.gov/800-63-4/sp800-63b.html)
 - [§5 DDG](https://www.gesetze-im-internet.de/ddg/__5.html), [§25 TDDDG](https://www.gesetze-im-internet.de/ttdsg/__25.html), [GDPR](https://eur-lex.europa.eu/eli/reg/2016/679/oj)
 - [Predecessor report: Saarland in the Fediverse](https://claude.ai/artifact/XjUDgw7pJtXAysop9TRNF2)

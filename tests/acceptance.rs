@@ -5260,3 +5260,66 @@ async fn ac31_mail_triggers_send_one_mail_each() {
     let jobs = app.mail_jobs().await;
     assert_eq!(jobs[0].status, "sent", "job marked sent (§5.11.7)");
 }
+
+/// AC-32: Feed source setup, persistent preview/review and activation are isolated club API workflows.
+///
+/// Spec: §5.8 AC-32, §5.15.3, §5.15.6
+#[tokio::test]
+#[ignore = "spec §5.8 AC-32 – F-11 feed import not built yet"]
+async fn ac32_feed_source_preview_review_and_activation_api() {
+    todo!("write together with the feature (spec §5.15.3, §5.15.6)");
+}
+
+/// AC-33: Unattended polling is restart-safe, conditional and idempotent across sources.
+///
+/// Spec: §5.8 AC-33, §5.15.4–§5.15.5
+#[tokio::test]
+#[ignore = "spec §5.8 AC-33 – F-11 feed import not built yet"]
+async fn ac33_unattended_feed_polling_is_durable_and_idempotent() {
+    todo!("write together with the feature (spec §5.15.4–§5.15.5)");
+}
+
+/// AC-34: Feed changes update explicitly; feed-window disappearance never deletes content.
+///
+/// Spec: §5.8 AC-34, §5.15.4–§5.15.5
+#[tokio::test]
+#[ignore = "spec §5.8 AC-34 – F-11 feed import not built yet"]
+async fn ac34_feed_updates_and_disappearance_follow_explicit_lifecycle() {
+    todo!("write together with the feature (spec §5.15.4–§5.15.5)");
+}
+
+/// AC-35: Only complete deterministic drafts auto-publish; all other drafts remain reviewable.
+///
+/// Spec: §5.8 AC-35, §5.15.3
+#[tokio::test]
+#[ignore = "spec §5.8 AC-35 – F-11 feed import not built yet"]
+async fn ac35_feed_classification_fails_closed_to_review() {
+    todo!("write together with the feature (spec §5.15.3)");
+}
+
+/// AC-36: Feed HTTP and parser boundaries enforce SSRF, resource and active-content limits.
+///
+/// Spec: §5.8 AC-36, §5.15.2, §5.15.4, §5.15.7, §5.12
+#[tokio::test]
+#[ignore = "spec §5.8 AC-36 – F-11 feed import not built yet"]
+async fn ac36_feed_fetch_and_parser_security_limits() {
+    todo!("write together with the feature (spec §5.15.7, §5.12)");
+}
+
+/// AC-37: Optional AI suggestions require notice, minimization and fail-closed validation.
+///
+/// Spec: §5.8 AC-37, §5.15.8
+#[tokio::test]
+#[ignore = "spec §5.8 AC-37 – F-11 feed import and Q-12 AI review not built yet"]
+async fn ac37_ai_feed_classification_is_optional_and_fail_closed() {
+    todo!("write together with the feature after Q-12 (spec §5.15.8)");
+}
+
+/// AC-38: Feed suspension, deletion, retention, export and notifications preserve lifecycle rules.
+///
+/// Spec: §5.8 AC-38, §5.15.5, §5.15.7, §5.13.2
+#[tokio::test]
+#[ignore = "spec §5.8 AC-38 – F-11 feed import not built yet"]
+async fn ac38_feed_lifecycle_retention_export_and_notifications() {
+    todo!("write together with the feature (spec §5.15.5, §5.13.2)");
+}

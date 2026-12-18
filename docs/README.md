@@ -6,6 +6,7 @@ built, and every acceptance criterion has a test.
 | Document | Purpose |
 |---|---|
 | [`spec.md`](spec.md) | The specification. Single source of truth for behaviour, data model, protocol details and operations. Sections are referenced from code (`Spec: §5.5`). |
+| [`feed-import-research.md`](feed-import-research.md) | Proposed F-11 inbound RSS/Atom import: feed/club patterns, Rust parser spike, product options and AI/legal research (§5.15, ADR 0022). |
 | [`tasks.md`](tasks.md) | Task list with status, ordered by the pilot plan. |
 | [`adr/`](adr/) | Architecture Decision Records: context, decision and consequences of each significant choice. |
 | [`terms.example.md`](terms.example.md) | Template for an instance's terms of use (German). |
