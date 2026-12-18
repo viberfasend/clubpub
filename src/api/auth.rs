@@ -1272,7 +1272,11 @@ pub async fn register(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let password = input.password.as_deref().unwrap_or("");
+    // Present after validation (`required` otherwise); no fallback value,
+    // so no empty or fixed string can ever reach the hash.
+    let Some(password) = input.password.as_deref() else {
+        return Err(ApiError::validation("password", "required"));
+    };
     // The declaration is stored verbatim with version and time (§5.11.1) –
     // the accepted text is the current one (validated above).
     let current_declaration = crate::api::legal::declaration(&data.config);
