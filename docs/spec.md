@@ -1,6 +1,6 @@
 # ClubPub – Clubs in the Fediverse: Tech Stack and MVP Specification
 
-Last updated: 2026-12-16 · Author: Andreas
+Last updated: 2026-12-18 · Author: Andreas
 
 > This document is the **single source of truth** for ClubPub.
 > Code, tests and ADRs refer to its sections (`§5.5` etc.).
@@ -85,6 +85,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-16 | §4.1, §5.10.3, §5.11.1 | Registration, email verification and approval (`auth/register`, `admin/clubs/{id}/approve`, `…/reject`, M-02 to M-04, AC-19) built ahead of the MVP (#26). `[instance] registration_open` is no longer forced to `false` in the pilot: it drives NodeInfo `openRegistrations`, `GET /api/v1/instance` and `auth/register` alike; the pilot instance sets it to `false` until the reference UI has registration pages. The registration limit (3 per IP per hour, §5.11.2) uses the client IP of §5.12 (`X-Forwarded-For` from trusted proxies). |
 | 2026-12-15 | §5.7.1 | Shutdown clarified after a bug (the 10 s HTTP limit ran from the start, so the server stopped 10 s after every start): both drain limits start at the signal and run in parallel; a server error without a signal stops the workers too and exits non-zero. |
 | 2026-12-15 | §0.3, §2.2, §5.7.4 | Q-05 decided: the reference UI (`viberfasend/clubpub-web`) is an Astro server-rendered Node application, because §5.10.4 requires every function except the map to work without JavaScript. Caddy proxies non-backend paths to the UI server instead of serving files; `[limits] trusted_proxies` lists Caddy and the UI server; the UI sends `Origin = [web] base_url` on non-GET API calls and serves the PMTiles file. |
+| 2026-12-18 | §5.11.1, §5.11.2 | Authentication hardening after review of #60/#63 (ADR 0020): registration checks ordered so no answer or timing depends on a registered email, data-dependent checks in one write transaction; approve/reject only from `pending` in the transaction; rejection clears the personal data on the actor row at once; login uses the §5.12 client IP; IPv6 limits per /64; limiter maps capped (fail closed); at most 4 concurrent Argon2 hashes; the rehash on login is now done; the common-password blocklist embeds the SecLists list (≥ 12 characters). |
 
 ### 0.3 Open questions
 
@@ -1725,7 +1726,20 @@ Flow:
 3. Approve: status `active`, `approved_at`, mail to the club, audit entry.
    Nothing is federated until the club publishes.
 4. Reject (reason required): status `rejected`, mail with the reason, data
-   purged and slug released after 30 days. Nothing is federated.
+   purged at once (account, sessions, tokens, and the address, register data,
+   website and coordinates on the actor row); the slug stays reserved and is
+   released after 30 days. Nothing is federated.
+
+Approve and reject change the status only from `pending`, inside the
+transaction that queues the mail; a concurrent second decision gets `409
+invalid_state` and sends nothing.
+
+Order of the registration checks, so that no answer depends on whether the
+email is registered (§5.11.2): `registration_open`, IP limit, honeypot, field
+validation (`422`), then – for every valid request – password hashing and key
+generation, then in one write transaction slug taken (`422 slug_taken`),
+pending limit (`429`), and only last the email (registered → M-12, nothing
+stored; otherwise create). The same `201` in both cases.
 
 Without `[smtp]`, every mail is stored in `pending_mail` and shown to the admin
 (`GET /api/v1/admin/mail`), who passes the link on. Password reset without
@@ -1736,9 +1750,14 @@ SMTP: `clubpub admin reset-password`. `registration_open = false` disables
 
 - **Passwords:** Argon2id, m = 47104 KiB (46 MiB), t = 1, p = 1 (OWASP), PHC
   string, re-hashed on login when parameters change; hashing in
-  `spawn_blocking`. Length 12–128 characters, no composition rules, no expiry,
-  blocklist of common passwords plus club name, slug and email. Unknown
-  emails are checked against a dummy hash (same time).
+  `spawn_blocking`, at most 4 hashes at once (fewer on smaller machines;
+  further requests wait), so a flood cannot exhaust memory or CPU. Length
+  12–128 characters, no composition rules, no expiry, blocklist of common
+  passwords plus club name, slug and email. The blocklist embeds the
+  SecLists `Pwdb_top-1000000` entries of 12–128 printable ASCII characters
+  (MIT, about 30 000), matched case-insensitively as given and without
+  trailing digits and symbols, plus a few local entries matched as
+  substrings. Unknown emails are checked against a dummy hash (same time).
 - **Sessions:** random 256-bit value in cookie `__Host-session` (`HttpOnly;
   Secure; SameSite=Lax; Path=/`), only its SHA-256 in `session`. Idle timeout
   8 h, absolute 30 days; admin 2 h idle, 12 h absolute. New session on login;
@@ -1748,7 +1767,11 @@ SMTP: `clubpub admin reset-password`. `registration_open = false` disables
   account exists; the 6th failure within 15 min gives `429` for 15 min, the
   same for known and unknown addresses. Additionally per IP in memory. A
   successful login resets the counter. Registration 3 per IP per hour,
-  reports 5 per IP per hour, reset requests 3 per address per hour.
+  reports 5 per IP per hour, reset requests 3 per address per hour. Every
+  per-IP limit uses the client IP of §5.12 (`X-Forwarded-For` only from
+  `trusted_proxies`); IPv6 addresses count per /64 prefix. Each in-memory
+  limiter holds at most 100 000 keys; when it is full after removing
+  expired keys, new keys get `429` (fail closed).
 - **Tokens:** 256-bit random, stored hashed in `token`, single use; reset
   valid 1 h, verification 24 h. Responses of login, registration, email change
 and password reset never reveal whether an email exists.

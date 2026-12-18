@@ -25,3 +25,4 @@ Every ADR refers to the affected sections of `docs/spec.md`.
 | [0017](0017-region-and-language-neutral-core.md) | Region- and language-neutral core | Accepted |
 | [0018](0018-release-automation-and-registry.md) | Conventional Commits, release automation with release-plz, no registry publishing yet | Accepted |
 | [0019](0019-durable-mail-queue.md) | Durable mail queue and lettre for SMTP | Accepted |
+| [0020](0020-authentication-hardening.md) | Authentication hardening: enumeration-safe registration, bounded limiters, embedded password blocklist | Accepted |
