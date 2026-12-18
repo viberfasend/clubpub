@@ -30,7 +30,9 @@ cd /opt/clubpub
 git clone https://github.com/viberfasend/clubpub.git .
 cd deploy
 cp .env.example .env
-# set CLUBPUB_DOMAIN=vereine.example in .env
+# set CLUBPUB_DOMAIN=vereine.example in .env, and pin the release image:
+# CLUBPUB_VERSION=0.1.0 (ghcr.io/viberfasend/clubpub, built by CI – nothing
+# is compiled on the server)
 cp config.example.toml config.toml
 # edit config.toml: domain, admin_email, data_dir = "/data" (already), and the
 # [legal] operator data; copy the terms template into the data volume:
@@ -108,6 +110,7 @@ are pending, the backend first writes `backups/pre-migrate-{last}-{timestamp}.sq
 
 ```sh
 cd /opt/clubpub && git pull && cd deploy
+# set CLUBPUB_VERSION in .env to the new release (see its release notes)
 docker compose pull && docker compose up -d
 ```
 
