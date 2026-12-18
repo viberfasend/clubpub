@@ -20,7 +20,7 @@ pub async fn store_received(
     activity_json: &str,
     target_actor_id: Option<i64>,
 ) -> Result<bool, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     let exists = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM received_activity WHERE activity_id = ?",
     )
@@ -400,4 +400,72 @@ pub async fn list_follower_inboxes(
             .filter(|f| !f.inbox.is_empty())
             .collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The inbox request writes while the inbox and delivery workers commit
+    /// on other connections (§5.5.4 step 8, §5.6). A deferred transaction
+    /// that reads first and writes later gets `SQLITE_BUSY` at once in WAL
+    /// mode when another connection committed in between – the busy timeout
+    /// does not apply – and the inbox answered `500` (seen in AC-06). Every
+    /// call must succeed under concurrent writes.
+    ///
+    /// Spec: §5.5.4 steps 7–8, §5.6 host health, §2.2 (SQLite in WAL mode)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn inbox_writes_succeed_while_workers_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::db::connect(&dir.path().join("t.sqlite3"))
+            .await
+            .unwrap();
+        crate::db::migrate(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO host_health (domain, consecutive_failures) VALUES ('a.example', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut workers = Vec::new();
+        for _ in 0..3 {
+            let pool = pool.clone();
+            let stop = stop.clone();
+            workers.push(tokio::spawn(async move {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = sqlx::query(
+                        "INSERT INTO inbox_queue (activity_json, target_actor_id) VALUES ('{}', NULL)",
+                    )
+                    .execute(&pool)
+                    .await;
+                    tokio::task::yield_now().await;
+                }
+            }));
+        }
+        let mut errors = Vec::new();
+        for i in 0..300 {
+            if let Err(err) =
+                store_received(&pool, &format!("https://a.example/{i}"), "{}", None).await
+            {
+                errors.push(format!("store_received: {err}"));
+            }
+            if let Err(err) =
+                crate::db::hosts::record_success(&pool, "a.example", "2026-12-16T00:00:00Z").await
+            {
+                errors.push(format!("record_success: {err}"));
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for worker in workers {
+            worker.await.unwrap();
+        }
+        assert!(
+            errors.is_empty(),
+            "{} errors, first: {:?}",
+            errors.len(),
+            errors.first()
+        );
+    }
 }
