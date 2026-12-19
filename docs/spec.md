@@ -91,6 +91,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-18 | §4, §5.3, §5.7–§5.13, new §5.15 | **Proposed F-11 inbound RSS/Atom import** (#68, ADR 0022): versioned source mappings, persistent preview/review, deterministic opt-in automatic publishing, durable idempotent polling, explicit update/delete semantics, `Update{Note}`, and optional AI suggestions behind legal/privacy gates. Research and Rust 1.94 parser spike in `docs/feed-import-research.md`; AC-32 to AC-38 added ignored. |
 | 2026-12-19 | §5.7.2 | `[smtp]` TLS mode made explicit after a bug: the transport used implicit TLS on every port, so the documented default port 587 (STARTTLS) never worked. Port 465 uses implicit TLS; every other port requires STARTTLS (no plain-text fallback). |
 | 2026-12-19 | §5.7.5 | The release PR is no longer opened on every push to `main`: a maintainer starts the release automation by hand when a release is due (ADR 0023). A docs-only merge had opened a release PR with an empty changelog section. |
+| 2026-12-19 | §5.7.1, §5.7.2, §5.11.7 | Email setup for hosters: `[smtp]` gains `security` (`starttls`/`tls`/`none`) and optional authentication (both `username`/`password` empty = no AUTH for a local relay); `security = "none"` only for a local relay (loopback/private IP, `localhost` or a single-label name). New CLI command `clubpub mail test <to>` sends a test mail directly via SMTP to verify the setup. New guide `docs/email.md` (provider examples, DNS records SPF/DKIM/DMARC, troubleshooting); `docs/install.md` gained an email setup step. |
 
 ### 0.3 Open questions
 
@@ -996,6 +997,10 @@ ignored (no secure mode in the MVP).
     confirmation): same state rules and effects as §5.11.5;
   - `clubpub domain-block add <domain> --reason <text> [--public-note <text>]`,
     `clubpub domain-block remove <domain>`, `clubpub domain-block list`;
+  - `clubpub mail test <to>`: sends a test mail directly via the configured
+    `[smtp]` transport (not through the queue) to verify the email setup
+    (§5.11.7); fails when the server is unreachable or the credentials are
+    wrong. Without `[smtp]` it explains the configuration and exits non-zero;
   - every `club …` and `domain-block …` command writes an `audit_log` entry
     with `account_id` NULL and `detail` = `cli`.
   Commands that change data run against the same database file as a running
@@ -1051,10 +1056,11 @@ admin_club = "/admin/clubs/{id}"
 admin_reports = "/admin/reports"
 # The German pilot UI sets e.g. club = "/verein/{slug}", event = "/termin/{uuid}".
 
-[smtp]                         # optional (§5.11.1)
+[smtp]                         # optional (§5.11.1, §5.11.7)
 host = "..."
-port = 587                     # 465 = implicit TLS; any other port = STARTTLS, required
-username = "..."
+port = 587                     # 587 = STARTTLS, 465 = implicit TLS, 25 = local relay
+security = "starttls"          # optional: "starttls", "tls" or "none" (local relay only); default by port: 465 = "tls", otherwise "starttls"
+username = "..."               # both empty = no SMTP AUTH (local relay)
 password = "..."
 from = "ClubPub <noreply@vereine.example>"
 
@@ -1092,6 +1098,19 @@ with `{slug}`, `{uuid}`, `{token}` and `{id}` (= `actor.id`, or the feed source
 id in `feed_source`). `[web] base_url` must equal `{base_url}` (§5.3); the
 backend refuses to start otherwise. Config key `[instance] timezone` is stored
 as `instance.default_timezone`.
+
+`[smtp]` is validated at startup (§5.7.1): `host` and `from` must not be
+empty; `username` and `password` must both be set (SMTP AUTH) or both empty
+(no authentication – local relay). `security` is `starttls` (STARTTLS
+required, no plain-text fallback), `tls` (implicit TLS from the first byte)
+or `none` (no encryption). Without `security`, port 465 means `tls` and every
+other port `starttls`, so configurations from before the key keep working. `none`
+is accepted only for a local relay: a loopback, private, link-local or unique
+local IP address, `localhost`, or a single-label name such as a Compose
+service; every dotted host name is refused, since names are not resolved at
+startup. See `docs/email.md` for provider examples, DNS
+records (SPF/DKIM/DMARC) and troubleshooting. `clubpub mail test <to>` sends
+a test mail directly via SMTP to verify the setup.
 
 #### 5.7.3 Backup, logging, privacy
 
