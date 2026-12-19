@@ -86,7 +86,7 @@ terms_path = "terms.md"                 # required unless debug = true (§5.13)
 # database as `pending_mail` (§5.11.1) and shown to the admin.
 # [smtp]
 # host = "smtp.example.org"
-# port = 587
+# port = 587                         # STARTTLS (required); 465 = implicit TLS
 # username = "clubpub@vereine.example"
 # password = "secret"
 # from = "ClubPub <clubpub@vereine.example>"

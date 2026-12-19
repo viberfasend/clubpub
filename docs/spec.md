@@ -89,6 +89,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-18 | §5.11.2, §5.8 AC-20 | Minimum password length raised from 12 to 15 characters (NIST SP 800-63B-4, password as the only factor). Checked when a password is set (registration, change, reset, CLI); existing shorter passwords still log in. The embedded blocklist holds only entries of 15+ characters. |
 | 2026-12-18 | §5.7.5 | Release image built in CI from the release binaries (no build on the server): tags `X.Y.Z`, `X.Y`, `latest` for the highest release, OCI labels, SBOM, provenance and attestations; releases only by admins: the release PR is opened with `GITHUB_TOKEN` (CI started on it by `workflow_dispatch`), the admin tags by hand, the publishing job waits in the environment `release` (ADR 0021; the release App of ADR 0018 is dropped). |
 | 2026-12-18 | §4, §5.3, §5.7–§5.13, new §5.15 | **Proposed F-11 inbound RSS/Atom import** (#68, ADR 0022): versioned source mappings, persistent preview/review, deterministic opt-in automatic publishing, durable idempotent polling, explicit update/delete semantics, `Update{Note}`, and optional AI suggestions behind legal/privacy gates. Research and Rust 1.94 parser spike in `docs/feed-import-research.md`; AC-32 to AC-38 added ignored. |
+| 2026-12-19 | §5.7.2 | `[smtp]` TLS mode made explicit after a bug: the transport used implicit TLS on every port, so the documented default port 587 (STARTTLS) never worked. Port 465 uses implicit TLS; every other port requires STARTTLS (no plain-text fallback). |
 
 ### 0.3 Open questions
 
@@ -1051,7 +1052,7 @@ admin_reports = "/admin/reports"
 
 [smtp]                         # optional (§5.11.1)
 host = "..."
-port = 587
+port = 587                     # 465 = implicit TLS; any other port = STARTTLS, required
 username = "..."
 password = "..."
 from = "ClubPub <noreply@vereine.example>"
