@@ -18,7 +18,25 @@ do not add entries under Unreleased in feature PRs.
 
 ### Fixed
 
-- *(mail)* Use STARTTLS for [smtp] ports other than 465 ([#72](https://github.com/viberfasend/clubpub/pull/72))
+- *(mail)* Use STARTTLS for [smtp] ports other than 465 ([#72](https://github.com/viberfasend/clubpub/pull/72)).
+  In 0.1.0 no mail could be sent on the default port 587: the client
+  expected implicit TLS. Mail queued while it failed is retried as usual or
+  sits in `pending_mail` for the admin.
+
+### Configuration
+
+- `[smtp] security` (optional): `starttls`, `tls` or `none`. Without it,
+  port 465 uses implicit TLS and every other port requires STARTTLS, so
+  existing `[smtp]` sections keep working, including the port 465
+  workaround for 0.1.0. `none` is accepted only for a local relay (loopback
+  or private IP address, `localhost`, or a single-label name such as a
+  Compose service).
+- `[smtp] username` and `password` may both be empty (no SMTP AUTH, local
+  relay); `port` defaults to 587.
+- New command `clubpub mail test <to>` sends a test mail directly over SMTP
+  (`docker compose exec backend /clubpub mail test you@example.org`). Guide:
+  `docs/email.md`.
+- No database migrations; no API changes.
 
 ## [0.1.0] - 2026-12-18
 

@@ -65,7 +65,7 @@ that trip agents up:
   Conventional Commit titles of squash-merged PRs, but only when a
   maintainer runs the workflow `Release PR` by hand (ADR 0023). Do not start
   it unless the maintainer asks.
-- After the release PR is merged, an admin pushes a signed `vX.Y.Z` tag.
+- After the release PR is merged, an admin pushes an annotated `vX.Y.Z` tag (signing is optional, spec §5.7.5).
   `release.yml` builds static musl binaries (x86_64, aarch64), then the job
   **"GitHub Release and container image" waits** for an admin to approve the
   `release` environment ("deployment protection rules", *Review deployments*
