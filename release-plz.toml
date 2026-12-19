@@ -1,7 +1,8 @@
 # release-plz configuration (spec §5.7.5, ADR 0018).
 # Reference: https://release-plz.dev/docs/config
 #
-# Flow: every push to `main` updates one release PR ("chore: release vX.Y.Z")
+# Flow: a maintainer starts `.github/workflows/release-plz.yml` by hand
+# (ADR 0023); it opens or updates one release PR ("chore: release vX.Y.Z")
 # with the next version in Cargo.toml/Cargo.lock and a new CHANGELOG.md
 # section, both derived from the Conventional Commit titles since the last
 # tag. An admin merges that PR and pushes the tag `vX.Y.Z` by hand, which

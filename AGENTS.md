@@ -62,7 +62,9 @@ that trip agents up:
 
 - Do not bump the version or edit `CHANGELOG.md` release sections by hand.
   release-plz opens a release PR (`chore: release vX.Y.Z`) from the
-  Conventional Commit titles of squash-merged PRs.
+  Conventional Commit titles of squash-merged PRs, but only when a
+  maintainer runs the workflow `Release PR` by hand (ADR 0023). Do not start
+  it unless the maintainer asks.
 - After the release PR is merged, an admin pushes a signed `vX.Y.Z` tag.
   `release.yml` builds static musl binaries (x86_64, aarch64), then the job
   **"GitHub Release and container image" waits** for an admin to approve the

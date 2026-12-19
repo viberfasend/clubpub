@@ -1,6 +1,6 @@
 # 0018 – Conventional Commits, release automation with release-plz, no registry publishing yet
 
-- Status: Accepted; the release App (tag creation by release-plz) is superseded by [ADR 0021](0021-release-image-from-release-binaries.md) – admins tag by hand
+- Status: Accepted; the release App (tag creation by release-plz) is superseded by [ADR 0021](0021-release-image-from-release-binaries.md) – admins tag by hand; the push trigger is replaced by a manual start ([ADR 0023](0023-release-pr-on-demand.md))
 - Date: 2026-12-13
 - Spec: §5.7.5
 
@@ -43,7 +43,8 @@ Facts that shape the decision:
    `.github/workflows/release-plz.yml`):
    - `git_only = true`: the last version comes from the tags `vX.Y.Z`, not
      from crates.io, and nothing is published.
-   - On each push to `main` it updates a **release PR** `chore: release
+   - On each push to `main` (since [ADR 0023](0023-release-pr-on-demand.md):
+     when a maintainer starts it) it updates a **release PR** `chore: release
      vX.Y.Z` with the version in `Cargo.toml`/`Cargo.lock` and a new
      `CHANGELOG.md` section in Keep a Changelog form (`feat` → Added, `fix`
      → Fixed, `perf`/`refactor`/`revert`/breaking → Changed; docs, tests,

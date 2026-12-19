@@ -90,6 +90,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-18 | §5.7.5 | Release image built in CI from the release binaries (no build on the server): tags `X.Y.Z`, `X.Y`, `latest` for the highest release, OCI labels, SBOM, provenance and attestations; releases only by admins: the release PR is opened with `GITHUB_TOKEN` (CI started on it by `workflow_dispatch`), the admin tags by hand, the publishing job waits in the environment `release` (ADR 0021; the release App of ADR 0018 is dropped). |
 | 2026-12-18 | §4, §5.3, §5.7–§5.13, new §5.15 | **Proposed F-11 inbound RSS/Atom import** (#68, ADR 0022): versioned source mappings, persistent preview/review, deterministic opt-in automatic publishing, durable idempotent polling, explicit update/delete semantics, `Update{Note}`, and optional AI suggestions behind legal/privacy gates. Research and Rust 1.94 parser spike in `docs/feed-import-research.md`; AC-32 to AC-38 added ignored. |
 | 2026-12-19 | §5.7.2 | `[smtp]` TLS mode made explicit after a bug: the transport used implicit TLS on every port, so the documented default port 587 (STARTTLS) never worked. Port 465 uses implicit TLS; every other port requires STARTTLS (no plain-text fallback). |
+| 2026-12-19 | §5.7.5 | The release PR is no longer opened on every push to `main`: a maintainer starts the release automation by hand when a release is due (ADR 0023). A docs-only merge had opened a release PR with an empty changelog section. |
 
 ### 0.3 Open questions
 
@@ -1171,9 +1172,10 @@ Minimal systemd unit: `User=clubpub`, `ExecStart=/opt/clubpub/clubpub serve
   the environment `release`, which accepts only `v*` tags and needs an
   admin's approval (ADR 0021).
 - **Release process (ADR 0018):** commit titles on `main` are Conventional
-  Commits (squash merge: the PR title is the commit). The release automation
-  (release-plz) keeps a release PR up to date with the next version and a
-  generated `CHANGELOG.md` section; maintainers complete that section
+  Commits (squash merge: the PR title is the commit). When a release is due,
+  a maintainer starts the release automation (release-plz) by hand; it opens
+  or updates a release PR with the next version and a generated
+  `CHANGELOG.md` section (ADR 0023); maintainers complete that section
   (migrations, configuration, breaking API changes) in the release PR.
   After merging it, an admin pushes the tag `vX.Y.Z` by hand; no bot can
   create release tags (ADR 0021). Below 1.0, a breaking change bumps the minor

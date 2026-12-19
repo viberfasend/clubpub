@@ -1,10 +1,13 @@
 # Release PR (spec §5.7.5, ADR 0018, ADR 0021,
 # docs/maintainers/releasing.md). Configuration: release-plz.toml.
 #
-# On every push to `main`, release-plz opens or updates the release PR
-# "chore: release vX.Y.Z" with the next version (Cargo.toml, Cargo.lock) and
-# a CHANGELOG.md section, derived from the Conventional Commit titles since
-# the last tag (Cargo SemVer). Then CI is started on the release branch.
+# Started by hand only (Actions → "Release PR" → Run workflow on `main`, or
+# `gh workflow run release-plz.yml --ref main`; ADR 0023). release-plz then
+# opens or updates the release PR "chore: release vX.Y.Z" with the next
+# version (Cargo.toml, Cargo.lock) and a CHANGELOG.md section, derived from
+# the Conventional Commit titles since the last tag (Cargo SemVer). Then CI
+# is started on the release branch. Merges to `main` do not touch an open
+# release PR: run the workflow again before merging it.
 #
 # Releasing stays with an admin: merge the release PR, then push the tag
 # `vX.Y.Z` by hand. Only admins may create `v*` tags (ruleset
@@ -24,8 +27,6 @@
 name: Release PR
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
