@@ -17,7 +17,7 @@ PR "feat(api): …"  --squash-->  main
                                                                   |
                                           admin completes CHANGELOG, merges
                                                                   |
-                                     admin: git tag -s v0.2.0 && git push origin v0.2.0
+                                     admin: git tag -a v0.2.0 -m v0.2.0 && git push origin v0.2.0
                                                                   |
                          release.yml: musl binaries (Blacksmith, native x86_64 + arm64)
                                                                   |
@@ -100,7 +100,7 @@ start. So the first tag is made by hand, and the release PR job waits for it.
    ```sh
    git fetch origin
    git log -1 origin/main            # the "chore: release v0.1.0" commit
-   git tag -s v0.1.0 -m "v0.1.0" origin/main
+   git tag -a v0.1.0 -m "v0.1.0" origin/main
    git push origin v0.1.0
    ```
 
@@ -151,13 +151,16 @@ start. So the first tag is made by hand, and the release PR job waits for it.
    ```sh
    git fetch origin
    git log -1 --format=%s origin/main   # "chore: release vX.Y.Z (#NN)"
-   git tag -s vX.Y.Z -m "vX.Y.Z" origin/main
+   git tag -a vX.Y.Z -m "vX.Y.Z" origin/main   # -s instead of -a if you have a signing key
    git push origin vX.Y.Z
    ```
 
    `release.yml` checks that `Cargo.toml` says `X.Y.Z` and that
    `CHANGELOG.md` has a `## [X.Y.Z]` section; a wrong tag fails before
    anything is published.
+   If the release PR was merged before its section was complete, complete it
+   in a `docs(changelog): …` PR and tag that merge commit instead (as for
+   0.2.0): no release PR may be merged in between.
 6. **Approve** the `release` environment in the `Release` run (Actions →
    *Review deployments*). The image and the GitHub Release follow within a
    few minutes.
