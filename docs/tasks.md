@@ -240,11 +240,53 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-29 | `ac29_reports_from_visitors_and_flags` | ignored |
 | AC-30 | `ac30_startup_backup_and_domain_guard` | enabled |
 | AC-31 | `ac31_mail_triggers_send_one_mail_each` | enabled (partly; the report trigger follows in #29) |
+| AC-32 | `ac32_feed_source_preview_review_and_activation_api` | ignored (F-11 proposed) |
+| AC-33 | `ac33_unattended_feed_polling_is_durable_and_idempotent` | ignored (F-11 proposed) |
+| AC-34 | `ac34_feed_updates_and_disappearance_follow_explicit_lifecycle` | ignored (F-11 proposed) |
+| AC-35 | `ac35_feed_classification_fails_closed_to_review` | ignored (F-11 proposed) |
+| AC-36 | `ac36_feed_fetch_and_parser_security_limits` | ignored (F-11 proposed) |
+| AC-37 | `ac37_ai_feed_classification_is_optional_and_fail_closed` | ignored (F-11 + Q-12) |
+| AC-38 | `ac38_feed_lifecycle_retention_export_and_notifications` | ignored (F-11 proposed) |
+
+## F-11 Inbound feed import (proposed §5.15, ADR 0022, #68)
+
+Spec first, then ignored acceptance test, then implementation. The reference UI
+is a separate repository and must only consume §5.15.6.
+
+- [x] Research RSS/Atom event semantics, club/WordPress patterns, legal/privacy
+  questions and Rust parsers; run the RSS/Atom extension probe on Rust 1.94 –
+  `docs/feed-import-research.md`
+- [x] Proposed spec, ADR 0022 and AC-32–AC-38 stubs – §5.15, §5.8
+- [ ] Collect 5–10 real pilot feeds and turn identity/namespace/update cases into
+  fixtures; decide presets and RSS 1.0/JSON Feed/iCalendar scope (Q-11, Q-13)
+- [ ] Add `feed_source`, `feed_item`, `feed_poll_job` migration and retained
+  origin mappings; implement normalized adapter types – §5.3, §5.15.2 → AC-32/33
+- [ ] Promote `rss` to production and add direct `atom_syndication`; implement
+  RSS 2.0/Atom 1.0 parsing, namespace-URI mappings, bounded text/HTML conversion
+  and malformed-feed fixtures; dependency review required – §5.15.2 → AC-35/36
+- [ ] Implement source/preview/review/activation/publication API with club
+  isolation, CSRF, errors and generated OpenAPI – §5.15.6 → AC-32/35
+- [ ] Implement durable conditional-GET worker, backoff, per-host limits,
+  identity/content hashes and transactional `FeedPublisher`; refactor existing
+  event/note domain functions into transactional variants – §5.15.4–§5.15.5 →
+  AC-33/34
+- [ ] Add `Update{Note}` and note PATCH, explicit update/kind/delete rules and
+  replay-resistant source/club lifecycle – §5.10, §5.11.3, §5.15.5 → AC-34/38
+- [ ] Add feed security/fuzz tests, retention/export, audit entries and M-13 to
+  M-15 in both locales – §5.7, §5.11.7, §5.12–§5.13 → AC-36/38
+- [ ] After Q-12 legal/provider approval only: implement the internal AI
+  provider port, versioned notice/opt-in, minimization, schema validation, cost
+  controls and fail-closed suggestions – §5.15.8 → AC-37
+- [ ] Implement setup/health/review pages in `viberfasend/clubpub-web`; no UI
+  implementation in this repository – §5.10.4, §5.15.6
+- [ ] Pilot real feeds for four weeks: measure false publications, duplicates,
+  missed updates, fetch failures, review backlog and operator/club effort before
+  enabling automatic mode more broadly – §5.15, Q-11
 
 ## Phase 2 and 3
 
 See §4. Not part of the MVP; RSVPs via `Join` are Phase 2 (Q-01 decided).
 
-- Phase 2: replies, announcement edits, banners and RSVP ([#33](https://github.com/viberfasend/clubpub/issues/33)), API for other origins (Q-09; [#25](https://github.com/viberfasend/clubpub/issues/25), [#34](https://github.com/viberfasend/clubpub/issues/34)), and community features ([#35](https://github.com/viberfasend/clubpub/issues/35)).
+- Phase 2: replies, banners and RSVP ([#33](https://github.com/viberfasend/clubpub/issues/33)); announcement edits move into F-11 above; API for other origins (Q-09; [#25](https://github.com/viberfasend/clubpub/issues/25), [#34](https://github.com/viberfasend/clubpub/issues/34)), and community features ([#35](https://github.com/viberfasend/clubpub/issues/35)).
 - Phase 3: own domains, account migration, Postgres and RFC 9421 ([#36](https://github.com/viberfasend/clubpub/issues/36)).
 - Pilot notice-and-action decision: notices by email only (Q-10; [#24](https://github.com/viberfasend/clubpub/issues/24)).
