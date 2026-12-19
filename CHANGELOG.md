@@ -10,6 +10,7 @@ do not add entries under Unreleased in feature PRs.
 
 ## [Unreleased]
 
+
 ## [0.1.0] - 2026-12-18
 
 First release: the pilot of spec §4.1, plus parts of the MVP built ahead of
