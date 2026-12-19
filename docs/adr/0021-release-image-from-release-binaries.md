@@ -53,7 +53,8 @@ for a step an admin can do in one command.
   release (cache poisoning). With native runners and no QEMU the build is
   fast without one; the image build has nothing to cache.
 - **No release App; the admin tags.** release-plz still opens and updates
-  the release PR on every push to `main` (version and CHANGELOG from the
+  the release PR on every push to `main` (since ADR 0023: only when a
+  maintainer starts it by hand) (version and CHANGELOG from the
   Conventional Commits), now with `GITHUB_TOKEN`. Events of that token start
   no workflows, so the job then starts `ci.yml` on the release branch with
   `workflow_dispatch` (the documented exception); the check runs attach to

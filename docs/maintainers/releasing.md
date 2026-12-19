@@ -7,7 +7,12 @@ Contributors only need the PR title rules in
 ## Overview
 
 ```text
-PR "feat(api): …"  --squash-->  main  --release-plz.yml-->  release PR "chore: release v0.2.0"
+PR "feat(api): …"  --squash-->  main
+                                  |
+            admin: Run workflow "Release PR" (release-plz.yml, by hand)
+                                  |
+                                  v
+                       release PR "chore: release v0.2.0"
                                                               (+ CI started on it)
                                                                   |
                                           admin completes CHANGELOG, merges
@@ -102,12 +107,21 @@ start. So the first tag is made by hand, and the release PR job waits for it.
 3. `release.yml` builds the binaries; approve the `release` environment in
    the run (Actions → the run → *Review deployments*). It then pushes the
    image and creates the GitHub Release (notes = the `## [0.1.0]` section).
-   From the next push to `main` on, release-plz keeps a release PR open.
+   Later releases start with the workflow `Release PR` (below); it never
+   runs on its own.
 
 ## Regular releases
 
-1. After every merge to `main`, the job `release PR` opens or updates the PR
-   `chore: release vX.Y.Z` (label `release`, author: `github-actions`). It
+1. When a release is due, start the workflow by hand (ADR 0023):
+
+   ```sh
+   gh workflow run release-plz.yml --repo viberfasend/clubpub --ref main
+   ```
+
+   (or Actions → *Release PR* → *Run workflow* on `main`). The job
+   `release PR` opens or updates the PR `chore: release vX.Y.Z` (label
+   `release`, author: `github-actions`). Merges to `main` after that do not
+   update it: run the workflow again to pick them up. It
    changes `Cargo.toml`, `Cargo.lock` and adds `## [X.Y.Z](compare link) -
    date` to `CHANGELOG.md`, built from the PR titles since the last tag. The
    job then starts CI on the release branch (`workflow_dispatch`), so the
@@ -123,8 +137,8 @@ start. So the first tag is made by hand, and the release PR job waits for it.
    Use `### Database migrations`, `### Configuration` and the generated
    `### Changed` as in the 0.1.0 section; the PR descriptions of the merged
    PRs say what operators must do. Reword generated lines where helpful.
-   Do this last: if `main` gets new commits after your edit, release-plz
-   closes the edited PR (it never overwrites someone else's commits) and
+   Do this last: if `main` gets new commits after your edit and you run the
+   workflow again, release-plz closes the edited PR (it never overwrites someone else's commits) and
    opens a new one; copy your edit over.
 3. **Check the version.** Below 1.0: `!` (breaking) → `0.(x+1).0`, everything
    else → patch. If a breaking change was merged without `!`, change the

@@ -206,7 +206,8 @@ checked – only the PR title ends up on `main`.
 
 **How versions are derived.** Releases are prepared by
 [release-plz](https://release-plz.dev/) ([ADR 0018](docs/adr/0018-release-automation-and-registry.md)).
-After each merge it updates a release PR `chore: release vX.Y.Z` that bumps
+When a release is due, a maintainer starts it, and it opens a release PR
+`chore: release vX.Y.Z` that bumps
 the version in `Cargo.toml` and adds a `CHANGELOG.md` section built from the
 PR titles since the last tag. While ClubPub is below 1.0, a breaking change
 (`!`) bumps `0.x.y` to `0.(x+1).0` and everything else bumps the patch
