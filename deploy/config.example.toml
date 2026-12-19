@@ -63,7 +63,7 @@ keep_weekly = 8
 # (§5.11.1) and shown to the admin via GET /api/v1/admin/mail.
 # [smtp]
 # host = "smtp.example.org"
-# port = 587
+# port = 587                         # STARTTLS (required); 465 = implicit TLS
 # username = "clubpub@vereine.example"
 # password = "secret"
 # from = "ClubPub <clubpub@vereine.example>"

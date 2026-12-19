@@ -210,8 +210,10 @@ pub trait MailTransport: Send + Sync {
 }
 
 /// SMTP transport via `lettre` (ADR 0019), built once at startup from
-/// `[smtp]`. `relay()` uses STARTTLS on the submission port (default 587)
-/// when the server offers it.
+/// `[smtp]`. Port 465 uses implicit TLS (`relay()`); every other port,
+/// including the default 587, uses `starttls_relay()`, which requires
+/// STARTTLS and never falls back to plain text. Note that lettre's `relay()`
+/// is implicit TLS, not STARTTLS: with port 587 it never connected.
 ///
 /// Spec: §5.11.7, §5.7.2 `[smtp]`, ADR 0019
 pub struct SmtpMailTransport {
@@ -225,8 +227,19 @@ impl SmtpMailTransport {
     ///
     /// Spec: §5.7.2, §5.7.1
     pub fn new(smtp: &crate::config::SmtpConfig) -> anyhow::Result<Self> {
+        Self::with_tls_mode(smtp, smtp.port == IMPLICIT_TLS_PORT)
+    }
+
+    /// Builds the transport with implicit TLS or required STARTTLS.
+    fn with_tls_mode(smtp: &crate::config::SmtpConfig, implicit_tls: bool) -> anyhow::Result<Self> {
         use std::str::FromStr as _;
-        let transport = lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::relay(&smtp.host)?
+        type Smtp = lettre::AsyncSmtpTransport<lettre::Tokio1Executor>;
+        let builder = if implicit_tls {
+            Smtp::relay(&smtp.host)?
+        } else {
+            Smtp::starttls_relay(&smtp.host)?
+        };
+        let transport = builder
             .port(smtp.port)
             .credentials(lettre::transport::smtp::authentication::Credentials::new(
                 smtp.username.clone(),
@@ -241,6 +254,9 @@ impl SmtpMailTransport {
         })
     }
 }
+
+/// SMTPS port (RFC 8314): implicit TLS from the first byte (§5.7.2).
+const IMPLICIT_TLS_PORT: u16 = 465;
 
 /// `Mailbox` as the RFC 5322 string the `Message` builder takes.
 fn to_string(mailbox: &lettre::message::Mailbox) -> String {
@@ -417,4 +433,64 @@ pub async fn queue_m12(data: &FedData, mail: &OutgoingMail) -> crate::Result<()>
         return Ok(()); // throttled (§5.11.7)
     }
     queue(data, mail).await
+}
+
+#[cfg(test)]
+mod smtp_transport_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    /// Sends one mail against a fake SMTP server that only writes the
+    /// greeting, and returns the first bytes the client answers with.
+    async fn first_client_bytes(implicit_tls: bool) -> Vec<u8> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.write_all(b"220 test ESMTP\r\n").await.unwrap();
+            let mut buf = vec![0u8; 64];
+            let n = socket.read(&mut buf).await.unwrap();
+            buf.truncate(n);
+            buf
+        });
+        let smtp = crate::config::SmtpConfig {
+            host: "localhost".into(),
+            port,
+            username: "u".into(),
+            password: "p".into(),
+            from: "ClubPub <noreply@vereine.example>".into(),
+        };
+        let transport = SmtpMailTransport::with_tls_mode(&smtp, implicit_tls).unwrap();
+        let mail = OutgoingMail {
+            kind: MailId::M01,
+            to: "club@vereine.example".into(),
+            subject: "s".into(),
+            body: "b".into(),
+        };
+        let timeout = std::time::Duration::from_secs(5);
+        let _ = tokio::time::timeout(timeout, transport.send(&mail)).await;
+        tokio::time::timeout(timeout, server)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Spec: §5.7.2 `[smtp]` – STARTTLS speaks plain SMTP first
+    /// (regression: implicit TLS was used on port 587, so no mail was sent).
+    #[tokio::test]
+    async fn starttls_mode_greets_in_plain_text() {
+        let bytes = first_client_bytes(false).await;
+        assert!(bytes.starts_with(b"EHLO"), "got {bytes:?}");
+    }
+
+    /// Spec: §5.7.2 `[smtp]` – implicit TLS starts with a TLS handshake.
+    #[tokio::test]
+    async fn implicit_tls_mode_starts_with_a_handshake() {
+        let bytes = first_client_bytes(true).await;
+        assert_eq!(
+            bytes.first(),
+            Some(&0x16),
+            "TLS handshake record, got {bytes:?}"
+        );
+    }
 }

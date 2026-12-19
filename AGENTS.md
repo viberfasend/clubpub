@@ -46,6 +46,12 @@ example the Mistral Vibe CLI). The planning agent then:
    instead of letting the implementing agent decide them,
 4. reviews the resulting PR afterwards.
 
+The prompt must require the three checks of "Before every commit" and say
+that a PR whose checks were not run locally is not ready. Mistral Vibe's
+sandbox has had no `cargo fmt`/`cargo clippy`; #69 was opened with a failing
+rustfmt check because of that. When reviewing, look at the CI result, not
+the PR description's claims.
+
 The planning agent does not start the implementing agent headless itself:
 that agent pushes branches and opens PRs on its own.
 
@@ -103,8 +109,21 @@ that trip agents up:
   the server refuses to start if it changes.
 - `PUBLIC_ORIGIN` of the UI must equal the public origin exactly, otherwise
   every form answers 403 (CSRF origin check).
+- **Mail in v0.1.0:** `[smtp]` with port 587 never connects (see the
+  pitfall below). Until a release with the fix, use `port = 465` if the
+  provider offers it.
 - Backups contain the actors' private keys: copy them off the server only
   encrypted, together with `config.toml`.
+
+## Pitfalls found in review
+
+- **lettre `relay()` is implicit TLS (port 465), not STARTTLS.** STARTTLS
+  is `starttls_relay()`. v0.1.0 used `relay()` with port 587, so no mail
+  could be sent to a normal submission server (fixed for the next release,
+  spec §5.7.2). Check the library's doc comment, not the function name.
+- **Do not decide "local" or "private" by string prefix** (`starts_with("10.")`
+  also matches `10.example.com`). Parse an `IpAddr` and use `is_loopback()` /
+  `is_private()`, as the SSRF checks of §5.12 do.
 
 ## Known stale documentation
 
