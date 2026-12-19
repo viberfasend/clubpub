@@ -10,6 +10,12 @@ do not add entries under Unreleased in feature PRs.
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/viberfasend/clubpub/compare/v0.1.0...v0.1.1) - 2026-12-19
+
+### Fixed
+
+- *(mail)* Use STARTTLS for [smtp] ports other than 465 ([#72](https://github.com/viberfasend/clubpub/pull/72))
+
 ## [0.1.0] - 2026-12-18
 
 First release: the pilot of spec §4.1, plus parts of the MVP built ahead of
