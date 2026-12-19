@@ -10,6 +10,16 @@ do not add entries under Unreleased in feature PRs.
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/viberfasend/clubpub/compare/v0.1.0...v0.2.0) - 2026-12-19
+
+### Added
+
+- *(mail)* Email setup for hosters – SMTP TLS modes, mail test command, docs (§5.7.2, §5.11.7) ([#69](https://github.com/viberfasend/clubpub/pull/69))
+
+### Fixed
+
+- *(mail)* Use STARTTLS for [smtp] ports other than 465 ([#72](https://github.com/viberfasend/clubpub/pull/72))
+
 ## [0.1.0] - 2026-12-18
 
 First release: the pilot of spec §4.1, plus parts of the MVP built ahead of
