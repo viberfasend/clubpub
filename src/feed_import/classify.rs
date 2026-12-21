@@ -7,7 +7,9 @@ use super::identity::hash_parts;
 use super::mapping::{fold, CoreField, Mapping, Selector, StatusMapping};
 use super::model::{FieldIssue, NormalizedItem};
 use crate::domain::error::{DomainError, DomainResult};
-use crate::domain::events::{validate_name, EventInput, MAX_DURATION_DAYS};
+use crate::domain::events::{
+    coordinate_error, postal_code_valid, time_range_problems, validate_name, EventInput,
+};
 use crate::domain::text::{validate_description, validate_location_name, validate_note_content};
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -87,6 +89,9 @@ pub enum AutoBlocker {
 pub struct EventDraft {
     pub name: Option<String>,
     pub description: Option<String>,
+    /// Owner-set category (§5.9.6 slug); kept through import and publication.
+    #[serde(default)]
+    pub category: Option<String>,
     pub all_day: bool,
     pub start_local: Option<String>,
     pub end_local: Option<String>,
@@ -104,7 +109,7 @@ impl From<EventDraft> for EventInput {
         EventInput {
             name: d.name,
             description: d.description,
-            category: None,
+            category: d.category,
             all_day: Some(d.all_day),
             start_local: d.start_local,
             end_local: d.end_local,
@@ -409,28 +414,13 @@ fn event_draft(
         problems.domain(validate_location_name(location));
     }
 
-    // TODO(F-11 integration): the checks below mirror the private
-    // `validate_postal_code`/`validate_coordinates`/`resolve_times` rules of
-    // `domain::events` without needing a `Config`; share them.
     if let Some(pc) = &draft.postal_code {
-        let ok = match ctx.postal_code_pattern {
-            Some(re) => re.is_match(pc),
-            None => pc.chars().count() <= 16,
-        };
-        if !ok {
+        if !postal_code_valid(ctx.postal_code_pattern, pc) {
             problems.add("address.postal_code", "invalid_format");
         }
     }
-    match (draft.lat, draft.lon) {
-        (Some(lat), Some(lon)) => {
-            if let Some([min_lon, min_lat, max_lon, max_lat]) = ctx.bbox {
-                if !(min_lon..=max_lon).contains(&lon) || !(min_lat..=max_lat).contains(&lat) {
-                    problems.add("location", "outside_region");
-                }
-            }
-        }
-        (None, None) => {}
-        _ => problems.add("location", "incomplete_location"),
+    if let Some(code) = coordinate_error(ctx.bbox, draft.lat, draft.lon) {
+        problems.add("location", code);
     }
     match start {
         None => {
@@ -451,9 +441,10 @@ fn event_draft(
                         if matches!(end, When::Day(_)) != draft.all_day {
                             problems.add("end_local", "invalid_format");
                         } else if let Some(finish) = end.instant(&tz) {
-                            if finish < begin {
+                            let range = time_range_problems(begin, Some(finish), false, ctx.now);
+                            if range.end_before_start {
                                 problems.add("end_local", "end_before_start");
-                            } else if (finish - begin).num_days() > MAX_DURATION_DAYS {
+                            } else if range.too_long_duration {
                                 problems.add("end_local", "too_long_duration");
                             }
                         } else {

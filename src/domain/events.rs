@@ -151,22 +151,55 @@ pub fn validate_name(name: &str) -> DomainResult<()> {
     Ok(())
 }
 
+/// The postal-code rule (§5.11.6, §5.14) without a `Config`: with the
+/// pattern the regex decides, otherwise any 1–16 characters. Shared with
+/// `feed_import::classify`, which holds the pattern, not the config.
+///
+/// Spec: §5.10.5 Address, §5.11.6, §5.14
+pub(crate) fn postal_code_valid(pattern: Option<&regex::Regex>, pc: &str) -> bool {
+    match pattern {
+        Some(re) => re.is_match(pc),
+        None => (1..=16).contains(&pc.chars().count()),
+    }
+}
+
 /// Validates a postal code: with `[instance] postal_code_pattern` when set
 /// (regex match), otherwise any 1–16 characters (§5.11.6, §5.14).
 ///
 /// Spec: §5.10.5 Address, §5.11.6, §5.14
 pub(crate) fn validate_postal_code(config: &Config, pc: &str) -> DomainResult<()> {
-    let ok = match config.postal_code_regex() {
-        Some(re) => re.is_match(pc),
-        None => (1..=16).contains(&pc.chars().count()),
-    };
-    if ok {
+    if postal_code_valid(config.postal_code_regex().as_ref(), pc) {
         Ok(())
     } else {
         Err(DomainError::validation(
             "address.postal_code",
             "invalid_format",
         ))
+    }
+}
+
+/// The coordinate rules (§5.11.6) without a `Config`: `lat` and `lon` both
+/// or none (`incomplete_location`), inside `bbox` when set
+/// (`outside_region`). Returns the violated rule's code. Shared with
+/// `feed_import::classify`, which holds the bbox, not the config.
+///
+/// Spec: §5.11.6, §5.10.5 Location, §5.10.6
+pub(crate) fn coordinate_error(
+    bbox: Option<[f64; 4]>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+) -> Option<&'static str> {
+    match (lat, lon) {
+        (None, None) => None,
+        (Some(lat), Some(lon)) => {
+            if let Some([min_lon, min_lat, max_lon, max_lat]) = bbox {
+                if !(min_lon..=max_lon).contains(&lon) || !(min_lat..=max_lat).contains(&lat) {
+                    return Some("outside_region");
+                }
+            }
+            None
+        }
+        _ => Some("incomplete_location"),
     }
 }
 
@@ -179,21 +212,50 @@ pub(crate) fn validate_coordinates(
     lat: Option<f64>,
     lon: Option<f64>,
 ) -> DomainResult<(Option<f64>, Option<f64>)> {
-    match (lat, lon) {
-        (None, None) => Ok((None, None)),
-        (Some(lat), Some(lon)) => {
-            // §5.11.6, §5.14: checked against `[instance] bbox` only when set.
-            if let Some([min_lon, min_lat, max_lon, max_lat]) = config.instance.bbox {
-                if !(min_lon..=max_lon).contains(&lon) || !(min_lat..=max_lat).contains(&lat) {
-                    return Err(DomainError::validation("location", "outside_region"));
-                }
-            }
-            Ok((
-                Some((lat * 1e6).round() / 1e6),
-                Some((lon * 1e6).round() / 1e6),
-            ))
-        }
-        _ => Err(DomainError::validation("location", "incomplete_location")),
+    if let Some(code) = coordinate_error(config.instance.bbox, lat, lon) {
+        return Err(DomainError::validation("location", code));
+    }
+    Ok(match (lat, lon) {
+        (Some(lat), Some(lon)) => (
+            Some((lat * 1e6).round() / 1e6),
+            Some((lon * 1e6).round() / 1e6),
+        ),
+        _ => (None, None),
+    })
+}
+
+/// Which §5.10.5 time-range rules a resolved start/end pair violates.
+/// Callers map the flags to errors in their own order, so existing
+/// behaviour does not change. Shared with `feed_import::classify`.
+///
+/// Spec: §5.10.5 EventInput rules, §5.11.3
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TimeRangeProblems {
+    pub end_before_start: bool,
+    pub too_long_duration: bool,
+    /// Only on create (§5.11.3: an event cannot start in the past).
+    pub start_in_past: bool,
+}
+
+/// The §5.10.5 time-range rules for a resolved start/end pair:
+/// `end_before_start`, `too_long_duration` (14 days, §5.11.3) and
+/// `start_in_past` on create. Shared with `feed_import::classify`.
+///
+/// Spec: §5.10.5 EventInput rules, §5.11.3
+pub(crate) fn time_range_problems(
+    start: DateTime<Utc>,
+    end: Option<DateTime<Utc>>,
+    is_create: bool,
+    now: DateTime<Utc>,
+) -> TimeRangeProblems {
+    let (end_before_start, too_long_duration) = match end {
+        Some(end) => (end < start, (end - start).num_days() > MAX_DURATION_DAYS),
+        None => (false, false),
+    };
+    TimeRangeProblems {
+        end_before_start,
+        too_long_duration,
+        start_in_past: is_create && start < now,
     }
 }
 
@@ -277,15 +339,14 @@ fn resolve_times(
         },
     };
 
-    if let Some(end) = end {
-        if end < start {
-            return Err(DomainError::validation("end_local", "end_before_start"));
-        }
-        if (end - start).num_days() > MAX_DURATION_DAYS {
-            return Err(DomainError::validation("end_local", "too_long_duration"));
-        }
+    let range = time_range_problems(start, end, is_create, now_utc());
+    if range.end_before_start {
+        return Err(DomainError::validation("end_local", "end_before_start"));
     }
-    if is_create && start < now_utc() {
+    if range.too_long_duration {
+        return Err(DomainError::validation("end_local", "too_long_duration"));
+    }
+    if range.start_in_past {
         return Err(DomainError::validation("start_local", "start_in_past"));
     }
 
