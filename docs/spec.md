@@ -92,6 +92,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-19 | §5.7.2 | `[smtp]` TLS mode made explicit after a bug: the transport used implicit TLS on every port, so the documented default port 587 (STARTTLS) never worked. Port 465 uses implicit TLS; every other port requires STARTTLS (no plain-text fallback). |
 | 2026-12-19 | §5.7.5 | The release PR is no longer opened on every push to `main`: a maintainer starts the release automation by hand when a release is due (ADR 0023). A docs-only merge had opened a release PR with an empty changelog section. |
 | 2026-12-19 | §5.7.1, §5.7.2, §5.11.7 | Email setup for hosters: `[smtp]` gains `security` (`starttls`/`tls`/`none`) and optional authentication (both `username`/`password` empty = no AUTH for a local relay); `security = "none"` only for a local relay (loopback/private IP, `localhost` or a single-label name). New CLI command `clubpub mail test <to>` sends a test mail directly via SMTP to verify the setup. New guide `docs/email.md` (provider examples, DNS records SPF/DKIM/DMARC, troubleshooting); `docs/install.md` gained an email setup step. |
+| 2026-12-21 | §5.8, §5.15 | F-11 inbound feed import accepted (ADR 0022); deterministic import is being implemented in slices. AI suggestions (§5.15.8, AC-37) stay out until the Q-12 review is complete. |
 
 ### 0.3 Open questions
 
@@ -1312,7 +1313,7 @@ additionally checked against real Mastodon and Mobilizon (Q-08).
   `pending_mail` row without SMTP) to the right recipient, with a working link
   built from `[web]`, and no mail reveals whether an address is registered.
 
-**Inbound feed import (proposed F-11)**
+**Inbound feed import (F-11)**
 
 - **AC-32** A club creates a pending source, previews at most 25 items, classifies
   and corrects persistent drafts, then activates with each baseline policy; another
@@ -2239,7 +2240,7 @@ core (ADR 0017):
 
 ### 5.15 Inbound feed import (F-11)
 
-**Status: proposed for Phase 2; not implemented. AC-32 to AC-38 are ignored.
+**Status: accepted for Phase 2 (2026-12-21); implementation in progress. AC-32 to AC-38 are ignored.
 Research and parser evidence: [`feed-import-research.md`](feed-import-research.md);
 architecture: ADR 0022.**
 
