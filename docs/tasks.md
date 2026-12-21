@@ -244,7 +244,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-33 | `ac33_unattended_feed_polling_is_durable_and_idempotent` | ignored (F-11 in progress) |
 | AC-34 | `ac34_feed_updates_and_disappearance_follow_explicit_lifecycle` | ignored (F-11 in progress) |
 | AC-35 | `ac35_feed_classification_fails_closed_to_review` | ignored (F-11 in progress) |
-| AC-36 | `ac36_feed_fetch_and_parser_security_limits` | ignored (F-11 in progress) |
+| AC-36 | `ac36_feed_fetch_and_parser_security_limits` | ignored (F-11 in progress; fetch tests in `tests/feed_fetch.rs`) |
 | AC-37 | `ac37_ai_feed_classification_is_optional_and_fail_closed` | ignored (F-11 + Q-12) |
 | AC-38 | `ac38_feed_lifecycle_retention_export_and_notifications` | ignored (F-11 in progress) |
 
@@ -261,6 +261,11 @@ is a separate repository and must only consume §5.15.6.
   fixtures; decide presets and RSS 1.0/JSON Feed/iCalendar scope (Q-11, Q-13)
 - [x] Add `feed_source`, `feed_item`, `feed_poll_job` migration and retained
   origin mappings; implement normalized adapter types – §5.3, §5.15.2 → AC-32/33
+- [x] SSRF-safe conditional feed fetcher (`feed_import::fetch`,
+  `tests/feed_fetch.rs`): URL rules, domain block and §5.12 address checks on
+  every hop, one hand-followed re-validated redirect, streamed body cap,
+  retry classification with capped `Retry-After` – §5.15.4, §5.15.7, §5.12 →
+  AC-36 (enabled in the worker slice)
 - [x] Promote `rss` to production and add direct `atom_syndication`; implement
   RSS 2.0/Atom 1.0 parsing, namespace-URI mappings, bounded text/HTML conversion
   and malformed-feed fixtures; dependency review required – §5.15.2 → AC-35/36
