@@ -5261,13 +5261,627 @@ async fn ac31_mail_triggers_send_one_mail_each() {
     assert_eq!(jobs[0].status, "sent", "job marked sent (§5.11.7)");
 }
 
-/// AC-32: Feed source setup, persistent preview/review and activation are isolated club API workflows.
+/// Builds the RSS document the AC-32 feed server serves: one valid event
+/// (category `Termine`, `kalender:startdate` in the future, newest) and
+/// `note_count` older notes (category `News`). `prefix` keeps the strong
+/// identities distinct per source (§5.15.4: unique per club).
+fn ac32_feed_xml(prefix: &str, note_count: usize) -> String {
+    let event_date = (chrono::Utc::now() + chrono::Duration::days(30))
+        .format("%a, %d %b %Y %H:%M:%S +0000")
+        .to_string();
+    let note_date = (chrono::Utc::now() + chrono::Duration::days(10))
+        .format("%a, %d %b %Y %H:%M:%S +0000")
+        .to_string();
+    let start = (chrono::Utc::now() + chrono::Duration::days(60))
+        .format("%Y-%m-%dT14:00")
+        .to_string();
+    let mut items = format!(
+        "<item><title>Sommerfest 2027</title><link>https://tv.example/termine/fest</link>\
+         <guid isPermaLink=\"false\">{prefix}-fest-2027</guid><pubDate>{event_date}</pubDate>\
+         <category>Termine</category><description>Kaffee und Kuchen</description>\
+         <kalender:startdate>{start}</kalender:startdate>\
+         <kalender:location>Turnhalle</kalender:location></item>"
+    );
+    for i in 1..=note_count {
+        items.push_str(&format!(
+            "<item><title>News {i}</title><link>https://tv.example/news/{i}</link>\
+             <guid isPermaLink=\"false\">{prefix}-news-{i}</guid><pubDate>{note_date}</pubDate>\
+             <category>News</category><description>Text {i}</description></item>"
+        ));
+    }
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+         <rss version=\"2.0\" xmlns:kalender=\"http://purl.org/rss/1.0/modules/event/\">\
+         <channel><title>TV Musterdorf</title><link>https://tv.example/</link>\
+         <description>News</description>{items}</channel></rss>"
+    )
+}
+
+/// The mapping AC-32 uses: event start/location from the `kalender`
+/// namespace, exact category rules.
+fn ac32_mapping() -> serde_json::Value {
+    serde_json::json!({
+        "version": 1,
+        "event": {
+            "start": [{"namespace": "http://purl.org/rss/1.0/modules/event/", "name": "startdate"}],
+            "location_name": [{"namespace": "http://purl.org/rss/1.0/modules/event/", "name": "location"}]
+        },
+        "categories": {"event": ["Termine"], "note": ["News"]}
+    })
+}
+
+/// Starts a local feed server (debug mode allows `http://127.0.0.1`).
+/// `/feed/{prefix}` serves a feed whose item identities carry the prefix.
+async fn start_feed_server(note_count: usize) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let router = axum::Router::new().route(
+        "/feed/:prefix",
+        axum::routing::get(
+            move |axum::extract::Path(prefix): axum::extract::Path<String>| {
+                let xml = ac32_feed_xml(&prefix, note_count);
+                async move {
+                    axum::response::Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/rss+xml")
+                        .body(Body::from(xml))
+                        .unwrap()
+                }
+            },
+        ),
+    );
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, router).await.ok();
+    });
+    (format!("http://127.0.0.1:{port}"), handle)
+}
+
+/// Clears the in-memory preview rate limit between previews of one source.
+fn clear_preview_limits(app: &common::TestApp) {
+    app.state.feed_preview_times.lock().unwrap().clear();
+}
+
+/// One preview request (the in-memory rate limit is cleared first).
+async fn ac32_preview(
+    app: &common::TestApp,
+    cookie: &str,
+    source: &str,
+    body: serde_json::Value,
+) -> axum::response::Response {
+    clear_preview_limits(app);
+    app.authed_json(
+        axum::http::Method::POST,
+        &format!("/api/v1/me/feed-sources/{source}/preview"),
+        cookie,
+        body,
+    )
+    .await
+}
+
+/// Logs in a fresh club account and returns (club id, session cookie).
+async fn ac32_login(app: &common::TestApp, slug: &str, email: &str) -> (i64, String) {
+    let club_id = app.insert_club(slug, "TV Musterdorf", "active").await;
+    app.insert_account(Some(club_id), email, "s3cure!Enough#2027", false)
+        .await;
+    let login = app.login(email, "s3cure!Enough#2027").await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let cookie = common::TestApp::session_cookie(&login).expect("session cookie");
+    (club_id, cookie)
+}
+
+/// AC-32: A club creates a pending source, previews at most 25 items,
+/// classifies and corrects persistent drafts, then activates with each
+/// baseline policy; another club gets 404, CSRF rules apply and OpenAPI
+/// lists exactly the implemented routes.
 ///
 /// Spec: §5.8 AC-32, §5.15.3, §5.15.6
 #[tokio::test]
-#[ignore = "spec §5.8 AC-32 – F-11 feed import not built yet"]
 async fn ac32_feed_source_preview_review_and_activation_api() {
-    todo!("write together with the feature (spec §5.15.3, §5.15.6)");
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::debug_config(dir.path());
+    config.feeds.enabled = true;
+    config.feeds.max_sources_per_club = 10;
+    let app = common::app_with_config(config).await;
+    let (feed_base, _server) = start_feed_server(29).await;
+    let feed_url = format!("{feed_base}/feed/skip");
+    let (_, cookie_a) = ac32_login(&app, "tv-musterdorf", "a@musterdorf.example").await;
+    let (_, cookie_b) = ac32_login(&app, "club-b", "b@musterdorf.example").await;
+
+    // --- feature disabled: every feed route answers 404 (CSRF-valid request)
+    let disabled = common::debug_app().await;
+    let (_, cookie_d) = ac32_login(&disabled, "tv-musterdorf", "a@musterdorf.example").await;
+    let r = disabled
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/feed-sources",
+            &cookie_d,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "feeds disabled → 404");
+    let r = disabled.get("/api/v1/openapi.json").await;
+    let doc = common::body_json(r).await;
+    assert!(
+        doc["paths"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|p| !p.contains("feed")),
+        "disabled instance omits the feed routes from OpenAPI"
+    );
+
+    // --- CSRF: a state-changing request without Origin/Content-Type → 403
+    let r = app
+        .request(
+            Request::post("/api/v1/me/feed-sources")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN, "CSRF rules apply");
+
+    // --- instance reports the feeds capability (§5.10.3)
+    let r = app.get("/api/v1/instance").await;
+    let instance = common::body_json(r).await;
+    assert_eq!(instance["feeds"]["enabled"], true);
+    assert_eq!(instance["feeds"]["max_sources_per_club"], 10);
+
+    // --- create: validation errors
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/feed-sources",
+            &cookie_a,
+            serde_json::json!({
+                "url": "http://user:pass@example.org/feed",
+                "default_kind": "review",
+                "publish_policy": "review",
+                "mapping": ac32_mapping(),
+                "terms_version": "t1"
+            }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = common::body_json(r).await;
+    assert_eq!(body["fields"]["url"], "invalid_feed_url");
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/feed-sources",
+            &cookie_a,
+            serde_json::json!({
+                "url": feed_url,
+                "default_kind": "review",
+                "publish_policy": "review",
+                "mapping": ac32_mapping(),
+                "ai_assistance": true,
+                "terms_version": "t1"
+            }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = common::body_json(r).await;
+    assert_eq!(body["fields"]["ai_assistance"], "ai_not_enabled");
+
+    // --- create a pending source; it does not fetch
+    let create = |url: &str| {
+        serde_json::json!({
+            "url": url,
+            "default_kind": "review",
+            "publish_policy": "review",
+            "mapping": ac32_mapping(),
+            "poll_interval_seconds": 900,
+            "terms_version": "t1"
+        })
+    };
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/feed-sources",
+            &cookie_a,
+            create(&feed_url),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let source = common::body_json(r).await;
+    assert_eq!(source["status"], "pending");
+    assert!(source.get("etag").is_none(), "no cache validators returned");
+    assert!(source.get("url_hash").is_none(), "no url_hash returned");
+    let source_skip = source["id"].as_str().unwrap().to_owned();
+
+    // --- isolation: another club gets 404
+    let r = app
+        .authed_get(&format!("/api/v1/me/feed-sources/{source_skip}"), &cookie_b)
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            &format!("/api/v1/me/feed-sources/{source_skip}"),
+            &cookie_b,
+            serde_json::json!({"poll_interval_seconds": 600}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    // --- preview: at most max_preview_items (25), limit bounds, rate limit
+    let r = ac32_preview(
+        &app,
+        &cookie_a,
+        &source_skip,
+        serde_json::json!({"limit": 25}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let items = common::body_json(r).await;
+    assert_eq!(
+        items.as_array().unwrap().len(),
+        25,
+        "previews at most max_preview_items"
+    );
+    let r = ac32_preview(
+        &app,
+        &cookie_a,
+        &source_skip,
+        serde_json::json!({"limit": 26}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    // rate limit: two previews within 10 s → 429 with Retry-After
+    clear_preview_limits(&app);
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/me/feed-sources/{source_skip}/preview"),
+            &cookie_a,
+            serde_json::json!({"limit": 5}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/me/feed-sources/{source_skip}/preview"),
+            &cookie_a,
+            serde_json::json!({"limit": 5}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(r.headers().get(header::RETRY_AFTER).is_some());
+
+    // --- drafts persist and are listed
+    let r = app
+        .authed_get("/api/v1/me/feed-items?per_page=100", &cookie_a)
+        .await;
+    let page = common::body_json(r).await;
+    assert_eq!(page["total"], 25, "drafts persist (§5.15.3)");
+    let r = app
+        .authed_get(
+            &format!("/api/v1/me/feed-items?source_id={source_skip}&status=pending&per_page=100"),
+            &cookie_b,
+        )
+        .await;
+    assert_eq!(common::body_json(r).await["total"], 0, "isolation on items");
+
+    // --- activate with `skip`: the baseline is ignored
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/me/feed-sources/{source_skip}/activate"),
+            &cookie_a,
+            serde_json::json!({"existing": "skip"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(common::body_json(r).await["status"], "active");
+    let r = app
+        .authed_get(
+            &format!("/api/v1/me/feed-items?source_id={source_skip}&status=ignored&per_page=100"),
+            &cookie_a,
+        )
+        .await;
+    assert_eq!(common::body_json(r).await["total"], 25, "baseline ignored");
+    // activating an active source → 409
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/me/feed-sources/{source_skip}/activate"),
+            &cookie_a,
+            serde_json::json!({"existing": "review"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+
+    // --- second source: activate with `review` leaves the drafts pending
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/feed-sources",
+            &cookie_a,
+            create(&format!("{feed_base}/feed/review")),
+        )
+        .await;
+    let source_review = common::body_json(r).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = ac32_preview(
+        &app,
+        &cookie_a,
+        &source_review,
+        serde_json::json!({"limit": 5}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/me/feed-sources/{source_review}/activate"),
+            &cookie_a,
+            serde_json::json!({"existing": "review"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = app
+        .authed_get(
+            &format!("/api/v1/me/feed-items?source_id={source_review}&status=pending&per_page=100"),
+            &cookie_a,
+        )
+        .await;
+    assert_eq!(
+        common::body_json(r).await["total"],
+        5,
+        "review keeps pending"
+    );
+
+    // --- third source: correct a draft, approve, activate `publish_approved`
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/feed-sources",
+            &cookie_a,
+            create(&format!("{feed_base}/feed/pub")),
+        )
+        .await;
+    let source_pub = common::body_json(r).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = ac32_preview(
+        &app,
+        &cookie_a,
+        &source_pub,
+        serde_json::json!({"limit": 5}),
+    )
+    .await;
+    let items = common::body_json(r).await;
+    let event_item = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["suggested_kind"] == "event")
+        .expect("the event item")
+        .clone();
+    let item_id = event_item["id"].as_str().unwrap().to_owned();
+    // stale content_hash → 422
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            &format!("/api/v1/me/feed-items/{item_id}"),
+            &cookie_a,
+            serde_json::json!({"decision": "approved", "content_hash": "stale"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        common::body_json(r).await["fields"]["content_hash"],
+        "stale_draft"
+    );
+    // the owner corrects the draft: classification_source becomes manual
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            &format!("/api/v1/me/feed-items/{item_id}"),
+            &cookie_a,
+            serde_json::json!({
+                "decision": "pending",
+                "event": {
+                    "name": "Sommerfest 2027",
+                    "description": "Korrigiert",
+                    "all_day": false,
+                    "start_local": event_item["event"]["start_local"].as_str().unwrap(),
+                    "timezone": "Europe/Berlin",
+                    "location_name": "Festplatz"
+                }
+            }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let corrected = common::body_json(r).await;
+    assert_eq!(corrected["classification_source"], "manual");
+    assert_eq!(corrected["event"]["description"], "Korrigiert");
+    // approve with the current hash
+    let hash = corrected["content_hash"].as_str().unwrap().to_owned();
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            &format!("/api/v1/me/feed-items/{item_id}"),
+            &cookie_a,
+            serde_json::json!({"decision": "approved", "content_hash": hash}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(common::body_json(r).await["status"], "approved");
+    // activate with publish_approved publishes the approved item
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/me/feed-sources/{source_pub}/activate"),
+            &cookie_a,
+            serde_json::json!({"existing": "publish_approved"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let (events,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM event")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(events, 1, "publish_approved published the approved item");
+    let r = app
+        .authed_get(&format!("/api/v1/me/feed-items/{item_id}"), &cookie_a)
+        .await;
+    let published = common::body_json(r).await;
+    assert_eq!(published["status"], "published");
+    assert!(published["object_uuid"].is_string());
+
+    // --- fourth source: manual publish endpoint (201 create, 409 repeat)
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/feed-sources",
+            &cookie_a,
+            create(&format!("{feed_base}/feed/manual")),
+        )
+        .await;
+    let source_manual = common::body_json(r).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = ac32_preview(
+        &app,
+        &cookie_a,
+        &source_manual,
+        serde_json::json!({"limit": 5}),
+    )
+    .await;
+    let items = common::body_json(r).await;
+    let event_item = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["suggested_kind"] == "event")
+        .expect("the event item")
+        .clone();
+    let item_id = event_item["id"].as_str().unwrap().to_owned();
+    // publish without approval → 409
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/me/feed-items/{item_id}/publish"),
+            &cookie_a,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    // approving an incomplete draft → 422 with the field codes
+    let note_item = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["suggested_kind"] == "note")
+        .expect("a note item")
+        .clone();
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            &format!(
+                "/api/v1/me/feed-items/{}",
+                note_item["id"].as_str().unwrap()
+            ),
+            &cookie_a,
+            serde_json::json!({"decision": "approved", "reviewed_kind": "event"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        common::body_json(r).await["fields"]["draft"],
+        "incomplete_draft"
+    );
+    // approve the event item and publish it manually → 201, repeat → 409
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            &format!("/api/v1/me/feed-items/{item_id}"),
+            &cookie_a,
+            serde_json::json!({"decision": "approved"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/me/feed-items/{item_id}/publish"),
+            &cookie_a,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/me/feed-items/{item_id}/publish"),
+            &cookie_a,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT, "already published");
+
+    // --- source limit: more than max_sources_per_club → 409
+    for i in 0..10 {
+        let r = app
+            .authed_json(
+                axum::http::Method::POST,
+                "/api/v1/me/feed-sources",
+                &cookie_a,
+                create(&format!("{feed_base}/feed/extra{i}")),
+            )
+            .await;
+        if i < 6 {
+            assert_eq!(r.status(), StatusCode::CREATED, "source {i}");
+        } else {
+            assert_eq!(r.status(), StatusCode::CONFLICT, "source limit");
+            break;
+        }
+    }
+
+    // --- OpenAPI lists exactly the implemented feed routes (enabled instance)
+    let r = app.get("/api/v1/openapi.json").await;
+    let doc = common::body_json(r).await;
+    let paths = doc["paths"].as_object().unwrap();
+    for path in [
+        "/api/v1/me/feed-sources",
+        "/api/v1/me/feed-sources/{id}",
+        "/api/v1/me/feed-sources/{id}/preview",
+        "/api/v1/me/feed-sources/{id}/activate",
+        "/api/v1/me/feed-items",
+        "/api/v1/me/feed-items/{id}",
+        "/api/v1/me/feed-items/{id}/publish",
+    ] {
+        assert!(paths.contains_key(path), "OpenAPI lists {path}");
+        for method in ["get", "post", "patch", "delete"] {
+            if paths[path].get(method).is_some() {
+                let r = app
+                    .request(
+                        Request::builder()
+                            .method(
+                                axum::http::Method::from_bytes(method.to_uppercase().as_bytes())
+                                    .unwrap(),
+                            )
+                            .uri(path)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await;
+                assert_ne!(
+                    r.status(),
+                    StatusCode::NOT_FOUND,
+                    "{method} {path} is documented and routed"
+                );
+            }
+        }
+    }
+    // the manual poll route belongs to the worker slice and is not routed yet
+    assert!(!paths.contains_key("/api/v1/me/feed-sources/{id}/poll"));
 }
 
 /// AC-33: Unattended polling is restart-safe, conditional and idempotent across sources.
@@ -5288,13 +5902,302 @@ async fn ac34_feed_updates_and_disappearance_follow_explicit_lifecycle() {
     todo!("write together with the feature (spec §5.15.4–§5.15.5)");
 }
 
-/// AC-35: Only complete deterministic drafts auto-publish; all other drafts remain reviewable.
+/// AC-35: Mixed, conflicting, incomplete, overlong, past-event and
+/// AI-assisted drafts never auto-publish; exact defaults/rules publish only
+/// valid deterministic items, and manual approval/publish uses the same
+/// validation and transaction as the worker.
 ///
 /// Spec: §5.8 AC-35, §5.15.3
 #[tokio::test]
-#[ignore = "spec §5.8 AC-35 – F-11 feed import not built yet"]
 async fn ac35_feed_classification_fails_closed_to_review() {
-    todo!("write together with the feature (spec §5.15.3)");
+    use clubpub::feed_import::{
+        classify, import_item, AutoBlocker, ClassifyContext, DefaultKind, IdentityKind, ImportMode,
+        NormalizedItem, PublishOutcome,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::base_config(dir.path());
+    config.feeds.enabled = true;
+    let app = common::app_with_config(config).await;
+    let data = app.federation.to_request_data();
+    let (club_id, cookie_a) = ac32_login(&app, "tv-musterdorf", "a@musterdorf.example").await;
+    let db = &app.state.db;
+
+    /// An automatic, active source with the given default kind and mapping.
+    async fn automatic_source(
+        app: &common::TestApp,
+        club_id: i64,
+        default_kind: &str,
+        mapping: &str,
+    ) -> clubpub::db::feed_import::FeedSource {
+        let src = clubpub::db::feed_import::insert_source(
+            &app.state.db,
+            club_id,
+            &clubpub::db::feed_import::SourceConfig {
+                url: "https://example.org/feed",
+                default_kind,
+                publish_policy: "automatic",
+                mapping_json: mapping,
+                mapping_version: 1,
+                poll_interval_seconds: 900,
+                ai_assistance: false,
+                ai_notice_version: None,
+                terms_version: "t1",
+            },
+            10,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let mut conn = app.state.db.acquire().await.unwrap();
+        clubpub::db::feed_import::activate_source(
+            &mut conn,
+            club_id,
+            &src.id,
+            "2026-01-01T00:00:00Z",
+        )
+        .await
+        .unwrap();
+        drop(conn);
+        clubpub::db::feed_import::get_source(&app.state.db, club_id, &src.id)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn item(guid: &str, title: &str, text: &str, published: Option<String>) -> NormalizedItem {
+        NormalizedItem {
+            external_id: guid.to_owned(),
+            identity_key: format!("id:{guid}"),
+            identity_kind: IdentityKind::Id,
+            identity_strong: true,
+            original_link: None,
+            link: None,
+            title: title.to_owned(),
+            text: text.to_owned(),
+            text_overflow: false,
+            published,
+            updated: None,
+            categories: Vec::new(),
+            extensions: Vec::new(),
+            base_hash: format!("hash-{guid}"),
+            issues: Vec::new(),
+        }
+    }
+
+    let future = || {
+        (chrono::Utc::now() + chrono::Duration::days(30))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string()
+    };
+    let event_mapping = r#"{"version":1,"event":{"start":[{"field":"published"}]}}"#;
+    async fn count_events(app: &common::TestApp) -> i64 {
+        let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM event")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        n
+    }
+
+    // --- mixed: default_kind review, no rule matches → never auto-publishes
+    let src = automatic_source(&app, club_id, "review", r#"{"version":1}"#).await;
+    let out = import_item(
+        &data,
+        &src,
+        &item("m1", "Gemischt", "Text", Some(future())),
+        chrono::Utc::now(),
+        ImportMode::Poll,
+    )
+    .await
+    .unwrap();
+    assert!(out.publish.is_none(), "mixed items never auto-publish");
+
+    // --- conflicting: two start selectors yield different values
+    let src = automatic_source(
+        &app,
+        club_id,
+        "event",
+        r#"{"version":1,"event":{"start":[{"field":"published"},{"field":"updated"}]}}"#,
+    )
+    .await;
+    let mut conflicting = item("c1", "Konflikt", "Text", Some(future()));
+    conflicting.updated = Some(
+        (chrono::Utc::now() + chrono::Duration::days(31))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string(),
+    );
+    let out = import_item(
+        &data,
+        &src,
+        &conflicting,
+        chrono::Utc::now(),
+        ImportMode::Poll,
+    )
+    .await
+    .unwrap();
+    assert!(
+        out.publish.is_none(),
+        "conflicting items never auto-publish"
+    );
+
+    // --- incomplete: an event without a start
+    let src = automatic_source(&app, club_id, "event", r#"{"version":1}"#).await;
+    let out = import_item(
+        &data,
+        &src,
+        &item("i1", "Ohne Termin", "Text", None),
+        chrono::Utc::now(),
+        ImportMode::Poll,
+    )
+    .await
+    .unwrap();
+    assert!(out.publish.is_none(), "incomplete items never auto-publish");
+
+    // --- overlong: a title over 200 characters
+    let src = automatic_source(&app, club_id, "event", event_mapping).await;
+    let out = import_item(
+        &data,
+        &src,
+        &item("o1", &"x".repeat(201), "Text", Some(future())),
+        chrono::Utc::now(),
+        ImportMode::Poll,
+    )
+    .await
+    .unwrap();
+    assert!(out.publish.is_none(), "overlong items never auto-publish");
+
+    // --- past event: the start lies in the past
+    let past = (chrono::Utc::now() - chrono::Duration::days(30))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let out = import_item(
+        &data,
+        &src,
+        &item("p1", "Vergangen", "Text", Some(past)),
+        chrono::Utc::now(),
+        ImportMode::Poll,
+    )
+    .await
+    .unwrap();
+    assert!(out.publish.is_none(), "past events never auto-publish");
+    assert_eq!(count_events(&app).await, 0, "nothing was published");
+
+    // --- AI-assisted: any AI contribution blocks automatic publication
+    // (the provider itself is out of scope until Q-12; AC-37 stays ignored)
+    let normalised = item("ai1", "KI Vorschlage", "Text", Some(future()));
+    let mapping = clubpub::feed_import::Mapping::from_json(event_mapping).unwrap();
+    let postal = data.config.postal_code_regex();
+    let ctx = ClassifyContext {
+        now: chrono::Utc::now(),
+        timezone: clubpub::domain::dates::parse_timezone("Europe/Berlin").unwrap(),
+        default_kind: DefaultKind::Event,
+        manual_kind: None,
+        ai_contributed: true,
+        bbox: data.config.instance.bbox,
+        postal_code_pattern: postal.as_ref(),
+    };
+    let classification = classify(&normalised, &mapping, &ctx);
+    assert!(
+        !classification.auto_eligible
+            && classification
+                .auto_blockers
+                .contains(&AutoBlocker::AiContribution),
+        "AI-assisted drafts never auto-publish"
+    );
+
+    // --- exact defaults publish only valid deterministic items
+    let out = import_item(
+        &data,
+        &src,
+        &item("v1", "Sommerfest", "Kaffee und Kuchen", Some(future())),
+        chrono::Utc::now(),
+        ImportMode::Poll,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(out.publish, Some(PublishOutcome::Created { .. })),
+        "a valid deterministic item publishes"
+    );
+    assert_eq!(count_events(&app).await, 1);
+
+    // --- manual approval/publish uses the same validation as the worker
+    let (_, cookie_b) = ac32_login(&app, "club-b", "b@musterdorf.example").await;
+    let review_src = clubpub::db::feed_import::insert_source(
+        db,
+        club_id,
+        &clubpub::db::feed_import::SourceConfig {
+            url: "https://example.org/review",
+            default_kind: "event",
+            publish_policy: "review",
+            mapping_json: event_mapping,
+            mapping_version: 1,
+            poll_interval_seconds: 900,
+            ai_assistance: false,
+            ai_notice_version: None,
+            terms_version: "t1",
+        },
+        10,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    // club B's session cannot reach club A's source (isolation)
+    let r = app
+        .authed_get(
+            &format!("/api/v1/me/feed-sources/{}", review_src.id),
+            &cookie_b,
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    // a preview import stores the draft without publishing
+    let out = import_item(
+        &data,
+        &review_src,
+        &item("r1", "Ohne Termin", "Text", None),
+        chrono::Utc::now(),
+        ImportMode::Preview,
+    )
+    .await
+    .unwrap();
+    let item_id = match out.upsert {
+        clubpub::db::feed_import::Upsert::Created(id) => id,
+        other => panic!("expected Created, got {other:?}"),
+    };
+    assert!(out.publish.is_none(), "a preview never publishes");
+    // manual approval of the incomplete draft → 422 with the field codes,
+    // the same validation the publisher applies
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            &format!("/api/v1/me/feed-items/{item_id}"),
+            &cookie_a,
+            serde_json::json!({"decision": "approved"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = common::body_json(r).await;
+    assert_eq!(body["fields"]["start_local"], "required");
+    let r = app
+        .authed_get(&format!("/api/v1/me/feed-items/{item_id}"), &cookie_a)
+        .await;
+    assert_eq!(common::body_json(r).await["status"], "pending");
+    // publish without approval → 409; nothing was written
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/me/feed-items/{item_id}/publish"),
+            &cookie_a,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        count_events(&app).await,
+        1,
+        "no event from the invalid draft"
+    );
 }
 
 /// AC-36: Feed HTTP and parser boundaries enforce SSRF, resource and active-content limits.
