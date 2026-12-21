@@ -5853,6 +5853,7 @@ async fn ac32_feed_source_preview_review_and_activation_api() {
         "/api/v1/me/feed-sources/{id}",
         "/api/v1/me/feed-sources/{id}/preview",
         "/api/v1/me/feed-sources/{id}/activate",
+        "/api/v1/me/feed-sources/{id}/poll",
         "/api/v1/me/feed-items",
         "/api/v1/me/feed-items/{id}",
         "/api/v1/me/feed-items/{id}/publish",
@@ -5880,26 +5881,621 @@ async fn ac32_feed_source_preview_review_and_activation_api() {
             }
         }
     }
-    // the manual poll route belongs to the worker slice and is not routed yet
-    assert!(!paths.contains_key("/api/v1/me/feed-sources/{id}/poll"));
+}
+
+/// Shared state of the mutable local feed server of AC-33/34/36.
+#[derive(Clone, Default)]
+struct MutableFeed {
+    inner: std::sync::Arc<std::sync::Mutex<MutableFeedInner>>,
+}
+
+#[derive(Default)]
+struct MutableFeedInner {
+    body: String,
+    content_type: Option<String>,
+    etag: Option<String>,
+    status: Option<StatusCode>,
+    retry_after: Option<u64>,
+    honor_validators: bool,
+    delay: std::time::Duration,
+    requests: usize,
+    not_modified: usize,
+    current: usize,
+    max_concurrent: usize,
+}
+
+impl MutableFeed {
+    fn set(&self, f: impl FnOnce(&mut MutableFeedInner)) {
+        f(&mut self.inner.lock().unwrap());
+    }
+
+    /// (requests, 304 responses, max observed concurrency)
+    fn snapshot(&self) -> (usize, usize, usize) {
+        let inner = self.inner.lock().unwrap();
+        (inner.requests, inner.not_modified, inner.max_concurrent)
+    }
+}
+
+/// Starts a local feed server whose answer the test changes between polls
+/// (debug mode allows `http://127.0.0.1`). `/feed` answers the configured
+/// status and body; with `honor_validators` a matching `If-None-Match` gets
+/// a `304`.
+async fn start_mutable_feed_server() -> (String, MutableFeed, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let feed = MutableFeed::default();
+    let state = feed.clone();
+    let router = axum::Router::new().route(
+        "/feed",
+        axum::routing::get(move |headers: axum::http::HeaderMap| {
+            let feed = state.clone();
+            async move {
+                let (status, retry_after, etag, honor, body, content_type, delay) = {
+                    let mut inner = feed.inner.lock().unwrap();
+                    inner.requests += 1;
+                    inner.current += 1;
+                    inner.max_concurrent = inner.max_concurrent.max(inner.current);
+                    (
+                        inner.status.unwrap_or(StatusCode::OK),
+                        inner.retry_after,
+                        inner.etag.clone(),
+                        inner.honor_validators,
+                        inner.body.clone(),
+                        inner.content_type.clone(),
+                        inner.delay,
+                    )
+                };
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                feed.inner.lock().unwrap().current -= 1;
+                let not_modified = honor
+                    && match (etag.as_deref(), headers.get(header::IF_NONE_MATCH)) {
+                        (Some(etag), Some(value)) => value.to_str().ok() == Some(etag),
+                        _ => false,
+                    };
+                if not_modified {
+                    feed.inner.lock().unwrap().not_modified += 1;
+                    return axum::response::IntoResponse::into_response(StatusCode::NOT_MODIFIED);
+                }
+                let mut builder = axum::response::Response::builder().status(status).header(
+                    header::CONTENT_TYPE,
+                    content_type.unwrap_or_else(|| "application/rss+xml".to_owned()),
+                );
+                if let Some(etag) = etag {
+                    builder = builder.header(header::ETAG, etag);
+                }
+                if let Some(retry_after) = retry_after {
+                    builder = builder.header(header::RETRY_AFTER, retry_after.to_string());
+                }
+                builder.body(Body::from(body)).unwrap()
+            }
+        }),
+    );
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, router).await.ok();
+    });
+    (format!("http://127.0.0.1:{port}"), feed, handle)
+}
+
+/// An active source of the club on `url` with one poll job due now.
+async fn feed_source_due(
+    app: &common::TestApp,
+    club_id: i64,
+    url: &str,
+    policy: &str,
+    mapping: &str,
+) -> clubpub::db::feed_import::FeedSource {
+    let db = &app.state.db;
+    let src = clubpub::db::feed_import::insert_source(
+        db,
+        club_id,
+        &clubpub::db::feed_import::SourceConfig {
+            url,
+            default_kind: "review",
+            publish_policy: policy,
+            mapping_json: mapping,
+            mapping_version: 1,
+            poll_interval_seconds: 900,
+            ai_assistance: false,
+            ai_notice_version: None,
+            terms_version: "t1",
+        },
+        10,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut conn = db.acquire().await.unwrap();
+    clubpub::db::feed_import::activate_source(&mut conn, club_id, &src.id, "2026-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    drop(conn);
+    pull_feed_job(app, &src.id).await;
+    clubpub::db::feed_import::get_source(db, club_id, &src.id)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// Pulls the source's pending job forward to now (or creates one).
+async fn pull_feed_job(app: &common::TestApp, source_id: &str) {
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    clubpub::db::feed_import::pull_poll_job_forward(&app.state.db, source_id, &now)
+        .await
+        .unwrap();
+}
+
+/// Pulls the source's job forward and runs one worker pass.
+async fn run_feed_due(app: &common::TestApp, data: &clubpub::federation::FedData, source_id: &str) {
+    pull_feed_job(app, source_id).await;
+    clubpub::feed_import::process_due_polls(data).await.unwrap();
+}
+
+/// Rows of a table (test-only dynamic SQL).
+async fn count_rows(db: &sqlx::SqlitePool, table: &str) -> i64 {
+    let sql = format!("SELECT COUNT(*) FROM {table}");
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// The pending poll job of a source.
+async fn pending_job(
+    db: &sqlx::SqlitePool,
+    source_id: &str,
+) -> clubpub::db::feed_import::FeedPollJob {
+    sqlx::query_as("SELECT * FROM feed_poll_job WHERE source_id = ? AND status = 'pending'")
+        .bind(source_id)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// Seconds until an RFC 3339 UTC timestamp (storage convention §5.3).
+fn seconds_until(ts: &str) -> i64 {
+    let at = chrono::NaiveDateTime::parse_from_str(ts, "%Y-%m-%dT%H:%M:%SZ")
+        .unwrap()
+        .and_utc();
+    (at - chrono::Utc::now()).num_seconds()
 }
 
 /// AC-33: Unattended polling is restart-safe, conditional and idempotent across sources.
 ///
 /// Spec: §5.8 AC-33, §5.15.4–§5.15.5
 #[tokio::test]
-#[ignore = "spec §5.8 AC-33 – F-11 feed import not built yet"]
 async fn ac33_unattended_feed_polling_is_durable_and_idempotent() {
-    todo!("write together with the feature (spec §5.15.4–§5.15.5)");
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::debug_config(dir.path());
+    config.feeds.enabled = true;
+    config.feeds.max_sources_per_club = 10;
+    let app = common::app_with_config(config).await;
+    let (base, feed, _server) = start_mutable_feed_server().await;
+    let url = format!("{base}/feed");
+    let initial = ac32_feed_xml("shared", 1);
+    feed.set(|s| {
+        s.body = initial.clone();
+        s.etag = Some("\"v1\"".to_owned());
+        s.honor_validators = true;
+    });
+    let data = app.federation.to_request_data();
+    let (club_id, _cookie) = ac32_login(&app, "tv-musterdorf", "a@musterdorf.example").await;
+    let db = &app.state.db;
+    // A follower, so publication writes delivery jobs (§5.6).
+    sqlx::query(
+        "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, shared_inbox, follow_activity_id)
+         VALUES (?, 'https://remote.example/users/alice', 'https://remote.example/inbox', NULL, 'f1')",
+    )
+    .bind(club_id)
+    .execute(db)
+    .await
+    .unwrap();
+    let mapping = ac32_mapping().to_string();
+
+    // Two automatic sources on the same feed URL: the strong identities
+    // (guids) collide across the sources (§5.15.4).
+    let src_a = feed_source_due(&app, club_id, &url, "automatic", &mapping).await;
+    let src_b = feed_source_due(&app, club_id, &url, "automatic", &mapping).await;
+
+    // --- the worker publishes without any session (unattended poll)
+    let polled = clubpub::feed_import::process_due_polls(&data)
+        .await
+        .unwrap();
+    assert!(polled >= 1, "the due jobs were claimed");
+    assert_eq!(count_rows(db, "event").await, 1, "exactly one event");
+    assert_eq!(count_rows(db, "note").await, 1, "exactly one note");
+    assert_eq!(
+        count_rows(db, "feed_item").await,
+        2,
+        "the second source writes no duplicate draft"
+    );
+    let jobs_after_create = count_rows(db, "delivery_job").await;
+    assert!(jobs_after_create >= 1, "Create activities were federated");
+    // The source that won the race owns the drafts; only its polls update them.
+    let (winner,): (String,) = sqlx::query_as("SELECT source_id FROM feed_item LIMIT 1")
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert!(winner == src_a.id || winner == src_b.id);
+
+    // --- a repeated poll is conditional and a no-op (304, idempotent)
+    let (requests_before, not_modified_before, _) = feed.snapshot();
+    run_feed_due(&app, &data, &winner).await;
+    let (requests_after, not_modified_after, _) = feed.snapshot();
+    assert_eq!(
+        requests_after,
+        requests_before + 1,
+        "one conditional request"
+    );
+    assert_eq!(
+        not_modified_after,
+        not_modified_before + 1,
+        "the stored validator produced a 304"
+    );
+    assert_eq!(count_rows(db, "event").await, 1);
+    assert_eq!(count_rows(db, "note").await, 1);
+    assert_eq!(
+        count_rows(db, "delivery_job").await,
+        jobs_after_create,
+        "a 304 federates nothing"
+    );
+    let events: Vec<clubpub::db::models::Event> = sqlx::query_as("SELECT * FROM event")
+        .fetch_all(db)
+        .await
+        .unwrap();
+    assert_eq!(events[0].sequence, 0, "no update on a 304");
+
+    // --- crash simulation: a claimed job whose worker dies; the next run
+    // recovers the expired claim (§5.15.4)
+    pull_feed_job(&app, &winner).await;
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let jobs = clubpub::db::feed_import::list_due_poll_jobs(db, &now, 10)
+        .await
+        .unwrap();
+    let job = jobs
+        .iter()
+        .find(|j| j.source_id == winner)
+        .expect("due job of the winning source");
+    let claimed_until = (chrono::Utc::now()
+        + chrono::Duration::from_std(clubpub::feed_import::CLAIM_WINDOW).unwrap())
+    .format("%Y-%m-%dT%H:%M:%SZ")
+    .to_string();
+    let claimed = clubpub::db::feed_import::claim_poll_job(db, job.id, &now, &claimed_until)
+        .await
+        .unwrap()
+        .expect("claim");
+    assert_eq!(claimed.attempts, job.attempts + 1);
+    // The worker crashes; the claim expires without finishing the job.
+    sqlx::query("UPDATE feed_poll_job SET claimed_until = '2000-01-01T00:00:00Z' WHERE id = ?")
+        .bind(job.id)
+        .execute(db)
+        .await
+        .unwrap();
+    clubpub::feed_import::process_due_polls(&data)
+        .await
+        .unwrap();
+    let (status,): (String,) = sqlx::query_as("SELECT status FROM feed_poll_job WHERE id = ?")
+        .bind(job.id)
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert_eq!(
+        status, "done",
+        "the expired claim was recovered and finished"
+    );
+    assert_eq!(
+        count_rows(db, "event").await,
+        1,
+        "no duplicate after recovery"
+    );
+    assert_eq!(
+        count_rows(db, "delivery_job").await,
+        jobs_after_create,
+        "the recovered poll federates nothing new"
+    );
+
+    // --- after a restart (a new app on the same database) a changed feed
+    // updates the existing objects exactly once
+    let mut config2 = common::debug_config(dir.path());
+    config2.feeds.enabled = true;
+    config2.feeds.max_sources_per_club = 10;
+    let app2 = common::app_with_config(config2).await;
+    let data2 = app2.federation.to_request_data();
+    let db2 = &app2.state.db;
+    feed.set(|s| {
+        s.body = initial.replace("Kaffee und Kuchen", "Kaffee, Kuchen und Musik");
+        s.etag = Some("\"v2\"".to_owned());
+    });
+    run_feed_due(&app2, &data2, &winner).await;
+    let events: Vec<clubpub::db::models::Event> = sqlx::query_as("SELECT * FROM event")
+        .fetch_all(db2)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1, "never a second object");
+    assert_eq!(events[0].sequence, 1, "exactly one update (§5.11.3)");
+    assert_eq!(events[0].content, "Kaffee, Kuchen und Musik");
+    assert_eq!(count_rows(db2, "note").await, 1);
+    assert!(
+        events[0].federate_after.is_some(),
+        "the update is queued for federation (coalesced, §5.11.3)"
+    );
 }
 
 /// AC-34: Feed changes update explicitly; feed-window disappearance never deletes content.
 ///
 /// Spec: §5.8 AC-34, §5.15.4–§5.15.5
 #[tokio::test]
-#[ignore = "spec §5.8 AC-34 – F-11 feed import not built yet"]
 async fn ac34_feed_updates_and_disappearance_follow_explicit_lifecycle() {
-    todo!("write together with the feature (spec §5.15.4–§5.15.5)");
+    /// A feed with fixed identities; every input is chosen by the test so
+    /// that two versions differ only where intended.
+    fn feed_xml(
+        event_date: &str,
+        start: &str,
+        note_text: &str,
+        event_category: &str,
+        with_note: bool,
+        prefix: &str,
+    ) -> String {
+        let mut items = format!(
+            "<item><title>Sommerfest 2027</title><link>https://tv.example/termine/fest</link>\
+             <guid isPermaLink=\"false\">{prefix}-fest-2027</guid><pubDate>{event_date}</pubDate>\
+             <category>{event_category}</category><description>Kaffee und Kuchen</description>\
+             <kalender:startdate>{start}</kalender:startdate>\
+             <kalender:location>Turnhalle</kalender:location></item>"
+        );
+        if with_note {
+            items.push_str(&format!(
+                "<item><title>News 1</title><link>https://tv.example/news/1</link>\
+                 <guid isPermaLink=\"false\">{prefix}-news-1</guid><pubDate>{event_date}</pubDate>\
+                 <category>News</category><description>{note_text}</description></item>"
+            ));
+        }
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <rss version=\"2.0\" xmlns:kalender=\"http://purl.org/rss/1.0/modules/event/\">\
+             <channel><title>TV Musterdorf</title><link>https://tv.example/</link>\
+             <description>News</description>{items}</channel></rss>"
+        )
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::debug_config(dir.path());
+    config.feeds.enabled = true;
+    config.feeds.max_sources_per_club = 10;
+    let app = common::app_with_config(config).await;
+    let (base, feed, _server) = start_mutable_feed_server().await;
+    let url = format!("{base}/feed");
+    let data = app.federation.to_request_data();
+    let (club_id, cookie) = ac32_login(&app, "tv-musterdorf", "a@musterdorf.example").await;
+    let db = &app.state.db;
+    // A follower, so publication writes delivery jobs (§5.6).
+    sqlx::query(
+        "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, shared_inbox, follow_activity_id)
+         VALUES (?, 'https://remote.example/users/alice', 'https://remote.example/inbox', NULL, 'f1')",
+    )
+    .bind(club_id)
+    .execute(db)
+    .await
+    .unwrap();
+    let mapping = ac32_mapping().to_string();
+
+    let event_date = (chrono::Utc::now() + chrono::Duration::days(30))
+        .format("%a, %d %b %Y %H:%M:%S +0000")
+        .to_string();
+    let start60 = (chrono::Utc::now() + chrono::Duration::days(60))
+        .format("%Y-%m-%dT14:00")
+        .to_string();
+    let start70 = (chrono::Utc::now() + chrono::Duration::days(70))
+        .format("%Y-%m-%dT14:00")
+        .to_string();
+    let v1 = feed_xml(&event_date, &start60, "Text 1", "Termine", true, "c34");
+    let v2 = feed_xml(&event_date, &start70, "Text 2", "Termine", true, "c34");
+    // v3: only the note disappeared from the feed window; the event item is
+    // byte-identical to v2.
+    let v3 = feed_xml(&event_date, &start70, "Text 2", "Termine", false, "c34");
+    // v4: the event item changed its category to News (kind change).
+    let v4 = feed_xml(&event_date, &start70, "Text 2", "News", true, "c34");
+
+    let src = feed_source_due(&app, club_id, &url, "automatic", &mapping).await;
+    feed.set(|s| {
+        s.body = v1.clone();
+        s.etag = Some("\"v1\"".to_owned());
+    });
+
+    // --- initial poll: one event and one note
+    clubpub::feed_import::process_due_polls(&data)
+        .await
+        .unwrap();
+    assert_eq!(count_rows(db, "event").await, 1);
+    assert_eq!(count_rows(db, "note").await, 1);
+    let events: Vec<clubpub::db::models::Event> = sqlx::query_as("SELECT * FROM event")
+        .fetch_all(db)
+        .await
+        .unwrap();
+    let notes: Vec<clubpub::db::models::Note> = sqlx::query_as("SELECT * FROM note")
+        .fetch_all(db)
+        .await
+        .unwrap();
+    let event_uuid = events[0].uuid.clone();
+    let note_uuid = notes[0].uuid.clone();
+    assert_eq!(events[0].sequence, 0);
+    assert_eq!(notes[0].sequence, 0);
+    let jobs_after_create = count_rows(db, "delivery_job").await;
+
+    // --- a changed event and a changed note update in place, once
+    feed.set(|s| {
+        s.body = v2.clone();
+        s.etag = Some("\"v2\"".to_owned());
+    });
+    run_feed_due(&app, &data, &src.id).await;
+    let events: Vec<clubpub::db::models::Event> = sqlx::query_as("SELECT * FROM event")
+        .fetch_all(db)
+        .await
+        .unwrap();
+    let notes: Vec<clubpub::db::models::Note> = sqlx::query_as("SELECT * FROM note")
+        .fetch_all(db)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1, "never a second event");
+    assert_eq!(events[0].uuid, event_uuid, "the event UUID is kept");
+    assert_eq!(events[0].sequence, 1, "one update federates once (§5.11.3)");
+    assert_eq!(notes.len(), 1, "never a second note");
+    assert_eq!(notes[0].uuid, note_uuid, "the note UUID is kept");
+    assert_eq!(notes[0].sequence, 1);
+    assert!(notes[0].content.contains("Text 2"));
+    assert!(
+        events[0].federate_after.is_some(),
+        "the event update is queued for federation (coalesced, §5.11.3)"
+    );
+    assert!(
+        notes[0].federate_after.is_some(),
+        "the note update is queued for federation"
+    );
+
+    // --- a repeated poll with unchanged content is a no-op
+    feed.set(|s| {
+        s.body = v2.clone();
+        s.honor_validators = false; // force a 200 with the same body
+    });
+    run_feed_due(&app, &data, &src.id).await;
+    assert_eq!(
+        count_rows(db, "delivery_job").await,
+        jobs_after_create,
+        "no second federation for unchanged content"
+    );
+    let events: Vec<clubpub::db::models::Event> = sqlx::query_as("SELECT * FROM event")
+        .fetch_all(db)
+        .await
+        .unwrap();
+    assert_eq!(events[0].sequence, 1, "no further update");
+
+    // --- feed-window disappearance never deletes or cancels anything
+    feed.set(|s| {
+        s.body = v3.clone();
+        s.etag = Some("\"v3\"".to_owned());
+    });
+    run_feed_due(&app, &data, &src.id).await;
+    assert_eq!(
+        count_rows(db, "note").await,
+        1,
+        "disappearance deletes nothing"
+    );
+    let notes: Vec<clubpub::db::models::Note> = sqlx::query_as("SELECT * FROM note")
+        .fetch_all(db)
+        .await
+        .unwrap();
+    assert_eq!(notes[0].uuid, note_uuid);
+    assert_eq!(notes[0].sequence, 1, "the published note is untouched");
+    let (status,): (String,) =
+        sqlx::query_as("SELECT status FROM feed_item WHERE external_id = 'c34-news-1'")
+            .fetch_one(db)
+            .await
+            .unwrap();
+    assert_eq!(status, "published", "the disappeared item stays published");
+    let events: Vec<clubpub::db::models::Event> = sqlx::query_as("SELECT * FROM event")
+        .fetch_all(db)
+        .await
+        .unwrap();
+    assert_eq!(events[0].sequence, 1, "the event is untouched too");
+
+    // --- a kind change needs review: no second object, the published event
+    // stays untouched, the item returns to pending
+    feed.set(|s| {
+        s.body = v4.clone();
+        s.etag = Some("\"v4\"".to_owned());
+    });
+    run_feed_due(&app, &data, &src.id).await;
+    assert_eq!(count_rows(db, "event").await, 1);
+    assert_eq!(
+        count_rows(db, "note").await,
+        1,
+        "a kind change never creates a second object"
+    );
+    let events: Vec<clubpub::db::models::Event> = sqlx::query_as("SELECT * FROM event")
+        .fetch_all(db)
+        .await
+        .unwrap();
+    assert_eq!(events[0].uuid, event_uuid);
+    assert_eq!(events[0].sequence, 1, "the published event is untouched");
+    let (status,): (String,) =
+        sqlx::query_as("SELECT status FROM feed_item WHERE external_id = 'c34-fest-2027'")
+            .fetch_one(db)
+            .await
+            .unwrap();
+    assert_eq!(status, "pending", "a kind change goes back to review");
+
+    // --- a review-policy source: an unapproved change leaves the published
+    // version untouched
+    let src_r = feed_source_due(&app, club_id, &url, "review", &mapping).await;
+    let r1 = feed_xml(&event_date, &start60, "R Text", "Termine", false, "r");
+    let r2 = feed_xml(&event_date, &start70, "R Text", "Termine", false, "r");
+    feed.set(|s| {
+        s.body = r1.clone();
+        s.etag = Some("\"r1\"".to_owned());
+    });
+    run_feed_due(&app, &data, &src_r.id).await;
+    assert_eq!(
+        count_rows(db, "event").await,
+        1,
+        "a review source never auto-publishes"
+    );
+    let (item_id,): (String,) =
+        sqlx::query_as("SELECT id FROM feed_item WHERE external_id = 'r-fest-2027'")
+            .fetch_one(db)
+            .await
+            .unwrap();
+    // Approve and publish through the API (the same publisher as the worker).
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            &format!("/api/v1/me/feed-items/{item_id}"),
+            &cookie,
+            serde_json::json!({"decision": "approved"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &format!("/api/v1/me/feed-items/{item_id}/publish"),
+            &cookie,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    assert_eq!(count_rows(db, "event").await, 2);
+    let (r_uuid,): (String,) = sqlx::query_as("SELECT object_uuid FROM feed_item WHERE id = ?")
+        .bind(&item_id)
+        .fetch_one(db)
+        .await
+        .unwrap();
+
+    // The feed changes; the item returns to review and the published event
+    // keeps its old version until the owner decides.
+    feed.set(|s| {
+        s.body = r2.clone();
+        s.etag = Some("\"r2\"".to_owned());
+    });
+    run_feed_due(&app, &data, &src_r.id).await;
+    let (status,): (String,) = sqlx::query_as("SELECT status FROM feed_item WHERE id = ?")
+        .bind(&item_id)
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert_eq!(status, "pending", "an unapproved change returns to review");
+    let events: Vec<clubpub::db::models::Event> = sqlx::query_as("SELECT * FROM event")
+        .fetch_all(db)
+        .await
+        .unwrap();
+    let published = events
+        .iter()
+        .find(|e| e.uuid == r_uuid)
+        .expect("the published event");
+    assert_eq!(
+        published.sequence, 0,
+        "the published version is untouched by the unapproved change"
+    );
 }
 
 /// AC-35: Mixed, conflicting, incomplete, overlong, past-event and
@@ -6200,13 +6796,314 @@ async fn ac35_feed_classification_fails_closed_to_review() {
     );
 }
 
+/// A log sink that keeps everything written to it (AC-36 log check).
+#[derive(Clone, Default)]
+struct LogBuffer {
+    inner: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+impl LogBuffer {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.inner.lock().unwrap()).into_owned()
+    }
+}
+
+struct LogGuard {
+    inner: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+impl std::io::Write for LogGuard {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
+    type Writer = LogGuard;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        LogGuard {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
 /// AC-36: Feed HTTP and parser boundaries enforce SSRF, resource and active-content limits.
 ///
 /// Spec: §5.8 AC-36, §5.15.2, §5.15.4, §5.15.7, §5.12
 #[tokio::test]
-#[ignore = "spec §5.8 AC-36 – F-11 feed import not built yet"]
 async fn ac36_feed_fetch_and_parser_security_limits() {
-    todo!("write together with the feature (spec §5.15.7, §5.12)");
+    use clubpub::feed_import::{parse_feed, validate_feed_url, FeedLimits};
+
+    // --- credentials, plain http, unusual ports and IP/loopback literals are
+    // refused (non-debug validation; the worker runs it before every request,
+    // including redirect targets)
+    for url in [
+        "https://user:secret@example.org/feed",
+        "http://example.org/feed",
+        "https://example.org:8443/feed",
+        "https://127.0.0.1/feed",
+        "https://[::1]/feed",
+        "https://10.0.0.5/feed",
+        "https://192.168.1.7/feed",
+        "https://localhost/feed",
+    ] {
+        let err = validate_feed_url(url, false).expect_err(url);
+        assert_eq!(err.code, "invalid_feed_url", "{url}");
+        assert!(!err.retryable, "{url}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::debug_config(dir.path());
+    config.feeds.enabled = true;
+    config.feeds.max_sources_per_club = 10;
+    config.feeds.max_response_bytes = 65_536; // the smallest allowed cap
+    let app = common::app_with_config(config).await;
+    let data = app.federation.to_request_data();
+    let (club_id, _cookie) = ac32_login(&app, "tv-musterdorf", "a@musterdorf.example").await;
+    let db = &app.state.db;
+    let (base, feed, _server) = start_mutable_feed_server().await;
+    let url = format!("{base}/feed");
+    let mapping = ac32_mapping().to_string();
+
+    // --- a blocked domain is refused before any request is sent (§5.12)
+    sqlx::query("INSERT INTO domain_block (domain, reason) VALUES ('127.0.0.1', 'test')")
+        .execute(db)
+        .await
+        .unwrap();
+    feed.set(|s| s.body = ac32_feed_xml("blk", 0));
+    let err =
+        clubpub::feed_import::fetch_feed(&data.delivery_client, db, &data.config, &url, None, None)
+            .await
+            .expect_err("blocked domain");
+    assert_eq!(err.code, "feed_fetch_failed");
+    assert!(!err.retryable);
+    assert_eq!(feed.snapshot().0, 0, "no request was sent");
+    sqlx::query("DELETE FROM domain_block WHERE domain = '127.0.0.1'")
+        .execute(db)
+        .await
+        .unwrap();
+
+    // --- HTML instead of a feed is refused (media type and document sniffing)
+    feed.set(|s| {
+        s.body = "<html><body>no feed</body></html>".to_owned();
+        s.content_type = Some("text/html".to_owned());
+    });
+    let err =
+        clubpub::feed_import::fetch_feed(&data.delivery_client, db, &data.config, &url, None, None)
+            .await
+            .expect_err("text/html");
+    assert_eq!(err.code, "feed_parse_failed");
+    assert!(!err.retryable);
+    let err = parse_feed(
+        b"<html><body>no feed</body></html>",
+        &FeedLimits::default(),
+        &url,
+    )
+    .expect_err("HTML document");
+    assert_eq!(err.code(), "feed_parse_failed");
+
+    // --- oversized bodies are cut off while streaming (the cap is the
+    // smallest allowed, the body clearly larger)
+    feed.set(|s| {
+        s.body = "x".repeat(100_000);
+        s.content_type = None;
+    });
+    let err =
+        clubpub::feed_import::fetch_feed(&data.delivery_client, db, &data.config, &url, None, None)
+            .await
+            .expect_err("oversized body");
+    assert_eq!(err.code, "feed_too_large");
+    assert!(!err.retryable);
+
+    // --- parser limits: DOCTYPE/entities, deep nesting, item and text bounds
+    let bomb = b"<?xml version=\"1.0\"?><!DOCTYPE rss [<!ENTITY a \"aaaaaaaaaa\">]>\
+        <rss version=\"2.0\"><channel><title>&a;</title></channel></rss>";
+    assert!(
+        parse_feed(bomb, &FeedLimits::default(), &url).is_err(),
+        "DOCTYPE and custom entities are refused"
+    );
+    let mut deep = String::from("<rss version=\"2.0\"><channel><title>t</title>");
+    for _ in 0..200 {
+        deep.push_str("<a>");
+    }
+    deep.push('x');
+    for _ in 0..200 {
+        deep.push_str("</a>");
+    }
+    deep.push_str("</channel></rss>");
+    assert!(
+        parse_feed(deep.as_bytes(), &FeedLimits::default(), &url).is_err(),
+        "deep nesting is refused"
+    );
+    let mut limits = FeedLimits {
+        max_items: 1,
+        ..FeedLimits::default()
+    };
+    let parsed = parse_feed(ac32_feed_xml("many", 5).as_bytes(), &limits, &url).unwrap();
+    assert!(
+        parsed.items_truncated,
+        "items beyond the limit are left out"
+    );
+    assert_eq!(parsed.items.len(), 1);
+    limits = FeedLimits {
+        max_text_bytes: 16,
+        ..FeedLimits::default()
+    };
+    let parsed = parse_feed(ac32_feed_xml("txt", 1).as_bytes(), &limits, &url).unwrap();
+    assert!(
+        parsed
+            .items
+            .iter()
+            .flat_map(|i| i.issues.iter())
+            .any(|issue| issue.code == "too_long"),
+        "oversized text is flagged"
+    );
+
+    // --- active HTML in feed text is stripped, never carried into a draft
+    let active = ac32_feed_xml("html", 0).replace("Kaffee und Kuchen", "<script>alert(1)</script>");
+    let parsed = parse_feed(active.as_bytes(), &FeedLimits::default(), &url).unwrap();
+    let text = &parsed.items[0].text;
+    for banned in ["<script", "alert", "onerror"] {
+        assert!(!text.contains(banned), "active HTML is stripped: {banned}");
+    }
+
+    // --- retries/backoff follow §5.15.4: 1 min, 5 min, 15 min, ... by
+    // attempt, or a longer Retry-After; permanent errors set the source to
+    // `error` at once
+    feed.set(|s| {
+        s.body = ac32_feed_xml("bo", 0);
+        s.status = Some(StatusCode::SERVICE_UNAVAILABLE);
+        s.etag = None;
+        s.honor_validators = false;
+        s.delay = std::time::Duration::ZERO;
+    });
+    let src = feed_source_due(&app, club_id, &url, "automatic", &mapping).await;
+    clubpub::feed_import::process_due_polls(&data)
+        .await
+        .unwrap();
+    let source = clubpub::db::feed_import::get_source(db, club_id, &src.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        source.status, "active",
+        "a retryable error keeps the source"
+    );
+    assert_eq!(source.consecutive_failures, 1);
+    let job = pending_job(db, &src.id).await;
+    assert_eq!(job.attempts, 1);
+    assert!(
+        (50..=70).contains(&seconds_until(&job.next_attempt_at)),
+        "first retry after ~1 min, got {} s",
+        seconds_until(&job.next_attempt_at)
+    );
+
+    run_feed_due(&app, &data, &src.id).await;
+    let job = pending_job(db, &src.id).await;
+    assert_eq!(job.attempts, 2);
+    assert!(
+        (290..=310).contains(&seconds_until(&job.next_attempt_at)),
+        "second retry after ~5 min, got {} s",
+        seconds_until(&job.next_attempt_at)
+    );
+
+    // A Retry-After longer than the schedule wins.
+    feed.set(|s| {
+        s.status = Some(StatusCode::TOO_MANY_REQUESTS);
+        s.retry_after = Some(2000);
+    });
+    run_feed_due(&app, &data, &src.id).await;
+    let job = pending_job(db, &src.id).await;
+    assert_eq!(job.attempts, 3);
+    assert!(
+        (1990..=2010).contains(&seconds_until(&job.next_attempt_at)),
+        "a longer Retry-After wins, got {} s",
+        seconds_until(&job.next_attempt_at)
+    );
+
+    // A permanent error fails the job and sets the source to `error` at once.
+    feed.set(|s| {
+        s.status = Some(StatusCode::NOT_FOUND);
+        s.retry_after = None;
+    });
+    run_feed_due(&app, &data, &src.id).await;
+    let source = clubpub::db::feed_import::get_source(db, club_id, &src.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        source.status, "error",
+        "a permanent error sets the source to error"
+    );
+    let (job_status,): (String,) = sqlx::query_as(
+        "SELECT status FROM feed_poll_job WHERE source_id = ? ORDER BY id DESC LIMIT 1",
+    )
+    .bind(&src.id)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(job_status, "failed");
+
+    // A malformed feed is permanent, too.
+    let src2 = feed_source_due(&app, club_id, &url, "automatic", &mapping).await;
+    feed.set(|s| {
+        s.status = None;
+        s.body = "this is not xml".to_owned();
+    });
+    run_feed_due(&app, &data, &src2.id).await;
+    let source2 = clubpub::db::feed_import::get_source(db, club_id, &src2.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(source2.status, "error", "a malformed feed is permanent");
+
+    // --- concurrency: at most 1 fetch per host at once (§5.15.4)
+    feed.set(|s| {
+        s.body = ac32_feed_xml("cc", 0);
+        s.delay = std::time::Duration::from_millis(300);
+        s.max_concurrent = 0;
+        s.current = 0;
+    });
+    for _ in 0..3 {
+        feed_source_due(&app, club_id, &url, "automatic", &mapping).await;
+    }
+    clubpub::feed_import::process_due_polls(&data)
+        .await
+        .unwrap();
+    let (_, _, max_concurrent) = feed.snapshot();
+    assert_eq!(max_concurrent, 1, "at most one fetch per host at once");
+
+    // --- logs never contain the feed URL, feed text or provider keys
+    // (§5.15.7). The global subscriber captures the warn logs of the worker;
+    // if another test already installed one, the capture stays empty.
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_ansi(false)
+        .with_writer(buffer.clone())
+        .finish();
+    let _ = tracing::subscriber::set_global_default(subscriber);
+    let secret_url = format!("{base}/feed?token=GEHEIM123");
+    let src3 = feed_source_due(&app, club_id, &secret_url, "automatic", &mapping).await;
+    feed.set(|s| {
+        s.status = Some(StatusCode::NOT_FOUND);
+        s.delay = std::time::Duration::ZERO;
+    });
+    run_feed_due(&app, &data, &src3.id).await;
+    let logs = buffer.text();
+    assert!(
+        logs.contains("feed poll failed permanently"),
+        "the capture works (no global subscriber was installed before)"
+    );
+    assert!(!logs.contains("GEHEIM123"), "no feed URL in logs: {logs}");
+    assert!(!logs.contains(&secret_url), "no full feed URL in logs");
+    assert!(!logs.contains("Kaffee und Kuchen"), "no feed text in logs");
 }
 
 /// AC-37: Optional AI suggestions require notice, minimization and fail-closed validation.
