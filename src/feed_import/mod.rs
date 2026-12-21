@@ -16,6 +16,7 @@ mod parse;
 mod publisher;
 mod scan;
 mod service;
+mod worker;
 
 pub use classify::{
     classify, AutoBlocker, Classification, ClassificationSource, ClassifyContext, DefaultKind,
@@ -32,6 +33,10 @@ pub use model::{
 pub use parse::parse_feed;
 pub use publisher::{publish_item, PublishError, PublishMode, PublishOutcome};
 pub use service::{import_item, ImportError, ImportMode, ImportOutcome, StoredDraft};
+pub use worker::{
+    poll_retry_delay, process_due_polls, run_with_shutdown, CLAIM_WINDOW, MAX_GLOBAL_FETCHES,
+    MAX_PER_HOST_FETCHES,
+};
 
 /// Bounds applied while parsing one feed document.
 ///

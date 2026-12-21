@@ -247,6 +247,40 @@ pub async fn get_source(
     .await
 }
 
+/// One source by id, regardless of club; deleted sources are not returned.
+/// Internal worker use – API handlers must use [`get_source`] with the club
+/// scope (§5.10.6: no information leak).
+///
+/// Spec: §5.15.4 (the worker polls sources, not clubs)
+pub async fn get_source_by_id(
+    executor: impl SqliteExecutor<'_>,
+    id: &str,
+) -> Result<Option<FeedSource>, sqlx::Error> {
+    sqlx::query_as::<_, FeedSource>(
+        "SELECT * FROM feed_source WHERE id = ? AND status != 'deleted'",
+    )
+    .bind(id)
+    .fetch_optional(executor)
+    .await
+}
+
+/// Active sources without a pending poll job – the crash repair of §5.15.4
+/// (a crash between activation and enqueue, or between finish and enqueue,
+/// must not stop polling).
+///
+/// Spec: §5.15.4 (durable poll queue)
+pub async fn list_active_sources_without_job(
+    pool: &SqlitePool,
+) -> Result<Vec<FeedSource>, sqlx::Error> {
+    sqlx::query_as::<_, FeedSource>(
+        "SELECT s.* FROM feed_source s WHERE s.status = 'active'
+         AND NOT EXISTS (SELECT 1 FROM feed_poll_job j
+                         WHERE j.source_id = s.id AND j.status = 'pending')",
+    )
+    .fetch_all(pool)
+    .await
+}
+
 /// Sources of a club, oldest first, without deleted ones.
 ///
 /// Spec: §5.15.6 `GET /api/v1/me/feed-sources`
@@ -949,6 +983,32 @@ pub async fn enqueue_poll_job(
     .execute(executor)
     .await?;
     Ok(res.rows_affected() == 1)
+}
+
+/// Pulls the pending job of a source forward to `now`, or creates one when
+/// none exists. A claimed job is not disturbed (§5.15.6 manual poll): the
+/// update only touches unclaimed (or expired) jobs, and the insert conflicts
+/// with any existing pending job. `false` when the source does not exist.
+///
+/// Spec: §5.15.6 (manual poll)
+pub async fn pull_poll_job_forward(
+    pool: &SqlitePool,
+    source_id: &str,
+    now: &str,
+) -> Result<bool, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE feed_poll_job SET next_attempt_at = ?1
+         WHERE source_id = ?2 AND status = 'pending'
+           AND (claimed_until IS NULL OR claimed_until <= ?1)",
+    )
+    .bind(now)
+    .bind(source_id)
+    .execute(pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        enqueue_poll_job(pool, source_id, now).await?;
+    }
+    Ok(get_source_by_id(pool, source_id).await?.is_some())
 }
 
 /// Due, unclaimed jobs of `active` sources of `active` clubs, oldest first.

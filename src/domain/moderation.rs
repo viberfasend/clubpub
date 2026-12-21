@@ -139,6 +139,11 @@ pub async fn suspend_club(
     .fetch_one(&mut *tx)
     .await
     .map_err(DomainError::internal)?;
+    // §5.15.5: suspending pauses the club's feed sources and drops their
+    // pending poll jobs; unsuspending resumes nothing.
+    crate::db::feed_import::pause_club_sources(&mut tx, club.id)
+        .await
+        .map_err(DomainError::internal)?;
     // M-05 to the club's address (§5.11.7), same transaction (ADR 0019).
     let account = sqlx::query_scalar::<_, String>("SELECT email FROM account WHERE actor_id = ?")
         .bind(club.id)
@@ -504,6 +509,11 @@ pub async fn delete_club(
     sqlx::query("DELETE FROM inbox_queue WHERE target_actor_id = ?")
         .bind(club.id)
         .execute(&mut *tx)
+        .await
+        .map_err(DomainError::internal)?;
+    // §5.15.5: club deletion purges every feed source, item, origin
+    // tombstone and poll job of the club.
+    crate::db::feed_import::purge_club(&mut tx, club.id)
         .await
         .map_err(DomainError::internal)?;
     sqlx::query("DELETE FROM account WHERE actor_id = ?")

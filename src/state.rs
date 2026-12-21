@@ -31,6 +31,11 @@ pub struct AppState {
     ///
     /// Spec: §5.11.7 Mails
     pub mail_poll_ms: Arc<AtomicU64>,
+    /// Poll interval of the feed worker in milliseconds (default 5000);
+    /// tests lower it on their copy of the state (§5.15.4).
+    ///
+    /// Spec: §5.15.4
+    pub feed_poll_ms: Arc<AtomicU64>,
     /// Coalescing delay for `Update{Event}` in seconds (default 60,
     /// §5.11.3 `federate_after = now + 60 s`). Shared via `Arc`, so tests can
     /// lower it – not part of the user config.
@@ -67,6 +72,10 @@ pub struct AppState {
     /// per source every 10 s, §5.15.6).
     pub feed_preview_times:
         Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
+    /// Last manual poll time per source id (in memory; at most one manual
+    /// poll per source per minute, §5.15.6).
+    pub feed_manual_poll_times:
+        Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
 }
 
 impl AppState {
@@ -82,6 +91,7 @@ impl AppState {
             inbox_poll_ms: Arc::new(AtomicU64::new(default_ms)),
             delivery_poll_ms: Arc::new(AtomicU64::new(default_ms)),
             mail_poll_ms: Arc::new(AtomicU64::new(default_ms)),
+            feed_poll_ms: Arc::new(AtomicU64::new(default_ms)),
             federation_coalesce_secs: Arc::new(AtomicU64::new(
                 crate::domain::events::FEDERATE_AFTER_SECS,
             )),
@@ -93,6 +103,9 @@ impl AppState {
             registration_attempts: Arc::new(crate::api::auth::AddressRateLimit::default()),
             export_times: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             feed_preview_times: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            feed_manual_poll_times: Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
         }
     }
 }

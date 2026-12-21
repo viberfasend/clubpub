@@ -891,6 +891,65 @@ pub async fn activate_feed_source(
     Ok(Json(source_json(&data, &source).await?))
 }
 
+/// Minimum interval between two manual polls of one source (§5.15.6).
+///
+/// Spec: §5.15.6
+const MANUAL_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+/// `POST /api/v1/me/feed-sources/{id}/poll` – pulls the pending poll job of
+/// an `active` source forward to now, or creates one when none exists; a
+/// claimed job is not disturbed (§5.15.6). Answers `202` with the source.
+/// Any other source state → `409 invalid_state`; at most one manual poll per
+/// source and minute (in memory), else `429` with `Retry-After`.
+///
+/// Spec: §5.15.6, §5.15.4
+#[utoipa::path(
+    post,
+    path = "/api/v1/me/feed-sources/{id}/poll",
+    params(("id" = String, Path)),
+    responses((status = 202, body = FeedSourceJson), (status = 401, description = "unauthenticated", body = serde_json::Value), (status = 403, description = "club_suspended", body = serde_json::Value), (status = 404, description = "not_found", body = serde_json::Value), (status = 409, description = "invalid_state", body = serde_json::Value), (status = 429, description = "rate_limited", body = serde_json::Value))
+)]
+pub async fn poll_feed_source(
+    session: Session,
+    data: FedData,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    feeds_enabled(&data)?;
+    let club = own_club(&data, &session).await?;
+    require_write_club(&club)?;
+    let source = own_source(&data, &club, &id).await?;
+    if source.status != "active" {
+        return Err(ApiError::InvalidState);
+    }
+    {
+        let mut times = data
+            .feed_manual_poll_times
+            .lock()
+            .map_err(|_| ApiError::Internal)?;
+        if let Some(last) = times.get(&source.id) {
+            let elapsed = last.elapsed();
+            if elapsed < MANUAL_POLL_INTERVAL {
+                return Err(ApiError::RateLimited(Some(
+                    (MANUAL_POLL_INTERVAL - elapsed).as_secs(),
+                )));
+            }
+        }
+        times.insert(source.id.clone(), Instant::now());
+    }
+    let pulled = feed_import::pull_poll_job_forward(&data.db, &source.id, &now_str())
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    if !pulled {
+        return Err(ApiError::NotFound);
+    }
+    let source = own_source(&data, &club, &id).await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(source_json(&data, &source).await?),
+    )
+        .into_response())
+}
+
 /// `GET /api/v1/me/feed-items` – paged drafts, newest source update first.
 ///
 /// Spec: §5.15.6, §5.10.1
