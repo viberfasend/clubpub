@@ -136,7 +136,8 @@ pub struct ItemDraft<'a> {
 pub enum Upsert {
     /// A new draft with this item id.
     Created(String),
-    /// Same identity and content hash: only `last_seen_at` moved.
+    /// Same identity and content hash: `last_seen_at` moved and an undecided
+    /// draft was reclassified.
     Unchanged(String),
     /// Same identity, new content hash. `previous_status` is the status
     /// before the change; `published` tells whether an object exists.
@@ -519,7 +520,9 @@ pub async fn purge_club(conn: &mut SqliteConnection, actor_id: i64) -> Result<()
 /// Inserts or updates one draft by identity. `conn` must be a write
 /// transaction ([`crate::db::begin_write`]).
 ///
-/// A changed content hash replaces the draft: `approved`, `published` and
+/// An unchanged content hash keeps the draft, but a `pending` one the owner
+/// has not decided on takes the new classification, so a reconfigured source
+/// applies to items already seen. A changed content hash replaces the draft: `approved`, `published` and
 /// `failed` return to `pending`, `ignored` stays. `reviewed_kind`, a `manual`
 /// classification and the published object are kept. Tombstoned identities
 /// are never written again.
@@ -608,8 +611,24 @@ pub async fn upsert_item(
         sqlx::query("UPDATE feed_item SET last_seen_at = ? WHERE id = ?")
             .bind(now)
             .bind(&item.id)
-            .execute(conn)
+            .execute(&mut *conn)
             .await?;
+        // The source's kind or rules may have changed since: refresh the
+        // draft unless the owner has already decided on it.
+        sqlx::query(
+            "UPDATE feed_item SET payload_json = ?, suggested_kind = ?,
+                classification_source = ?, ai_metadata_json = ?, validation_json = ?
+             WHERE id = ? AND status = 'pending' AND reviewed_kind IS NULL
+               AND classification_source != 'manual'",
+        )
+        .bind(draft.payload_json)
+        .bind(draft.suggested_kind)
+        .bind(draft.classification_source)
+        .bind(draft.ai_metadata_json)
+        .bind(draft.validation_json)
+        .bind(&item.id)
+        .execute(conn)
+        .await?;
         return Ok(Upsert::Unchanged(item.id));
     }
     sqlx::query(
@@ -1141,6 +1160,36 @@ mod tests {
             .execute(&pool)
             .await;
         assert!(moved.is_err());
+    }
+
+    /// Spec: §5.15.3 – a reconfigured source reclassifies undecided drafts.
+    #[tokio::test]
+    async fn unchanged_item_is_reclassified_until_the_owner_decides() {
+        let (_d, pool, a, _) = setup().await;
+        let src = source(&pool, a).await;
+        let id = created(put(&pool, a, &src, draft("id:1", "h"), T0).await);
+        let as_event = || ItemDraft {
+            suggested_kind: "event",
+            classification_source: "rule",
+            payload_json: r#"{"event":{}}"#,
+            ..draft("id:1", "h")
+        };
+        let res = put(&pool, a, &src, as_event(), T1).await;
+        assert_eq!(res, Upsert::Unchanged(id.clone()));
+        let row = item(&pool, a, &id).await;
+        assert_eq!(row.suggested_kind, "event");
+        assert_eq!(row.classification_source, "rule");
+        assert_eq!(row.payload_json, r#"{"event":{}}"#);
+
+        sqlx::query("UPDATE feed_item SET status = 'approved' WHERE id = ?")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        put(&pool, a, &src, draft("id:1", "h"), T2).await;
+        let row = item(&pool, a, &id).await;
+        assert_eq!(row.suggested_kind, "event");
+        assert_eq!(row.status, "approved");
     }
 
     #[tokio::test]
