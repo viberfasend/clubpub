@@ -46,6 +46,81 @@ pub struct Config {
     /// (§5.13; `terms_path` required unless `debug = true`).
     #[serde(default)]
     pub legal: Option<LegalConfig>,
+    /// Optional `[feeds]` section: inbound feed import, disabled by default
+    /// (§5.15.7).
+    #[serde(default)]
+    pub feeds: FeedsConfig,
+}
+
+/// `[feeds]` section: limits of the inbound RSS/Atom import.
+///
+/// Spec: §5.7.2 Configuration, §5.15.7
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct FeedsConfig {
+    /// Whether the feature is available.
+    pub enabled: bool,
+    /// Instance default polling interval (300..=86400).
+    pub poll_interval_seconds: u32,
+    /// Sources a club may configure.
+    pub max_sources_per_club: u32,
+    /// Items returned by a preview at most (1..=25).
+    pub max_preview_items: u32,
+    /// Feed response size cap in bytes (64 KiB..=1 MiB).
+    pub max_response_bytes: u64,
+    /// Items processed per poll at most (1..=100).
+    pub max_items_per_poll: u32,
+    /// `[feeds.ai]`: not implemented (legal gate, §5.15.8). The section is
+    /// only read so that `enabled = true` can be refused.
+    pub ai: Option<toml::Table>,
+}
+
+impl Default for FeedsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            poll_interval_seconds: 900,
+            max_sources_per_club: 3,
+            max_preview_items: 25,
+            max_response_bytes: 1_048_576,
+            max_items_per_poll: 100,
+            ai: None,
+        }
+    }
+}
+
+impl FeedsConfig {
+    /// Spec: §5.15.7 (configuration validation), §5.15.8
+    fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (300..=86_400).contains(&self.poll_interval_seconds),
+            "[feeds].poll_interval_seconds must be 300..=86400 (5 minutes to 24 hours), got {}",
+            self.poll_interval_seconds
+        );
+        anyhow::ensure!(
+            (1..=25).contains(&self.max_preview_items),
+            "[feeds].max_preview_items must be 1..=25, got {}",
+            self.max_preview_items
+        );
+        anyhow::ensure!(
+            (65_536..=1_048_576).contains(&self.max_response_bytes),
+            "[feeds].max_response_bytes must be 65536..=1048576, got {}",
+            self.max_response_bytes
+        );
+        anyhow::ensure!(
+            (1..=100).contains(&self.max_items_per_poll),
+            "[feeds].max_items_per_poll must be 1..=100, got {}",
+            self.max_items_per_poll
+        );
+        if let Some(enabled) = self.ai.as_ref().and_then(|ai| ai.get("enabled")) {
+            anyhow::ensure!(
+                enabled.as_bool() == Some(false),
+                "[feeds.ai] enabled = true is not supported: AI classification is not \
+                 implemented and waits for the legal review (§5.15.8)"
+            );
+        }
+        Ok(())
+    }
 }
 
 /// `[instance]` section: metadata of the instance. The defaults are neutral
@@ -443,7 +518,7 @@ impl Config {
                 smtp.host
             );
         }
-        Ok(())
+        self.feeds.validate()
     }
 
     /// The locale of server-generated text (`[instance] language`,
@@ -677,6 +752,41 @@ mod tests {
     use super::*;
 
     const MINIMAL: &str = "domain = \"vereine.example\"\nlisten = \"127.0.0.1:8080\"\ndata_dir = \"d\"\nadmin_email = \"a@b\"\n";
+
+    #[test]
+    fn feeds_defaults_and_limits() {
+        let feeds = Config::parse(MINIMAL).unwrap().feeds;
+        assert!(!feeds.enabled);
+        assert_eq!(feeds.poll_interval_seconds, 900);
+        assert_eq!(feeds.max_sources_per_club, 3);
+        assert_eq!(feeds.max_preview_items, 25);
+        assert_eq!(feeds.max_response_bytes, 1_048_576);
+        assert_eq!(feeds.max_items_per_poll, 100);
+
+        let parse = |body: &str| Config::parse(&format!("{MINIMAL}[feeds]\n{body}\n"));
+        for (key, min, max) in [
+            ("poll_interval_seconds", 300, 86_400),
+            ("max_preview_items", 1, 25),
+            ("max_response_bytes", 65_536, 1_048_576),
+            ("max_items_per_poll", 1, 100),
+        ] {
+            assert!(parse(&format!("{key} = {min}")).is_ok(), "{key}");
+            assert!(parse(&format!("{key} = {max}")).is_ok(), "{key}");
+            assert!(parse(&format!("{key} = {}", min - 1)).is_err(), "{key}");
+            assert!(parse(&format!("{key} = {}", max + 1)).is_err(), "{key}");
+        }
+        assert!(parse("unknown = 1").is_err());
+    }
+
+    #[test]
+    fn feeds_ai_cannot_be_enabled() {
+        let parse = |ai: &str| Config::parse(&format!("{MINIMAL}[feeds.ai]\n{ai}\n"));
+        assert!(parse("enabled = false\nmodel = \"m\"").is_ok());
+        for ai in ["enabled = true", "enabled = \"true\""] {
+            let err = parse(ai).unwrap_err().to_string();
+            assert!(err.contains("[feeds.ai]"), "{err}");
+        }
+    }
 
     #[test]
     fn example_config_is_valid() {

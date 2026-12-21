@@ -7,6 +7,7 @@ pub mod actors;
 pub mod audit;
 pub mod blocks;
 pub mod events;
+pub mod feed_import;
 pub mod feeds;
 pub mod hosts;
 pub mod inbox_items;
@@ -100,6 +101,9 @@ mod tests {
                 "delivery_job",
                 "domain_block",
                 "event",
+                "feed_item",
+                "feed_poll_job",
+                "feed_source",
                 "follower",
                 "host_health",
                 "inbox_item",
@@ -383,6 +387,9 @@ mod tests {
                 "delivery_job",
                 "domain_block",
                 "event",
+                "feed_item",
+                "feed_poll_job",
+                "feed_source",
                 "follower",
                 "host_health",
                 "inbox_item",

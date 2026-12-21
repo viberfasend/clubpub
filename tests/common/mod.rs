@@ -53,6 +53,7 @@ pub fn base_config(data_dir: impl Into<std::path::PathBuf>) -> Config {
         limits: Default::default(),
         backup: Default::default(),
         legal: None,
+        feeds: Default::default(),
     }
 }
 
@@ -101,6 +102,7 @@ pub fn neutral_config(data_dir: impl Into<std::path::PathBuf>) -> Config {
         limits: Default::default(),
         backup: Default::default(),
         legal: None,
+        feeds: Default::default(),
     }
 }
 

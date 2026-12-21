@@ -579,6 +579,7 @@ mod tests {
             limits: Default::default(),
             backup: Default::default(),
             legal: None,
+            feeds: Default::default(),
         }
     }
 
