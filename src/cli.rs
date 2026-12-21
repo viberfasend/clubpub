@@ -317,6 +317,22 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         app.federation.clone(),
         shutdown_rx.clone(),
     ));
+    // §5.15.4: the feed poll worker runs only with `[feeds] enabled`; the
+    // task stays in the join! either way so the arity is fixed.
+    let feeds_enabled = app
+        .federation
+        .to_request_data()
+        .app_data()
+        .config
+        .feeds
+        .enabled;
+    let feed_federation = app.federation.clone();
+    let feed_shutdown = shutdown_rx.clone();
+    let feed_worker = tokio::spawn(async move {
+        if feeds_enabled {
+            crate::feed_import::run_with_shutdown(feed_federation, feed_shutdown).await;
+        }
+    });
     let retention_worker = tokio::spawn(crate::db::retention::run(pool.clone(), shutdown_rx));
     let listener = tokio::net::TcpListener::bind(listen)
         .await
@@ -336,7 +352,13 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         }),
     );
     let workers = async move {
-        let _ = tokio::join!(inbox_worker, delivery_worker, mail_worker, retention_worker);
+        let _ = tokio::join!(
+            inbox_worker,
+            delivery_worker,
+            mail_worker,
+            feed_worker,
+            retention_worker
+        );
     };
     let outcome = run_until_shutdown(
         server,
