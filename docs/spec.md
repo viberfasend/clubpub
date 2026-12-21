@@ -95,6 +95,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-21 | §5.8, §5.15 | F-11 inbound feed import accepted (ADR 0022); deterministic import is being implemented in slices. AI suggestions (§5.15.8, AC-37) stay out until the Q-12 review is complete. |
 | 2026-12-21 | §5.3, §5.15.2, §5.15.3 | Feed import clarified while building the adapter: classification source `unknown`, core-field and status mapping format, content of imported announcements, additional validation codes, reclassification after reconfiguring a source. |
 | 2026-12-21 | §5.15.4 | Feed fetch clarified while building the fetcher: accepted/refused media types and `Content-Encoding`, streamed body cap, one hand-followed re-validated redirect, and the fetch error codes (`invalid_feed_url`, `feed_fetch_failed`, `feed_too_large`, `feed_parse_failed`) with their retryable cases. |
+| 2026-12-21 | §5.15.4, §5.15.5 | Automatic publication pinned down while building the import/publisher: it runs only from a poll in the same transaction as the upsert (created item or update of a published item), so items pending at activation never publish by themselves; kind changes are refused with `invalid_state`, deleted objects set the item `ignored`/`object_deleted`, and disappeared event fields are cleared on update. |
 
 ### 0.3 Open questions
 
@@ -2447,6 +2448,18 @@ updates the draft. For a published item:
   accepted only from an explicit source status mapping and follows the normal
   event lifecycle.
 
+Automatic publication happens only from a poll, only in the **same
+transaction** as the upsert that stores the item, and only when the source is
+`active`, `publish_policy = "automatic"`, the classification is
+`auto_eligible`, `reviewed_kind` is NULL and `classification_source` is not
+`manual`, and the upsert either created the item or updated an item whose
+previous status was `published` (a valid deterministic update; a cancellation
+or postponement of an existing event is allowed when `StatusChange` is the
+only blocker). An item that was already pending when the source was activated
+therefore never publishes by itself, and a cancelled or postponed item never
+creates a new event automatically. A crash cannot leave an item that is
+silently skipped later: the publication commits or rolls back with the upsert.
+
 An item disappearing from a feed window changes nothing and supplies no status
 inference; there is no automatic deletion from feed absence.
 
@@ -2465,6 +2478,14 @@ variants rather than duplicating federation rules.
 - A crash retries with the stored object UUID and origin mapping. Unique source
   identity plus the transaction prevents duplicate local objects/jobs; existing
   ActivityPub id deduplication protects remote servers.
+- If the reviewed kind differs from the published `object_type`, publication is
+  refused with `invalid_state`: the owner deletes the published object
+  themselves and decides the new kind explicitly. If the published object was
+  deleted in ClubPub, the item is set to `ignored` with reason
+  `object_deleted` and is never created again, even while the feed still lists
+  it. On an event update a field that disappeared from the feed is cleared
+  (`Some("")` semantics of §5.10.5), not kept; the end time is cleared the
+  same way.
 - Suspending a club pauses its sources and creates no deliveries. Unsuspending
   does not replay a backlog: sources remain paused until the owner resumes and
   chooses how to handle current items.
