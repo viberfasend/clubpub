@@ -7,6 +7,7 @@
 //! review, §5.15.4 (identity and hashes)
 
 mod classify;
+mod fetch;
 mod html;
 mod identity;
 mod mapping;
@@ -18,6 +19,7 @@ pub use classify::{
     classify, AutoBlocker, Classification, ClassificationSource, ClassifyContext, DefaultKind,
     EventDraft, ItemKind, NoteDraft, SourceStatus,
 };
+pub use fetch::{fetch_feed, validate_feed_url, FetchError, FetchOutcome, MAX_RETRY_AFTER};
 pub use html::{html_to_text, normalize_plain_text};
 pub use mapping::{
     CategoryMapping, CoreField, EventMapping, Mapping, Selector, StatusMapping, MAPPING_VERSION,

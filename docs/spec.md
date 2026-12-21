@@ -94,6 +94,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-19 | §5.7.1, §5.7.2, §5.11.7 | Email setup for hosters: `[smtp]` gains `security` (`starttls`/`tls`/`none`) and optional authentication (both `username`/`password` empty = no AUTH for a local relay); `security = "none"` only for a local relay (loopback/private IP, `localhost` or a single-label name). New CLI command `clubpub mail test <to>` sends a test mail directly via SMTP to verify the setup. New guide `docs/email.md` (provider examples, DNS records SPF/DKIM/DMARC, troubleshooting); `docs/install.md` gained an email setup step. |
 | 2026-12-21 | §5.8, §5.15 | F-11 inbound feed import accepted (ADR 0022); deterministic import is being implemented in slices. AI suggestions (§5.15.8, AC-37) stay out until the Q-12 review is complete. |
 | 2026-12-21 | §5.3, §5.15.2, §5.15.3 | Feed import clarified while building the adapter: classification source `unknown`, core-field and status mapping format, content of imported announcements, additional validation codes, reclassification after reconfiguring a source. |
+| 2026-12-21 | §5.15.4 | Feed fetch clarified while building the fetcher: accepted/refused media types and `Content-Encoding`, streamed body cap, one hand-followed re-validated redirect, and the fetch error codes (`invalid_feed_url`, `feed_fetch_failed`, `feed_too_large`, `feed_parse_failed`) with their retryable cases. |
 
 ### 0.3 Open questions
 
@@ -2389,8 +2390,24 @@ Polling uses jitter, at most 2 global fetches and 1 per host, connect timeout
 
 - Send `User-Agent: ClubPub/<version> (+{base_url})`,
   `Accept: application/rss+xml, application/atom+xml, application/xml, text/xml`
-  and `Accept-Encoding: identity`. Accept common XML feed media types;
-  sniff only the bounded body to distinguish a feed from HTML, never to crawl.
+  and `Accept-Encoding: identity`. Accept common XML feed media types
+  (`application/rss+xml`, `application/atom+xml`, `application/xml`,
+  `text/xml`, any `+xml` type) and a missing or generic type
+  (`application/octet-stream`, `text/plain`); an explicit `text/html`,
+  `application/xhtml+xml` or any other non-XML media type is refused with
+  `feed_parse_failed` before the body is read, and a `Content-Encoding`
+  other than `identity` is refused with `feed_fetch_failed`. Otherwise
+  sniff only the bounded body to distinguish a feed from HTML, never to
+  crawl. The body is streamed and cut at `[feeds] max_response_bytes`
+  (`feed_too_large`); `Content-Length` only refuses early, it is never
+  trusted. At most one redirect (`301`, `302`, `303`, `307`, `308`) is
+  followed by hand, with relative `Location` values resolved and the target
+  re-validated like the first URL (URL rules, domain block, §5.12 address
+  checks); a second redirect is a permanent `feed_fetch_failed`. URL rule
+  violations answer `invalid_feed_url`; network errors, timeouts, `408`,
+  `425`, `429`, `5xx` and blocked or address-refused targets answer
+  `feed_fetch_failed` – retryable only for the network/timeout/`408`/`425`/
+  `429`/`5xx` cases.
 - Store ETag/Last-Modified when supplied and use conditional GET. `304` schedules
   the next poll without changing items. Feed `ttl`/syndication hints may increase
   but never decrease the source's selected minimum interval.
