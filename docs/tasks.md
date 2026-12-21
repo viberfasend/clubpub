@@ -240,15 +240,15 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-29 | `ac29_reports_from_visitors_and_flags` | ignored |
 | AC-30 | `ac30_startup_backup_and_domain_guard` | enabled |
 | AC-31 | `ac31_mail_triggers_send_one_mail_each` | enabled (partly; the report trigger follows in #29) |
-| AC-32 | `ac32_feed_source_preview_review_and_activation_api` | ignored (F-11 proposed) |
-| AC-33 | `ac33_unattended_feed_polling_is_durable_and_idempotent` | ignored (F-11 proposed) |
-| AC-34 | `ac34_feed_updates_and_disappearance_follow_explicit_lifecycle` | ignored (F-11 proposed) |
-| AC-35 | `ac35_feed_classification_fails_closed_to_review` | ignored (F-11 proposed) |
-| AC-36 | `ac36_feed_fetch_and_parser_security_limits` | ignored (F-11 proposed) |
+| AC-32 | `ac32_feed_source_preview_review_and_activation_api` | ignored (F-11 in progress) |
+| AC-33 | `ac33_unattended_feed_polling_is_durable_and_idempotent` | ignored (F-11 in progress) |
+| AC-34 | `ac34_feed_updates_and_disappearance_follow_explicit_lifecycle` | ignored (F-11 in progress) |
+| AC-35 | `ac35_feed_classification_fails_closed_to_review` | ignored (F-11 in progress) |
+| AC-36 | `ac36_feed_fetch_and_parser_security_limits` | ignored (F-11 in progress) |
 | AC-37 | `ac37_ai_feed_classification_is_optional_and_fail_closed` | ignored (F-11 + Q-12) |
-| AC-38 | `ac38_feed_lifecycle_retention_export_and_notifications` | ignored (F-11 proposed) |
+| AC-38 | `ac38_feed_lifecycle_retention_export_and_notifications` | ignored (F-11 in progress) |
 
-## F-11 Inbound feed import (proposed §5.15, ADR 0022, #68)
+## F-11 Inbound feed import (§5.15, ADR 0022, #68)
 
 Spec first, then ignored acceptance test, then implementation. The reference UI
 is a separate repository and must only consume §5.15.6.
@@ -259,9 +259,9 @@ is a separate repository and must only consume §5.15.6.
 - [x] Proposed spec, ADR 0022 and AC-32–AC-38 stubs – §5.15, §5.8
 - [ ] Collect 5–10 real pilot feeds and turn identity/namespace/update cases into
   fixtures; decide presets and RSS 1.0/JSON Feed/iCalendar scope (Q-11, Q-13)
-- [ ] Add `feed_source`, `feed_item`, `feed_poll_job` migration and retained
+- [x] Add `feed_source`, `feed_item`, `feed_poll_job` migration and retained
   origin mappings; implement normalized adapter types – §5.3, §5.15.2 → AC-32/33
-- [ ] Promote `rss` to production and add direct `atom_syndication`; implement
+- [x] Promote `rss` to production and add direct `atom_syndication`; implement
   RSS 2.0/Atom 1.0 parsing, namespace-URI mappings, bounded text/HTML conversion
   and malformed-feed fixtures; dependency review required – §5.15.2 → AC-35/36
 - [ ] Implement source/preview/review/activation/publication API with club
@@ -270,7 +270,11 @@ is a separate repository and must only consume §5.15.6.
   identity/content hashes and transactional `FeedPublisher`; refactor existing
   event/note domain functions into transactional variants – §5.15.4–§5.15.5 →
   AC-33/34
-- [ ] Add `Update{Note}` and note PATCH, explicit update/kind/delete rules and
+- [x] Add `Update{Note}` and note PATCH; transactional event/note functions –
+  §5.11.3, §5.15.5 → AC-34
+- [ ] Share the event time/location rules between `domain::events` and
+  `feed_import::classify` (marked `TODO(F-11 integration)`) – §5.10.5, §5.15.3
+- [ ] Add explicit update/kind/delete rules and
   replay-resistant source/club lifecycle – §5.10, §5.11.3, §5.15.5 → AC-34/38
 - [ ] Add feed security/fuzz tests, retention/export, audit entries and M-13 to
   M-15 in both locales – §5.7, §5.11.7, §5.12–§5.13 → AC-36/38

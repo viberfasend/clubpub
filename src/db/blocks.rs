@@ -2,7 +2,7 @@
 //!
 //! Spec: §5.3 `domain_block`, §5.11.5 (suspension/blocking), §5.12 (SSRF)
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteExecutor, SqlitePool};
 
 /// One `domain_block` row (§5.10.5 `DomainBlock` view; `created_by` stores
 /// the account id as text, or `'cli'` for CLI blocks).
@@ -44,7 +44,10 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<DomainBlockRow>, sqlx::Error>
 /// `a.b.blocked.example`).
 ///
 /// Spec: §5.5.4 step 1 (domain block), §5.11.5, §5.12
-pub async fn domain_blocked(pool: &SqlitePool, host: &str) -> Result<bool, sqlx::Error> {
+pub async fn domain_blocked(
+    executor: impl SqliteExecutor<'_>,
+    host: &str,
+) -> Result<bool, sqlx::Error> {
     let host = host.to_lowercase();
     // Domain names cannot contain `%` or `_` (§5.7.2 domain charset), so
     // the LIKE pattern is safe.
@@ -53,7 +56,7 @@ pub async fn domain_blocked(pool: &SqlitePool, host: &str) -> Result<bool, sqlx:
     )
     .bind(&host)
     .bind(&host)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await?;
     Ok(blocked > 0)
 }

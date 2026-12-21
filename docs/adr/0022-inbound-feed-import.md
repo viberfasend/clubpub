@@ -1,6 +1,6 @@
 # 0022 – Inbound RSS/Atom import with durable review and publication
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-18
 - Spec: §5.15, §5.3, §5.10, §5.11.3–§5.11.4, §5.12–§5.13
 - Relates to: 0004, 0009, 0012, 0014, 0015, 0016, 0019

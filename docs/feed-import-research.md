@@ -1,6 +1,6 @@
 # Inbound feed import – research and options
 
-- Status: Proposed, research for spec §5.15 and ADR 0022
+- Status: Research for spec §5.15 and ADR 0022
 - Research date: 2026-12-18
 - Issue: [#68](https://github.com/viberfasend/clubpub/issues/68)
 

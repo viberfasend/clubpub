@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:kalender="http://purl.org/rss/1.0/modules/event/"
+     xmlns:content="http://purl.org/rss/1.0/modules/content/"
+     xmlns:sy="http://purl.org/rss/1.0/modules/syndication/">
+  <channel>
+    <title>TV Musterdorf</title>
+    <link>https://tv.example/</link>
+    <description>News</description>
+    <ttl>60</ttl>
+    <sy:updatePeriod>daily</sy:updatePeriod>
+    <sy:updateFrequency>2</sy:updateFrequency>
+    <item>
+      <title>Sommerfest 2027</title>
+      <link>https://tv.example/termine/fest?utm_source=rss&amp;id=7</link>
+      <guid isPermaLink="false">fest-2027</guid>
+      <pubDate>Mon, 14 Dec 2026 10:00:00 +0100</pubDate>
+      <category>Termine</category>
+      <description><![CDATA[<p onclick="evil()">Kaffee &amp; <b>Kuchen</b></p>
+        <script>alert("x")</script><style>p{color:red}</style>
+        <img src="https://track.example/p.gif" onerror="evil()"><p>Ab 14&nbsp;Uhr.<br>Eintritt frei.</p>]]></description>
+      <kalender:startdate>2027-06-12T14:00</kalender:startdate>
+      <kalender:enddate>2027-06-12T18:00</kalender:enddate>
+      <kalender:location>Turnhalle</kalender:location>
+    </item>
+    <item>
+      <title>Neue Trikots</title>
+      <link>https://tv.example/news/trikots</link>
+      <pubDate>Sun, 13 Dec 2026 09:00:00 +0100</pubDate>
+      <category>News</category>
+      <content:encoded><![CDATA[<p>Die Trikots sind da.</p>]]></content:encoded>
+    </item>
+  </channel>
+</rss>

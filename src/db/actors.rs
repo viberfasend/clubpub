@@ -5,7 +5,7 @@
 use crate::config::Config;
 use crate::db::models::Actor;
 use activitypub_federation::http_signatures::Keypair;
-use sqlx::SqlitePool;
+use sqlx::{SqliteExecutor, SqlitePool};
 
 /// Parameters for creating a club actor (`kind = 'group'`).
 ///
@@ -81,12 +81,12 @@ pub async fn insert_club(
 ///
 /// Spec: §5.2 (`GET /v/{slug}` status table), §5.3 `actor`
 pub async fn find_actor_by_slug(
-    pool: &SqlitePool,
+    executor: impl SqliteExecutor<'_>,
     slug: &str,
 ) -> Result<Option<Actor>, sqlx::Error> {
     sqlx::query_as::<_, Actor>("SELECT * FROM actor WHERE slug = ?")
         .bind(slug)
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await
 }
 
@@ -107,10 +107,13 @@ pub async fn find_active_actor_by_slug(
 /// Finds an actor by primary key.
 ///
 /// Spec: §5.3 `actor`
-pub async fn find_actor_by_id(pool: &SqlitePool, id: i64) -> Result<Option<Actor>, sqlx::Error> {
+pub async fn find_actor_by_id(
+    executor: impl SqliteExecutor<'_>,
+    id: i64,
+) -> Result<Option<Actor>, sqlx::Error> {
     sqlx::query_as::<_, Actor>("SELECT * FROM actor WHERE id = ?")
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await
 }
 
@@ -209,6 +212,7 @@ mod tests {
             limits: Default::default(),
             backup: Default::default(),
             legal: None,
+            feeds: Default::default(),
         };
         (dir, pool, config)
     }

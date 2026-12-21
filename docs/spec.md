@@ -92,6 +92,8 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-19 | §5.7.2 | `[smtp]` TLS mode made explicit after a bug: the transport used implicit TLS on every port, so the documented default port 587 (STARTTLS) never worked. Port 465 uses implicit TLS; every other port requires STARTTLS (no plain-text fallback). |
 | 2026-12-19 | §5.7.5 | The release PR is no longer opened on every push to `main`: a maintainer starts the release automation by hand when a release is due (ADR 0023). A docs-only merge had opened a release PR with an empty changelog section. |
 | 2026-12-19 | §5.7.1, §5.7.2, §5.11.7 | Email setup for hosters: `[smtp]` gains `security` (`starttls`/`tls`/`none`) and optional authentication (both `username`/`password` empty = no AUTH for a local relay); `security = "none"` only for a local relay (loopback/private IP, `localhost` or a single-label name). New CLI command `clubpub mail test <to>` sends a test mail directly via SMTP to verify the setup. New guide `docs/email.md` (provider examples, DNS records SPF/DKIM/DMARC, troubleshooting); `docs/install.md` gained an email setup step. |
+| 2026-12-21 | §5.8, §5.15 | F-11 inbound feed import accepted (ADR 0022); deterministic import is being implemented in slices. AI suggestions (§5.15.8, AC-37) stay out until the Q-12 review is complete. |
+| 2026-12-21 | §5.3, §5.15.2, §5.15.3 | Feed import clarified while building the adapter: classification source `unknown`, core-field and status mapping format, content of imported announcements, additional validation codes, reclassification after reconfiguring a source. |
 
 ### 0.3 Open questions
 
@@ -403,7 +405,7 @@ a later migration.
 | `mail_job` | id, kind (`m01`–`m15`), to_address, subject, body, attempts, next_attempt_at, status (`pending`, `sent`), last_error, created_at – durable mail queue (§5.11.7); `sent` rows are purged after 24 h | new |
 | `pending_mail` | id, kind (`m01`–`m15`), to_address, subject, body, created_at – without SMTP (§5.11.1) or after failed sends (§5.11.7), purged after 7 days | new |
 | `feed_source` | id (UUID), actor_id, url, url_hash, status (`pending`, `active`, `paused`, `error`, `deleted`), default_kind (`event`, `note`, `review`), publish_policy (`review`, `automatic`), mapping_json, mapping_version, poll_interval_seconds, ai_assistance, ai_notice_version (NULL), terms_version, etag, last_modified, last_polled_at, last_success_at, next_poll_at, consecutive_failures, last_error_code, last_error_at, failure_notified_at, review_notified_at, created_at, updated_at – §5.15 | new |
-| `feed_item` | id (UUID), source_id, actor_id, external_id, identity_key, identity_strong, source_url, title, content_text, content_hash, source_published_at, source_updated_at, categories_json, payload_json (normalized event/note draft), suggested_kind (`event`, `note`, `unknown`), classification_source (`manual`, `rule`, `default`, `structured`, `ai`), ai_metadata_json (NULL), reviewed_kind (NULL/`event`/`note`), status (`pending`, `approved`, `ignored`, `published`, `failed`), validation_json, object_type (NULL/`event`/`note`), object_uuid (NULL), ignore_reason (NULL), first_seen_at, last_seen_at, created_at, updated_at – §5.15; unique (source_id, external_id), strong (actor_id, identity_key) unique across sources | new |
+| `feed_item` | id (UUID), source_id, actor_id, external_id, identity_key, identity_strong, source_url, title, content_text, content_hash, source_published_at, source_updated_at, categories_json, payload_json (normalized event/note draft), suggested_kind (`event`, `note`, `unknown`), classification_source (`manual`, `rule`, `default`, `structured`, `ai`, `unknown`), ai_metadata_json (NULL), reviewed_kind (NULL/`event`/`note`), status (`pending`, `approved`, `ignored`, `published`, `failed`), validation_json, object_type (NULL/`event`/`note`), object_uuid (NULL), ignore_reason (NULL), first_seen_at, last_seen_at, created_at, updated_at – §5.15; unique (source_id, external_id), strong (actor_id, identity_key) unique across sources | new |
 | `feed_poll_job` | id, source_id, attempts, next_attempt_at, claimed_until, status (`pending`, `done`, `failed`), last_error, created_at – durable feed poll queue (§5.15.4) | new |
 | `report` | id, source (`visitor`, `club`, `federation`), reporter (remote actor URI or account id, NULL for visitors), contact_email, target_type (`club`, `event`, `note`, `remote_object`), target_ref, reason (`spam`, `illegal`, `not_a_club`, `other`), comment, activity_id (unique, NULL), status (`open`, `resolved`, `dismissed`), resolution, created_at, notified_at, resolved_at, resolved_by | new |
 | `domain_block` | domain (PK), reason (internal), public_note, created_at, created_by | new |
@@ -1312,7 +1314,7 @@ additionally checked against real Mastodon and Mobilizon (Q-08).
   `pending_mail` row without SMTP) to the right recipient, with a working link
   built from `[web]`, and no mail reveals whether an address is registered.
 
-**Inbound feed import (proposed F-11)**
+**Inbound feed import (F-11)**
 
 - **AC-32** A club creates a pending source, previews at most 25 items, classifies
   and corrects persistent drafts, then activates with each baseline policy; another
@@ -2239,7 +2241,7 @@ core (ADR 0017):
 
 ### 5.15 Inbound feed import (F-11)
 
-**Status: proposed for Phase 2; not implemented. AC-32 to AC-38 are ignored.
+**Status: accepted for Phase 2 (2026-12-21); implementation in progress. AC-32 to AC-38 are ignored.
 Research and parser evidence: [`feed-import-research.md`](feed-import-research.md);
 architecture: ADR 0022.**
 
@@ -2308,6 +2310,11 @@ Example (illustrative, not a universal preset):
 - Mapping `pubDate`, `atom:published` or `dc:date` to event start is allowed only
   as an explicit per-source mapping. Preview displays a warning that publication
   and event times can differ; no preset may do this implicitly.
+- A core-field selector is `{"field": "title" | "text" | "link" | "published" |
+  "updated"}`. Source status is mapped only explicitly:
+  `event.status = {"from": [selector], "scheduled": [], "cancelled": [],
+  "postponed": []}` with exact case-folded labels. A cancelled or postponed item
+  never creates a new event automatically.
 - Category mappings are exact case-folded labels. Keyword or date inference is
   not deterministic classification in this slice.
 - Structured event fields may use the old `ev:` module, schema.org XML elements
@@ -2335,6 +2342,18 @@ Classification precedence is:
 5. an optional AI suggestion, marked `classification_source="ai"`;
 6. `unknown` → review.
 
+Matching both an `event` and a `note` category rule is a conflict and gives
+`unknown`. A publication-date selector never makes an item structured evidence
+of an event; it only fills the start once the kind is `event`. Reconfiguring a
+source reclassifies pending drafts the owner has not decided on.
+
+An imported announcement's content is the title, a blank line and the text; the
+title is not repeated when the text already starts with it, and no link is
+added. Besides the codes of §5.10.6, `validation_errors` may contain
+`conflicting_values`, `conflicting_rules`, `structured_conflict`,
+`identity_conflict` and `ambiguous_local_time` (the later pass of the repeated
+hour at the end of DST, which `EventInput` cannot express).
+
 Automatic eligibility additionally requires that no published field depends on
 AI output; `ai_metadata_json` records such contributions even when the kind came
 from a default/rule. A conflict between explicit structured fields and the
@@ -2345,7 +2364,7 @@ automatic publication. Required fields and limits are exactly §5.10.5 and
 §5.11.4; text is not truncated silently to make an item fit.
 
 An item draft has `suggested_kind`, `classification_source` (`manual`, `rule`,
-`default`, `structured`, `ai`), optional provider confidence, `reviewed_kind`,
+`default`, `structured`, `ai`, `unknown`), optional provider confidence, `reviewed_kind`,
 `status` (`pending`, `approved`, `ignored`, `published`, `failed`) and normalized
 `event` or `note` input. `approved` requires a complete valid draft. Material
 source changes reset an unpublished approval to `pending`; published objects

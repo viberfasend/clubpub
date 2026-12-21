@@ -16,6 +16,7 @@ pub mod delivery;
 pub mod domain;
 pub mod error;
 pub mod federation;
+pub mod feed_import;
 pub mod feeds;
 pub mod locale;
 pub mod mail;

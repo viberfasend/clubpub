@@ -81,6 +81,18 @@ operator_representative = "Vorstand"
 terms_path = "terms.md"                 # required unless debug = true (§5.13)
 # declaration_path = "declaration.md"   # optional self-declaration (§5.11.1); built-in locale text if absent
 
+# Optional [feeds] section: inbound RSS/Atom import (spec §5.15.7). Disabled by
+# default; the values shown are the defaults and the allowed ranges.
+[feeds]
+enabled = false
+poll_interval_seconds = 900    # 300 (5 minutes) to 86400 (24 hours)
+max_sources_per_club = 3
+max_preview_items = 25         # 1 to 25
+max_response_bytes = 1048576   # 65536 to 1048576
+max_items_per_poll = 100       # 1 to 100
+# AI-assisted classification ([feeds.ai]) is not available; enabling it aborts
+# startup (§5.15.8).
+
 # Optional: SMTP for outgoing mail (§5.11.7; password reset, email change,
 # moderation notices). Without this section mails are stored in the
 # database as `pending_mail` (§5.11.1) and shown to the admin.

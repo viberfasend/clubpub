@@ -95,7 +95,7 @@ yet.
 | Abuse protection (rate limits, SSRF protection, response headers) | ✅ done |
 | Region- and language-neutral core (locales `en`, `de`) | ✅ done |
 | JSON API (`/api/v1`), club login, CSRF, data export | ✅ done |
-| Inbound RSS/Atom import with review and durable publishing | 📝 proposed ([spec §5.15](docs/spec.md#515-inbound-feed-import-f-11), [research](docs/feed-import-research.md)) |
+| Inbound RSS/Atom import with review and durable publishing | 🚧 in progress ([spec §5.15](docs/spec.md#515-inbound-feed-import-f-11), [research](docs/feed-import-research.md)) |
 | CLI (`serve`/`healthcheck`/`backup`/`admin`/`club`/`domain-block`), moderation, audit log | ✅ done |
 | `[legal]`/terms, backups, retention, graceful shutdown | ✅ done |
 | Container image, releases, production `deploy/` files, [install guide](docs/install.md) | ✅ done |

@@ -43,7 +43,7 @@ pub const MAX_API_BODY: usize = 64 * 1024;
 #[derive(OpenApi)]
 #[openapi(
     info(title = "ClubPub", version = env!("CARGO_PKG_VERSION"), description = "ActivityPub platform for clubs (spec §5.10)"),
-    paths(public::instance, public::categories, legal::terms, auth::login, auth::logout, auth::me, auth::register, auth::password_forgot, auth::password_reset, auth::verify_email, admin::stats, admin::clubs, admin::club_detail, admin::approve_club, admin::reject_club, admin::suspend_club, admin::unsuspend_club, admin::delete_club, admin::domain_blocks, admin::create_domain_block, admin::delete_domain_block, admin::hosts, admin::audit_log, me::me_club, me::patch_club, me::me_events, me::create_me_event, me::me_event_detail, me::patch_me_event, me::delete_me_event, me::cancel_me_event, me::me_notes, me::create_me_note, me::delete_me_note, me::me_inbox, me::patch_me_inbox_item, me::delete_me_inbox_item, me::change_password, me::change_email, me::export, openapi_json),
+    paths(public::instance, public::categories, legal::terms, auth::login, auth::logout, auth::me, auth::register, auth::password_forgot, auth::password_reset, auth::verify_email, admin::stats, admin::clubs, admin::club_detail, admin::approve_club, admin::reject_club, admin::suspend_club, admin::unsuspend_club, admin::delete_club, admin::domain_blocks, admin::create_domain_block, admin::delete_domain_block, admin::hosts, admin::audit_log, me::me_club, me::patch_club, me::me_events, me::create_me_event, me::me_event_detail, me::patch_me_event, me::delete_me_event, me::cancel_me_event, me::me_notes, me::create_me_note, me::patch_me_note, me::delete_me_note, me::me_inbox, me::patch_me_inbox_item, me::delete_me_inbox_item, me::change_password, me::change_email, me::export, openapi_json),
     components(schemas(public::InstancePublic, legal::LegalPublic, public::CategoryPublic, public::ClubPublic, public::EventPublic, public::NotePublic, public::ClubRef, public::Address, public::Location, public::EventLocation, me::ClubOwn, me::EventOwn, me::NoteOwn, me::NoteInput, me::InboxItemJson, me::InboxAuthor, me::InReplyTo, me::InboxItemPatch, me::PasswordChange, me::EmailChange, auth::Me, auth::MeClub, auth::LoginInput, auth::PasswordForgotInput, auth::PasswordResetInput, auth::VerifyEmailInput, admin::AdminStats, admin::AdminClub, admin::DomainBlockView, admin::HostHealthView, admin::AuditEntry, Page::<serde_json::Value>))
 )]
 pub struct ApiDoc;
@@ -98,6 +98,7 @@ pub fn api_router() -> Router {
         .routes(routes![me::cancel_me_event])
         .routes(routes![me::me_notes])
         .routes(routes![me::create_me_note])
+        .routes(routes![me::patch_me_note])
         .routes(routes![me::delete_me_note])
         .routes(routes![me::me_inbox])
         .routes(routes![me::patch_me_inbox_item])

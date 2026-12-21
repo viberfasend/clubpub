@@ -2384,6 +2384,8 @@ async fn objects_use_instance_language_and_omit_unconfigured_region() {
         deleted: None,
         likes_count: 0,
         announces_count: 0,
+        sequence: 0,
+        federate_after: None,
     };
     let note_obj =
         clubpub::federation::objects::note_object(&note, &club, &app.state.config).unwrap();

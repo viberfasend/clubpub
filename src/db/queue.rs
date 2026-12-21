@@ -6,7 +6,7 @@
 //! Spec: §5.3 (tables), §5.5.4 steps 7–8, §5.6 Delivery
 
 use crate::db::models::{DeliveryJob, Follower, InboxQueueItem};
-use sqlx::SqlitePool;
+use sqlx::{SqliteExecutor, SqlitePool};
 
 /// Stores a received activity in one transaction: if `activity_id` is
 /// already in `received_activity` (duplicate, step 7) nothing is inserted
@@ -115,7 +115,7 @@ pub async fn mark_inbox_retry(
 ///
 /// Spec: §5.3 `delivery_job`, §5.6 Delivery
 pub async fn enqueue_delivery_job(
-    pool: &SqlitePool,
+    executor: impl SqliteExecutor<'_>,
     actor_id: i64,
     activity_id: &str,
     inbox_url: &str,
@@ -133,7 +133,7 @@ pub async fn enqueue_delivery_job(
     .bind(inbox_url)
     .bind(host)
     .bind(payload)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await?;
     Ok(id)
 }
@@ -364,7 +364,7 @@ pub struct FollowerInbox {
 ///
 /// Spec: §5.6 Delivery (recipients)
 pub async fn list_follower_inboxes(
-    pool: &SqlitePool,
+    executor: impl SqliteExecutor<'_>,
     local_actor_id: i64,
 ) -> Result<Vec<FollowerInbox>, sqlx::Error> {
     sqlx::query_as::<
@@ -386,7 +386,7 @@ pub async fn list_follower_inboxes(
          WHERE f.local_actor_id = ?",
     )
     .bind(local_actor_id)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
     .map(|rows| {
         rows.into_iter()

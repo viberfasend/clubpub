@@ -116,6 +116,10 @@ pub struct Note {
     pub deleted: Option<String>,
     pub likes_count: i64,
     pub announces_count: i64,
+    /// Number of edits; part of the `Update{Note}` id (§5.4.5).
+    pub sequence: i64,
+    /// Due time of the coalesced `Update{Note}` (§5.11.3).
+    pub federate_after: Option<String>,
 }
 
 /// Account: one login per club, or an admin (`actor_id` NULL, §5.1).

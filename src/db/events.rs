@@ -3,18 +3,18 @@
 //! Spec: §5.3 `event`, §5.9.2 (visibility window), §5.4.5 (outbox pages)
 
 use crate::db::models::Event;
-use sqlx::SqlitePool;
+use sqlx::{SqliteExecutor, SqlitePool};
 
 /// Finds an event by uuid regardless of status (including deleted).
 ///
 /// Spec: §5.2 (`GET /e/{uuid}` status table), §5.3 `event`
 pub async fn find_event_by_uuid(
-    pool: &SqlitePool,
+    executor: impl SqliteExecutor<'_>,
     uuid: &str,
 ) -> Result<Option<Event>, sqlx::Error> {
     sqlx::query_as::<_, Event>("SELECT * FROM event WHERE uuid = ?")
         .bind(uuid)
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await
 }
 

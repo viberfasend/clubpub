@@ -1,6 +1,6 @@
 //! Event lifecycle: `create_event`, `update_event`, `cancel_event`,
-//! `delete_event` – domain functions the API (slice P7) will call. Each
-//! validates input per §5.10.5 `EventInput`, applies the state table of
+//! `delete_event` – domain functions behind the API; the `_tx` variants run
+//! inside a caller's transaction (§5.15.5). Each validates input per §5.10.5 `EventInput`, applies the state table of
 //! §5.11.3 and federates per §5.6/§5.4.5.
 //!
 //! Spec: §5.11.3 Event lifecycle, §5.10.5 EventInput, §5.10.6 Error codes,
@@ -15,7 +15,8 @@ use crate::domain::error::{DomainError, DomainResult};
 use crate::domain::text::{validate_description, validate_location_name};
 use crate::federation::objects::event_object;
 use crate::federation::FedData;
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, SubsecRound, TimeZone, Utc};
+use sqlx::{SqliteConnection, SqliteExecutor};
 
 /// Maximum event duration: 14 days (§5.11.3).
 ///
@@ -80,7 +81,7 @@ fn now_str() -> String {
 }
 
 /// Adds seconds to an RFC 3339 timestamp (falls back to now on a parse error).
-fn add_seconds(rfc3339: &str, secs: i64) -> String {
+pub(crate) fn add_seconds(rfc3339: &str, secs: i64) -> String {
     let parsed = DateTime::parse_from_rfc3339(rfc3339)
         .map(|d| d.with_timezone(&Utc))
         .unwrap_or_else(|_| now_utc());
@@ -93,8 +94,10 @@ fn add_seconds(rfc3339: &str, secs: i64) -> String {
 /// strictly greater than the previous one).
 ///
 /// Spec: §5.4.3 Rules [Conv: Mastodon]
-fn next_updated(previous: &Option<String>) -> String {
-    let mut updated = now_utc();
+pub(crate) fn next_updated(previous: &Option<String>) -> String {
+    // Whole seconds, as stored: a fraction would compare as "later" than the
+    // previous value of the same second and repeat it.
+    let mut updated = now_utc().trunc_subsecs(0);
     if let Some(old) = previous {
         if let Ok(old) = DateTime::parse_from_rfc3339(old) {
             if updated <= old.with_timezone(&Utc) {
@@ -110,11 +113,15 @@ fn next_updated(previous: &Option<String>) -> String {
 /// `not_found` (§5.10.6: 404, no information leak).
 ///
 /// Spec: §5.11.3 (state table), §5.11.5, §5.10.6
-async fn load_live_event(data: &FedData, club: &Actor, uuid: &str) -> DomainResult<Event> {
+async fn load_live_event(
+    executor: impl SqliteExecutor<'_>,
+    club: &Actor,
+    uuid: &str,
+) -> DomainResult<Event> {
     if club.status == "suspended" {
         return Err(DomainError::Forbidden);
     }
-    let event = find_event_by_uuid(&data.db, uuid)
+    let event = find_event_by_uuid(executor, uuid)
         .await
         .map_err(DomainError::internal)?
         .ok_or(DomainError::NotFound)?;
@@ -343,9 +350,50 @@ fn validate_fields(config: &Config, input: &EventInput) -> DomainResult<()> {
 /// `AppState`).
 ///
 /// Spec: §5.11.3
-fn coalesce_secs(data: &FedData) -> i64 {
+pub(crate) fn coalesce_secs(data: &FedData) -> i64 {
     use std::sync::atomic::Ordering;
     data.federation_coalesce_secs.load(Ordering::Relaxed) as i64
+}
+
+/// Validated, storable values of a new event.
+struct NewEvent {
+    name: String,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    start_time: String,
+    end_time: Option<String>,
+    all_day: bool,
+    timezone: String,
+}
+
+/// The create rules of §5.10.5, without touching the database.
+///
+/// Spec: §5.10.5 EventInput, §5.11.3 (start not in the past)
+fn prepare_create(config: &Config, input: &EventInput) -> DomainResult<NewEvent> {
+    validate_fields(config, input)?;
+    let (lat, lon) = validate_coordinates(config, input.lat, input.lon)?;
+    let name = input
+        .name
+        .clone()
+        .ok_or(DomainError::validation("name", "required"))?;
+    let (start_time, end_time, all_day, timezone) = resolve_times(config, None, input, true)?;
+    Ok(NewEvent {
+        name,
+        lat,
+        lon,
+        start_time,
+        end_time,
+        all_day,
+        timezone,
+    })
+}
+
+/// Checks that `input` is a complete, valid `EventInput` for a new event,
+/// without writing anything (e.g. for reviewing an imported draft).
+///
+/// Spec: §5.10.5 EventInput, §5.15.5 (the draft is validated)
+pub fn validate_create_event(config: &Config, input: &EventInput) -> DomainResult<()> {
+    prepare_create(config, input).map(|_| ())
 }
 
 /// Creates an event for `club` and federates `Create{Event}` (id
@@ -354,18 +402,38 @@ fn coalesce_secs(data: &FedData) -> i64 {
 ///
 /// Spec: §5.11.3 (create row), §5.6 (Create{Event} + relay Announce), §5.4.5
 pub async fn create_event(data: &FedData, club: &Actor, input: &EventInput) -> DomainResult<Event> {
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(DomainError::internal)?;
+    let event = create_event_tx(&mut tx, data, club, input).await?;
+    tx.commit().await.map_err(DomainError::internal)?;
+    Ok(event)
+}
+
+/// [`create_event`] on a caller-supplied write transaction: event and delivery
+/// jobs commit or roll back together. On an error the caller must roll back.
+///
+/// Spec: §5.15.5 (transactional publication), §5.11.3 (create row)
+pub async fn create_event_tx(
+    conn: &mut SqliteConnection,
+    data: &FedData,
+    club: &Actor,
+    input: &EventInput,
+) -> DomainResult<Event> {
     if club.status != "active" {
         // pending/rejected/suspended clubs cannot create events (§5.10.5,
         // §5.11.5).
         return Err(DomainError::Forbidden);
     }
-    validate_fields(&data.config, input)?;
-    let (lat, lon) = validate_coordinates(&data.config, input.lat, input.lon)?;
-    let name = input
-        .name
-        .clone()
-        .ok_or(DomainError::validation("name", "required"))?;
-    let (start_time, end_time, all_day, timezone) = resolve_times(&data.config, None, input, true)?;
+    let NewEvent {
+        name,
+        lat,
+        lon,
+        start_time,
+        end_time,
+        all_day,
+        timezone,
+    } = prepare_create(&data.config, input)?;
 
     let uuid = new_uuid();
     let now = now_str();
@@ -390,10 +458,10 @@ pub async fn create_event(data: &FedData, club: &Actor, input: &EventInput) -> D
     .bind(lat)
     .bind(lon)
     .bind(&now)
-    .fetch_one(&data.db)
+    .fetch_one(&mut *conn)
     .await
     .map_err(DomainError::internal)?;
-    federate_create(data, club, &event).await?;
+    federate_create(conn, data, club, &event).await?;
     Ok(event)
 }
 
@@ -401,17 +469,22 @@ pub async fn create_event(data: &FedData, club: &Actor, input: &EventInput) -> D
 /// to the relay followers.
 ///
 /// Spec: §5.11.3, §5.6 (recipients), §5.5.3
-async fn federate_create(data: &FedData, club: &Actor, event: &Event) -> DomainResult<()> {
+async fn federate_create(
+    conn: &mut SqliteConnection,
+    data: &FedData,
+    club: &Actor,
+    event: &Event,
+) -> DomainResult<()> {
     let event_ap_id = format!("{}/e/{}", data.config.base_url(), event.uuid);
     let object = event_object(event, club, &data.config).map_err(DomainError::internal)?;
     let object_value =
         serde_json::to_value(&object).map_err(|err| DomainError::internal(err.to_string()))?;
     let create = crate::federation::activities::create_activity(club, &event_ap_id, &object_value);
-    crate::federation::activities::enqueue_activity(data, club, &create, &[club.id])
+    crate::federation::activities::enqueue_activity_tx(&mut *conn, club, &create, &[club.id])
         .await
         .map_err(DomainError::internal)?;
     // Relay Announce to the relay followers (§5.6).
-    if let Some(relay) = crate::db::actors::find_actor_by_slug(&data.db, "relay")
+    if let Some(relay) = crate::db::actors::find_actor_by_slug(&mut *conn, "relay")
         .await
         .map_err(DomainError::internal)?
     {
@@ -421,9 +494,14 @@ async fn federate_create(data: &FedData, club: &Actor, event: &Event) -> DomainR
             &event.uuid,
             &event_ap_id,
         );
-        crate::federation::activities::enqueue_activity(data, &relay, &announce, &[relay.id])
-            .await
-            .map_err(DomainError::internal)?;
+        crate::federation::activities::enqueue_activity_tx(
+            &mut *conn,
+            &relay,
+            &announce,
+            &[relay.id],
+        )
+        .await
+        .map_err(DomainError::internal)?;
     }
     Ok(())
 }
@@ -440,7 +518,26 @@ pub async fn update_event(
     uuid: &str,
     input: &EventInput,
 ) -> DomainResult<Event> {
-    let mut event = load_live_event(data, club, uuid).await?;
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(DomainError::internal)?;
+    let event = update_event_tx(&mut tx, data, club, uuid, input).await?;
+    tx.commit().await.map_err(DomainError::internal)?;
+    Ok(event)
+}
+
+/// [`update_event`] on a caller-supplied write transaction. On an error the
+/// caller must roll back.
+///
+/// Spec: §5.15.5 (transactional publication), §5.11.3 (edit/postpone row)
+pub async fn update_event_tx(
+    conn: &mut SqliteConnection,
+    data: &FedData,
+    club: &Actor,
+    uuid: &str,
+    input: &EventInput,
+) -> DomainResult<Event> {
+    let mut event = load_live_event(&mut *conn, club, uuid).await?;
     if event.status == "cancelled" {
         return Err(DomainError::InvalidState); // cancelled: only delete (§5.11.3)
     }
@@ -535,11 +632,11 @@ pub async fn update_event(
     .bind(&updated)
     .bind(&federate_after)
     .bind(uuid)
-    .execute(&data.db)
+    .execute(&mut *conn)
     .await
     .map_err(DomainError::internal)?;
 
-    event = find_event_by_uuid(&data.db, uuid)
+    event = find_event_by_uuid(&mut *conn, uuid)
         .await
         .map_err(DomainError::internal)?
         .ok_or(DomainError::NotFound)?;
@@ -553,7 +650,25 @@ pub async fn update_event(
 ///
 /// Spec: §5.11.3 (cancel row, state table), §5.6 (cancellation shape)
 pub async fn cancel_event(data: &FedData, club: &Actor, uuid: &str) -> DomainResult<Event> {
-    let event = load_live_event(data, club, uuid).await?;
+    let mut tx = crate::db::begin_write(&data.db)
+        .await
+        .map_err(DomainError::internal)?;
+    let event = cancel_event_tx(&mut tx, data, club, uuid).await?;
+    tx.commit().await.map_err(DomainError::internal)?;
+    Ok(event)
+}
+
+/// [`cancel_event`] on a caller-supplied write transaction. On an error the
+/// caller must roll back.
+///
+/// Spec: §5.15.5 (transactional publication), §5.11.3 (cancel row)
+pub async fn cancel_event_tx(
+    conn: &mut SqliteConnection,
+    data: &FedData,
+    club: &Actor,
+    uuid: &str,
+) -> DomainResult<Event> {
+    let event = load_live_event(&mut *conn, club, uuid).await?;
     if event.status == "cancelled" {
         return Err(DomainError::InvalidState);
     }
@@ -578,10 +693,10 @@ pub async fn cancel_event(data: &FedData, club: &Actor, uuid: &str) -> DomainRes
     .bind(&updated)
     .bind(&federate_after)
     .bind(uuid)
-    .execute(&data.db)
+    .execute(&mut *conn)
     .await
     .map_err(DomainError::internal)?;
-    find_event_by_uuid(&data.db, uuid)
+    find_event_by_uuid(&mut *conn, uuid)
         .await
         .map_err(DomainError::internal)?
         .ok_or(DomainError::NotFound)
@@ -593,7 +708,7 @@ pub async fn cancel_event(data: &FedData, club: &Actor, uuid: &str) -> DomainRes
 ///
 /// Spec: §5.11.3 (delete row), §5.6 (Delete shape, recipients), §5.8 AC-13
 pub async fn delete_event(data: &FedData, club: &Actor, uuid: &str) -> DomainResult<()> {
-    let event = load_live_event(data, club, uuid).await?;
+    let event = load_live_event(&data.db, club, uuid).await?;
     let now = now_str();
     sqlx::query("UPDATE event SET deleted = ?, content = '', updated = ? WHERE uuid = ?")
         .bind(&now)
@@ -611,23 +726,27 @@ pub async fn delete_event(data: &FedData, club: &Actor, uuid: &str) -> DomainRes
     let delete = crate::federation::activities::delete_activity(club, &event_ap_id, &now);
     // Club followers and relay followers (§5.6), signed by the club, which is
     // the activity's `actor` – a relay signature would be rejected.
-    let targets = federation_targets(data, club).await?;
+    let targets = federation_targets(&data.db, club).await?;
     crate::federation::activities::enqueue_activity(data, club, &delete, &targets)
         .await
         .map_err(DomainError::internal)?;
     Ok(())
 }
 
-/// Maximum number of `Update{Event}` activities per event and hour (§5.11.3).
+/// Maximum number of `Update` activities per event or announcement and hour
+/// (§5.11.3).
 pub const MAX_UPDATES_PER_HOUR: i64 = 10;
 
 /// Followers that receive `Update`/`Delete` of a club's event: the club's
 /// and the relay's (§5.6).
 ///
 /// Spec: §5.6 Delivery (recipients)
-async fn federation_targets(data: &FedData, club: &Actor) -> DomainResult<Vec<i64>> {
+async fn federation_targets(
+    executor: impl SqliteExecutor<'_>,
+    club: &Actor,
+) -> DomainResult<Vec<i64>> {
     let mut targets = vec![club.id];
-    if let Some(relay) = crate::db::actors::find_actor_by_slug(&data.db, "relay")
+    if let Some(relay) = crate::db::actors::find_actor_by_slug(executor, "relay")
         .await
         .map_err(DomainError::internal)?
     {
@@ -637,10 +756,13 @@ async fn federation_targets(data: &FedData, club: &Actor) -> DomainResult<Vec<i6
 }
 
 /// `None` if another `Update` may be sent now; otherwise the time of the next
-/// free slot: one hour after the oldest of the last 10 Updates of this event.
+/// free slot: one hour after the oldest of the last 10 Updates of this object.
 ///
-/// Spec: §5.11.3 (at most 10 per event per hour)
-async fn next_update_slot(data: &FedData, event_ap_id: &str) -> DomainResult<Option<String>> {
+/// Spec: §5.11.3 (at most 10 per object per hour)
+pub(crate) async fn next_update_slot(
+    executor: impl SqliteExecutor<'_>,
+    object_ap_id: &str,
+) -> DomainResult<Option<String>> {
     let hour_ago = add_seconds(&now_str(), -3600);
     let recent: Vec<(String,)> = sqlx::query_as(
         "SELECT MIN(created_at) FROM delivery_job
@@ -649,10 +771,10 @@ async fn next_update_slot(data: &FedData, event_ap_id: &str) -> DomainResult<Opt
     )
     .bind(format!(
         "{}#update-%",
-        event_ap_id.replace('%', "\\%").replace('_', "\\_")
+        object_ap_id.replace('%', "\\%").replace('_', "\\_")
     ))
     .bind(&hour_ago)
-    .fetch_all(&data.db)
+    .fetch_all(executor)
     .await
     .map_err(DomainError::internal)?;
     if (recent.len() as i64) < MAX_UPDATES_PER_HOUR {
@@ -661,9 +783,9 @@ async fn next_update_slot(data: &FedData, event_ap_id: &str) -> DomainResult<Opt
     Ok(Some(add_seconds(&recent[0].0, 3600)))
 }
 
-/// Sends one `Update{Event}` (id `{event id}#update-{sequence}`) per due event
-/// (`federate_after <= now`), coalescing edits, and clears `federate_after`.
-/// Called by the delivery worker each poll.
+/// Sends one `Update` (id `{object id}#update-{sequence}`) per due event and
+/// announcement (`federate_after <= now`), coalescing edits, and clears
+/// `federate_after`. Called by the delivery worker each poll.
 ///
 /// Spec: §5.11.3 (edit row, coalescing), §5.6
 pub async fn process_due_federation(data: &FedData) -> DomainResult<usize> {
@@ -672,43 +794,58 @@ pub async fn process_due_federation(data: &FedData) -> DomainResult<usize> {
         .await
         .map_err(DomainError::internal)?;
     let mut sent = 0;
-    for event in events {
-        let club = match crate::db::actors::find_actor_by_id(&data.db, event.actor_id).await {
-            Ok(Some(c)) => c,
-            _ => continue,
+    for candidate in events {
+        let mut tx = crate::db::begin_write(&data.db)
+            .await
+            .map_err(DomainError::internal)?;
+        // Re-read under the write lock: deleted or edited again meanwhile?
+        let event = find_event_by_uuid(&mut *tx, &candidate.uuid)
+            .await
+            .map_err(DomainError::internal)?;
+        let Some(event) = event.filter(|e| {
+            e.deleted.is_none()
+                && e.federate_after
+                    .as_deref()
+                    .is_some_and(|at| at <= now.as_str())
+        }) else {
+            continue;
+        };
+        let club = crate::db::actors::find_actor_by_id(&mut *tx, event.actor_id)
+            .await
+            .map_err(DomainError::internal)?;
+        let Some(club) = club.filter(|c| c.status == "active") else {
+            continue;
         };
         let event_ap_id = format!("{}/e/{}", data.config.base_url(), event.uuid);
         // At most 10 Updates per event per hour (§5.11.3): otherwise move
         // `federate_after` to the next free slot; the last state is sent then.
-        if let Some(next_slot) = next_update_slot(data, &event_ap_id).await? {
-            sqlx::query("UPDATE event SET federate_after = ? WHERE uuid = ?")
-                .bind(&next_slot)
-                .bind(&event.uuid)
-                .execute(&data.db)
+        let next_slot = next_update_slot(&mut *tx, &event_ap_id).await?;
+        if next_slot.is_none() {
+            let object =
+                event_object(&event, &club, &data.config).map_err(DomainError::internal)?;
+            let object_value = serde_json::to_value(&object)
+                .map_err(|err| DomainError::internal(err.to_string()))?;
+            let update = crate::federation::activities::update_activity(
+                &club,
+                &event_ap_id,
+                event.sequence,
+                &object_value,
+            );
+            let targets = federation_targets(&mut *tx, &club).await?;
+            crate::federation::activities::enqueue_activity_tx(&mut tx, &club, &update, &targets)
                 .await
                 .map_err(DomainError::internal)?;
-            continue;
+            sent += 1;
         }
-        let object = event_object(&event, &club, &data.config).map_err(DomainError::internal)?;
-        let object_value =
-            serde_json::to_value(&object).map_err(|err| DomainError::internal(err.to_string()))?;
-        let update = crate::federation::activities::update_activity(
-            &club,
-            &event_ap_id,
-            event.sequence,
-            &object_value,
-        );
-        let targets = federation_targets(data, &club).await?;
-        crate::federation::activities::enqueue_activity(data, &club, &update, &targets)
-            .await
-            .map_err(DomainError::internal)?;
-        sqlx::query("UPDATE event SET federate_after = NULL WHERE uuid = ?")
+        sqlx::query("UPDATE event SET federate_after = ? WHERE uuid = ?")
+            .bind(&next_slot)
             .bind(&event.uuid)
-            .execute(&data.db)
+            .execute(&mut *tx)
             .await
             .map_err(DomainError::internal)?;
-        sent += 1;
+        tx.commit().await.map_err(DomainError::internal)?;
     }
+    sent += crate::domain::notes::process_due_note_updates(data, &now).await?;
     Ok(sent)
 }
 
@@ -723,6 +860,14 @@ mod tests {
         assert_eq!(uuid.chars().nth(14), Some('4'));
         assert!(matches!(uuid.chars().nth(19), Some('8' | '9' | 'a' | 'b')));
         assert_ne!(new_uuid(), uuid);
+    }
+
+    /// Spec: §5.4.3 – also within the same second.
+    #[test]
+    fn updated_is_strictly_increasing() {
+        let first = next_updated(&None);
+        let second = next_updated(&Some(first.clone()));
+        assert!(second > first, "{second} > {first}");
     }
 
     #[test]
@@ -749,6 +894,7 @@ mod tests {
             limits: Default::default(),
             backup: Default::default(),
             legal: None,
+            feeds: Default::default(),
         };
         // No pattern: 1–16 characters.
         assert!(validate_postal_code(&config, "66123").is_ok());
