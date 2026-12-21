@@ -15,6 +15,7 @@
 
 pub mod admin;
 pub mod auth;
+pub mod feeds;
 pub mod legal;
 pub mod me;
 pub mod public;
@@ -30,6 +31,8 @@ use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use crate::federation::FedData;
+
 /// Maximum API request body: 64 KiB (§5.12; the reverse proxy caps all
 /// bodies at 1 MB).
 ///
@@ -43,8 +46,8 @@ pub const MAX_API_BODY: usize = 64 * 1024;
 #[derive(OpenApi)]
 #[openapi(
     info(title = "ClubPub", version = env!("CARGO_PKG_VERSION"), description = "ActivityPub platform for clubs (spec §5.10)"),
-    paths(public::instance, public::categories, legal::terms, auth::login, auth::logout, auth::me, auth::register, auth::password_forgot, auth::password_reset, auth::verify_email, admin::stats, admin::clubs, admin::club_detail, admin::approve_club, admin::reject_club, admin::suspend_club, admin::unsuspend_club, admin::delete_club, admin::domain_blocks, admin::create_domain_block, admin::delete_domain_block, admin::hosts, admin::audit_log, me::me_club, me::patch_club, me::me_events, me::create_me_event, me::me_event_detail, me::patch_me_event, me::delete_me_event, me::cancel_me_event, me::me_notes, me::create_me_note, me::patch_me_note, me::delete_me_note, me::me_inbox, me::patch_me_inbox_item, me::delete_me_inbox_item, me::change_password, me::change_email, me::export, openapi_json),
-    components(schemas(public::InstancePublic, legal::LegalPublic, public::CategoryPublic, public::ClubPublic, public::EventPublic, public::NotePublic, public::ClubRef, public::Address, public::Location, public::EventLocation, me::ClubOwn, me::EventOwn, me::NoteOwn, me::NoteInput, me::InboxItemJson, me::InboxAuthor, me::InReplyTo, me::InboxItemPatch, me::PasswordChange, me::EmailChange, auth::Me, auth::MeClub, auth::LoginInput, auth::PasswordForgotInput, auth::PasswordResetInput, auth::VerifyEmailInput, admin::AdminStats, admin::AdminClub, admin::DomainBlockView, admin::HostHealthView, admin::AuditEntry, Page::<serde_json::Value>))
+    paths(public::instance, public::categories, legal::terms, auth::login, auth::logout, auth::me, auth::register, auth::password_forgot, auth::password_reset, auth::verify_email, admin::stats, admin::clubs, admin::club_detail, admin::approve_club, admin::reject_club, admin::suspend_club, admin::unsuspend_club, admin::delete_club, admin::domain_blocks, admin::create_domain_block, admin::delete_domain_block, admin::hosts, admin::audit_log, me::me_club, me::patch_club, me::me_events, me::create_me_event, me::me_event_detail, me::patch_me_event, me::delete_me_event, me::cancel_me_event, me::me_notes, me::create_me_note, me::patch_me_note, me::delete_me_note, me::me_inbox, me::patch_me_inbox_item, me::delete_me_inbox_item, me::change_password, me::change_email, me::export, feeds::list_feed_sources, feeds::create_feed_source, feeds::get_feed_source, feeds::patch_feed_source, feeds::delete_feed_source, feeds::preview_feed_source, feeds::activate_feed_source, feeds::list_feed_items, feeds::get_feed_item, feeds::patch_feed_item, feeds::publish_feed_item, openapi_json),
+    components(schemas(public::InstancePublic, public::FeedsPublic, legal::LegalPublic, public::CategoryPublic, public::ClubPublic, public::EventPublic, public::NotePublic, public::ClubRef, public::Address, public::Location, public::EventLocation, me::ClubOwn, me::EventOwn, me::NoteOwn, me::NoteInput, me::InboxItemJson, me::InboxAuthor, me::InReplyTo, me::InboxItemPatch, me::PasswordChange, me::EmailChange, auth::Me, auth::MeClub, auth::LoginInput, auth::PasswordForgotInput, auth::PasswordResetInput, auth::VerifyEmailInput, admin::AdminStats, admin::AdminClub, admin::DomainBlockView, admin::HostHealthView, admin::AuditEntry, feeds::FeedSourceJson, feeds::FeedItemJson, feeds::FieldIssueJson, feeds::LastErrorJson, Page::<serde_json::Value>))
 )]
 pub struct ApiDoc;
 
@@ -106,6 +109,17 @@ pub fn api_router() -> Router {
         .routes(routes![me::change_password])
         .routes(routes![me::change_email])
         .routes(routes![me::export])
+        .routes(routes![feeds::list_feed_sources])
+        .routes(routes![feeds::create_feed_source])
+        .routes(routes![feeds::get_feed_source])
+        .routes(routes![feeds::patch_feed_source])
+        .routes(routes![feeds::delete_feed_source])
+        .routes(routes![feeds::preview_feed_source])
+        .routes(routes![feeds::activate_feed_source])
+        .routes(routes![feeds::list_feed_items])
+        .routes(routes![feeds::get_feed_item])
+        .routes(routes![feeds::patch_feed_item])
+        .routes(routes![feeds::publish_feed_item])
         .routes(routes![openapi_json])
         .split_for_parts();
     router
@@ -165,16 +179,25 @@ pub async fn csrf_check(
     Ok(next.run(req).await)
 }
 
-/// `GET /api/v1/openapi.json` – the OpenAPI 3.1 document (AC-17).
+/// `GET /api/v1/openapi.json` – the OpenAPI 3.1 document (AC-17). With
+/// `[feeds] enabled = false` the feed routes of §5.15.6 are omitted (they
+/// answer `404 not_found`, §5.15.6).
 ///
-/// Spec: §5.10.1, §5.8 AC-17
+/// Spec: §5.10.1, §5.8 AC-17, §5.15.6
 #[utoipa::path(
     get,
     path = "/api/v1/openapi.json",
     responses((status = 200, description = "OpenAPI 3.1 document", body = serde_json::Value))
 )]
-pub async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
-    Json(ApiDoc::openapi())
+pub async fn openapi_json(data: FedData) -> Json<utoipa::openapi::OpenApi> {
+    let mut doc = ApiDoc::openapi();
+    if !data.config.feeds.enabled {
+        doc.paths.paths.retain(|path, _| {
+            !path.starts_with("/api/v1/me/feed-sources")
+                && !path.starts_with("/api/v1/me/feed-items")
+        });
+    }
+    Json(doc)
 }
 
 /// Adds `Cache-Control: no-store` to API responses (§5.10.2: responses that
