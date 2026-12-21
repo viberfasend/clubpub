@@ -259,9 +259,9 @@ is a separate repository and must only consume §5.15.6.
 - [x] Proposed spec, ADR 0022 and AC-32–AC-38 stubs – §5.15, §5.8
 - [ ] Collect 5–10 real pilot feeds and turn identity/namespace/update cases into
   fixtures; decide presets and RSS 1.0/JSON Feed/iCalendar scope (Q-11, Q-13)
-- [ ] Add `feed_source`, `feed_item`, `feed_poll_job` migration and retained
+- [x] Add `feed_source`, `feed_item`, `feed_poll_job` migration and retained
   origin mappings; implement normalized adapter types – §5.3, §5.15.2 → AC-32/33
-- [ ] Promote `rss` to production and add direct `atom_syndication`; implement
+- [x] Promote `rss` to production and add direct `atom_syndication`; implement
   RSS 2.0/Atom 1.0 parsing, namespace-URI mappings, bounded text/HTML conversion
   and malformed-feed fixtures; dependency review required – §5.15.2 → AC-35/36
 - [ ] Implement source/preview/review/activation/publication API with club
@@ -270,7 +270,11 @@ is a separate repository and must only consume §5.15.6.
   identity/content hashes and transactional `FeedPublisher`; refactor existing
   event/note domain functions into transactional variants – §5.15.4–§5.15.5 →
   AC-33/34
-- [ ] Add `Update{Note}` and note PATCH, explicit update/kind/delete rules and
+- [x] Add `Update{Note}` and note PATCH; transactional event/note functions –
+  §5.11.3, §5.15.5 → AC-34
+- [ ] Share the event time/location rules between `domain::events` and
+  `feed_import::classify` (marked `TODO(F-11 integration)`) – §5.10.5, §5.15.3
+- [ ] Add explicit update/kind/delete rules and
   replay-resistant source/club lifecycle – §5.10, §5.11.3, §5.15.5 → AC-34/38
 - [ ] Add feed security/fuzz tests, retention/export, audit entries and M-13 to
   M-15 in both locales – §5.7, §5.11.7, §5.12–§5.13 → AC-36/38

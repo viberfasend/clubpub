@@ -58,7 +58,7 @@ CREATE TABLE feed_item (
     payload_json          TEXT NOT NULL,      -- normalized event/note draft
     suggested_kind        TEXT NOT NULL CHECK (suggested_kind IN ('event', 'note', 'unknown')),
     classification_source TEXT NOT NULL
-        CHECK (classification_source IN ('manual', 'rule', 'default', 'structured', 'ai')),
+        CHECK (classification_source IN ('manual', 'rule', 'default', 'structured', 'ai', 'unknown')),
     ai_metadata_json      TEXT,
     reviewed_kind         TEXT CHECK (reviewed_kind IN ('event', 'note')),
     status                TEXT NOT NULL DEFAULT 'pending'
