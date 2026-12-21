@@ -43,9 +43,21 @@ pub struct InstancePublic {
     pub language: String,
     pub timezone: String,
     pub smtp_enabled: bool,
+    pub feeds: FeedsPublic,
     pub declaration: Declaration,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legal: Option<serde_json::Value>,
+}
+
+/// The `feeds` part of `GET /api/v1/instance` (§5.10.3, §5.15.6): whether
+/// the deterministic import is available and how many sources a club may
+/// configure. The `ai` part follows with §5.15.8 (Q-12 review open).
+///
+/// Spec: §5.10.3, §5.15.6, §5.15.7
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct FeedsPublic {
+    pub enabled: bool,
+    pub max_sources_per_club: u32,
 }
 
 /// Self-declaration `{version, text}` (§5.11.1); version = first 12 hex
@@ -92,6 +104,10 @@ pub async fn instance(data: FedData) -> ApiResult<Json<InstancePublic>> {
         language: config.locale().tag().to_owned(),
         timezone: config.instance.timezone.clone(),
         smtp_enabled: config.smtp.is_some(),
+        feeds: FeedsPublic {
+            enabled: config.feeds.enabled,
+            max_sources_per_club: config.feeds.max_sources_per_club,
+        },
         declaration: crate::api::legal::declaration(config),
         legal: crate::api::legal::legal_public(config),
     }))

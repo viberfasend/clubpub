@@ -63,6 +63,10 @@ pub struct AppState {
     /// Last data-export time per account (in memory; `GET /me/export` at
     /// most once per hour, §5.10.3/§5.13.2).
     pub export_times: Arc<std::sync::Mutex<std::collections::HashMap<i64, std::time::Instant>>>,
+    /// Last feed preview time per source id (in memory; at most one preview
+    /// per source every 10 s, §5.15.6).
+    pub feed_preview_times:
+        Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
 }
 
 impl AppState {
@@ -88,6 +92,7 @@ impl AppState {
             reset_requests: Arc::new(crate::api::auth::AddressRateLimit::default()),
             registration_attempts: Arc::new(crate::api::auth::AddressRateLimit::default()),
             export_times: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            feed_preview_times: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 }

@@ -422,6 +422,30 @@ pub async fn record_poll_failure(
     .await
 }
 
+/// Records an error code on the source without changing its status or
+/// failure streak (a failed preview, §5.15.6: the UI renders the code, the
+/// review queue is kept).
+///
+/// Spec: §5.15.6 (preview failures)
+pub async fn record_source_error(
+    pool: &SqlitePool,
+    source_id: &str,
+    now: &str,
+    code: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE feed_source SET last_error_code = ?, last_error_at = ?, updated_at = ?
+         WHERE id = ? AND status != 'deleted'",
+    )
+    .bind(code)
+    .bind(now)
+    .bind(now)
+    .bind(source_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Pauses every source of a club and drops their pending poll jobs; returns
 /// the number of sources paused. Nothing resumes them automatically.
 ///
