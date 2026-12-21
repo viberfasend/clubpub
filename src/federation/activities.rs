@@ -855,6 +855,22 @@ pub async fn enqueue_activity(
     activity: &serde_json::Value,
     target_actor_ids: &[i64],
 ) -> Result<usize> {
+    let mut tx = crate::db::begin_write(&data.db).await?;
+    let count = enqueue_activity_tx(&mut tx, signing_actor, activity, target_actor_ids).await?;
+    tx.commit().await?;
+    Ok(count)
+}
+
+/// [`enqueue_activity`] on a caller-supplied connection, so that the delivery
+/// jobs commit or roll back together with the state change that caused them.
+///
+/// Spec: §5.15.5 (one transaction), §5.6 Delivery (recipients)
+pub async fn enqueue_activity_tx(
+    conn: &mut sqlx::SqliteConnection,
+    signing_actor: &Actor,
+    activity: &serde_json::Value,
+    target_actor_ids: &[i64],
+) -> Result<usize> {
     use crate::db::blocks::domain_blocked;
     use crate::db::queue::{enqueue_delivery_job, list_follower_inboxes};
     use std::collections::BTreeSet;
@@ -864,7 +880,7 @@ pub async fn enqueue_activity(
         .map_err(|err| Error::Internal(anyhow::anyhow!("serialize activity: {err}")))?;
     let mut followers = Vec::new();
     for target_actor_id in target_actor_ids {
-        followers.extend(list_follower_inboxes(&data.db, *target_actor_id).await?);
+        followers.extend(list_follower_inboxes(&mut *conn, *target_actor_id).await?);
     }
     // Bundle by sharedInbox, else personal inbox; dedup by URL; skip blocked
     // and unavailable hosts (§5.6 host health).
@@ -875,8 +891,8 @@ pub async fn enqueue_activity(
         if let Ok(url) = url::Url::parse(&target) {
             if let Some(host) = url.host_str() {
                 let host = host.to_lowercase();
-                if domain_blocked(&data.db, &host).await?
-                    || crate::db::hosts::host_unavailable(&data.db, &host).await?
+                if domain_blocked(&mut *conn, &host).await?
+                    || crate::db::hosts::host_unavailable(&mut *conn, &host).await?
                 {
                     continue;
                 }
@@ -888,7 +904,7 @@ pub async fn enqueue_activity(
     }
     let mut count = 0;
     for inbox in targets {
-        enqueue_delivery_job(&data.db, signing_actor.id, &activity_id, &inbox, &payload).await?;
+        enqueue_delivery_job(&mut *conn, signing_actor.id, &activity_id, &inbox, &payload).await?;
         count += 1;
     }
     Ok(count)

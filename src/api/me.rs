@@ -21,7 +21,7 @@ use crate::db::models::{Actor, Event, Note};
 use crate::domain::club::{update_club_profile, AddressPatch, ClubPatch, LocationPatch};
 use crate::domain::error::DomainError;
 use crate::domain::events::{cancel_event, create_event, delete_event, update_event, EventInput};
-use crate::domain::notes::{create_note, delete_note};
+use crate::domain::notes::{create_note, delete_note, update_note};
 use crate::federation::FedData;
 use axum::body::Body;
 use axum::extract::{Path, Query};
@@ -221,6 +221,9 @@ pub struct NoteOwn {
     pub content: String,
     pub content_html: String,
     pub published: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated: Option<String>,
+    pub sequence: i64,
     pub likes_count: i64,
     pub announces_count: i64,
 }
@@ -238,6 +241,8 @@ pub fn note_own(note: &Note, club: &Actor, data: &FedData) -> NoteOwn {
         content: note.content.clone(),
         content_html: public.content_html,
         published: public.published,
+        updated: public.updated,
+        sequence: note.sequence,
         likes_count: public.likes_count,
         announces_count: public.announces_count,
     }
@@ -734,6 +739,41 @@ pub async fn create_me_note(
         response.headers_mut().insert(header::LOCATION, value);
     }
     Ok(response)
+}
+
+/// Body of `PATCH /api/v1/me/notes/{uuid}`: `NoteInput` with an optional
+/// `content`.
+///
+/// Spec: §5.10.5
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotePatch {
+    pub content: Option<String>,
+}
+
+/// `PATCH /api/v1/me/notes/{uuid}` – `200` with `NoteOwn`; federates
+/// `Update{Note}` after the coalescing delay (§5.11.3).
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.3
+#[utoipa::path(
+    patch,
+    path = "/api/v1/me/notes/{uuid}",
+    params(("uuid" = String, Path)),
+    request_body = NotePatch,
+    responses((status = 200, body = NoteOwn), (status = 401, description = "unauthenticated", body = serde_json::Value), (status = 403, description = "forbidden / club_suspended", body = serde_json::Value), (status = 404, description = "not found", body = serde_json::Value), (status = 410, description = "gone", body = serde_json::Value), (status = 422, description = "validation", body = serde_json::Value))
+)]
+pub async fn patch_me_note(
+    session: Session,
+    data: FedData,
+    Path(uuid): Path<String>,
+    req: Request<Body>,
+) -> ApiResult<Json<NoteOwn>> {
+    let club = own_club(&data, &session).await?;
+    let input: NotePatch = parse_json(req).await?;
+    let note = update_note(&data, &club, &uuid, input.content.as_deref())
+        .await
+        .map_err(|err| map_domain(err, &club))?;
+    Ok(Json(note_own(&note, &club, &data)))
 }
 
 /// `DELETE /api/v1/me/notes/{uuid}` – `204` (§5.10.3).

@@ -3,15 +3,18 @@
 //! Spec: §5.3 `note`, §5.4.4 Announcement, §5.4.5 (outbox pages)
 
 use crate::db::models::Note;
-use sqlx::SqlitePool;
+use sqlx::{SqliteExecutor, SqlitePool};
 
 /// Finds a note by uuid regardless of status (including deleted).
 ///
 /// Spec: §5.2 (`GET /n/{uuid}` status table), §5.3 `note`
-pub async fn find_note_by_uuid(pool: &SqlitePool, uuid: &str) -> Result<Option<Note>, sqlx::Error> {
+pub async fn find_note_by_uuid(
+    executor: impl SqliteExecutor<'_>,
+    uuid: &str,
+) -> Result<Option<Note>, sqlx::Error> {
     sqlx::query_as::<_, Note>("SELECT * FROM note WHERE uuid = ?")
         .bind(uuid)
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await
 }
 
@@ -49,6 +52,28 @@ pub async fn list_outbox_notes(
     .bind(actor_id)
     .bind(limit)
     .bind(offset)
+    .fetch_all(pool)
+    .await
+}
+
+/// Lists due notes for federation coalescing: `federate_after <= now`, not
+/// deleted, club active (§5.11.3), oldest first.
+///
+/// Spec: §5.11.3 (one Update per due announcement), §5.6
+pub async fn list_due_federation_notes(
+    pool: &SqlitePool,
+    now: &str,
+    limit: i64,
+) -> Result<Vec<Note>, sqlx::Error> {
+    sqlx::query_as::<_, Note>(
+        "SELECT n.* FROM note n JOIN actor a ON a.id = n.actor_id
+         WHERE n.federate_after IS NOT NULL AND n.federate_after <= ?
+           AND n.deleted IS NULL AND a.status = 'active'
+         ORDER BY n.federate_after ASC, n.uuid ASC
+         LIMIT ?",
+    )
+    .bind(now)
+    .bind(limit)
     .fetch_all(pool)
     .await
 }

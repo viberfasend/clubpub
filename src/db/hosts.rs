@@ -10,7 +10,7 @@
 //!
 //! Spec: §5.6 Delivery (host health), §5.3 `host_health`
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteExecutor, SqlitePool};
 use std::time::Duration;
 
 /// Consecutive host failures after which a host is degraded (§5.6).
@@ -84,12 +84,15 @@ pub async fn find(pool: &SqlitePool, domain: &str) -> Result<Option<HostHealth>,
 /// `true` if `domain` is unavailable: no new delivery jobs are created for it.
 ///
 /// Spec: §5.6 Delivery (recipients; host health: unavailable)
-pub async fn host_unavailable(pool: &SqlitePool, domain: &str) -> Result<bool, sqlx::Error> {
+pub async fn host_unavailable(
+    executor: impl SqliteExecutor<'_>,
+    domain: &str,
+) -> Result<bool, sqlx::Error> {
     let found = sqlx::query_scalar::<_, i64>(
         "SELECT 1 FROM host_health WHERE domain = ? AND unavailable_since IS NOT NULL",
     )
     .bind(domain)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
     Ok(found.is_some())
 }

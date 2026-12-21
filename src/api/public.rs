@@ -744,6 +744,8 @@ pub struct NotePublic {
     pub club: ClubRef,
     pub content_html: String,
     pub published: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated: Option<String>,
     pub likes_count: i64,
     pub announces_count: i64,
 }
@@ -759,6 +761,7 @@ pub fn note_public(note: &Note, club: &Actor, config: &crate::config::Config) ->
         club: ClubRef::of(club, config),
         content_html: plain_text_to_html(&note.content),
         published: note.published.clone(),
+        updated: note.updated.clone(),
         likes_count: note.likes_count,
         announces_count: note.announces_count,
     }
