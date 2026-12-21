@@ -726,7 +726,7 @@ pub async fn delete_event(data: &FedData, club: &Actor, uuid: &str) -> DomainRes
     let delete = crate::federation::activities::delete_activity(club, &event_ap_id, &now);
     // Club followers and relay followers (§5.6), signed by the club, which is
     // the activity's `actor` – a relay signature would be rejected.
-    let targets = federation_targets(data, club).await?;
+    let targets = federation_targets(&data.db, club).await?;
     crate::federation::activities::enqueue_activity(data, club, &delete, &targets)
         .await
         .map_err(DomainError::internal)?;
@@ -741,9 +741,12 @@ pub const MAX_UPDATES_PER_HOUR: i64 = 10;
 /// and the relay's (§5.6).
 ///
 /// Spec: §5.6 Delivery (recipients)
-async fn federation_targets(data: &FedData, club: &Actor) -> DomainResult<Vec<i64>> {
+async fn federation_targets(
+    executor: impl SqliteExecutor<'_>,
+    club: &Actor,
+) -> DomainResult<Vec<i64>> {
     let mut targets = vec![club.id];
-    if let Some(relay) = crate::db::actors::find_actor_by_slug(&data.db, "relay")
+    if let Some(relay) = crate::db::actors::find_actor_by_slug(executor, "relay")
         .await
         .map_err(DomainError::internal)?
     {
@@ -791,42 +794,56 @@ pub async fn process_due_federation(data: &FedData) -> DomainResult<usize> {
         .await
         .map_err(DomainError::internal)?;
     let mut sent = 0;
-    for event in events {
-        let club = match crate::db::actors::find_actor_by_id(&data.db, event.actor_id).await {
-            Ok(Some(c)) => c,
-            _ => continue,
+    for candidate in events {
+        let mut tx = crate::db::begin_write(&data.db)
+            .await
+            .map_err(DomainError::internal)?;
+        // Re-read under the write lock: deleted or edited again meanwhile?
+        let event = find_event_by_uuid(&mut *tx, &candidate.uuid)
+            .await
+            .map_err(DomainError::internal)?;
+        let Some(event) = event.filter(|e| {
+            e.deleted.is_none()
+                && e.federate_after
+                    .as_deref()
+                    .is_some_and(|at| at <= now.as_str())
+        }) else {
+            continue;
+        };
+        let club = crate::db::actors::find_actor_by_id(&mut *tx, event.actor_id)
+            .await
+            .map_err(DomainError::internal)?;
+        let Some(club) = club.filter(|c| c.status == "active") else {
+            continue;
         };
         let event_ap_id = format!("{}/e/{}", data.config.base_url(), event.uuid);
         // At most 10 Updates per event per hour (§5.11.3): otherwise move
         // `federate_after` to the next free slot; the last state is sent then.
-        if let Some(next_slot) = next_update_slot(&data.db, &event_ap_id).await? {
-            sqlx::query("UPDATE event SET federate_after = ? WHERE uuid = ?")
-                .bind(&next_slot)
-                .bind(&event.uuid)
-                .execute(&data.db)
+        let next_slot = next_update_slot(&mut *tx, &event_ap_id).await?;
+        if next_slot.is_none() {
+            let object =
+                event_object(&event, &club, &data.config).map_err(DomainError::internal)?;
+            let object_value = serde_json::to_value(&object)
+                .map_err(|err| DomainError::internal(err.to_string()))?;
+            let update = crate::federation::activities::update_activity(
+                &club,
+                &event_ap_id,
+                event.sequence,
+                &object_value,
+            );
+            let targets = federation_targets(&mut *tx, &club).await?;
+            crate::federation::activities::enqueue_activity_tx(&mut tx, &club, &update, &targets)
                 .await
                 .map_err(DomainError::internal)?;
-            continue;
+            sent += 1;
         }
-        let object = event_object(&event, &club, &data.config).map_err(DomainError::internal)?;
-        let object_value =
-            serde_json::to_value(&object).map_err(|err| DomainError::internal(err.to_string()))?;
-        let update = crate::federation::activities::update_activity(
-            &club,
-            &event_ap_id,
-            event.sequence,
-            &object_value,
-        );
-        let targets = federation_targets(data, &club).await?;
-        crate::federation::activities::enqueue_activity(data, &club, &update, &targets)
-            .await
-            .map_err(DomainError::internal)?;
-        sqlx::query("UPDATE event SET federate_after = NULL WHERE uuid = ?")
+        sqlx::query("UPDATE event SET federate_after = ? WHERE uuid = ?")
+            .bind(&next_slot)
             .bind(&event.uuid)
-            .execute(&data.db)
+            .execute(&mut *tx)
             .await
             .map_err(DomainError::internal)?;
-        sent += 1;
+        tx.commit().await.map_err(DomainError::internal)?;
     }
     sent += crate::domain::notes::process_due_note_updates(data, &now).await?;
     Ok(sent)
