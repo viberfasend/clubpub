@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Musikverein</title>
+  <id>urn:feed</id>
+  <updated>2026-12-14T10:00:00Z</updated>
+  <entry>
+    <title>Jahreskonzert</title>
+    <id>urn:uuid:konzert</id>
+    <link rel="self" href="https://mv.example/self"/>
+    <link rel="alternate" type="text/html" href="/konzert"/>
+    <updated>2026-12-14T10:00:00Z</updated>
+    <category term="termine" label="Termine"/>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>Mit <em>Chor</em>.</p><script>evil()</script></div></content>
+    <when xmlns="urn:example:cal" start="2027-03-05T19:30:00+01:00"/>
+  </entry>
+  <entry>
+    <title>Hinweis</title>
+    <id>urn:uuid:hinweis</id>
+    <updated>2026-12-13T10:00:00Z</updated>
+    <summary>Literal &lt;b&gt; text</summary>
+  </entry>
+</feed>

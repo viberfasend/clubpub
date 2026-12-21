@@ -24,6 +24,9 @@ rand = "0.8"          # UUID v4 for event/note ids (§5.4.5), same version as ac
 regex = "1"           # validates [instance] postal_code_pattern at config load (§5.7.2, §5.11.6); MIT OR Apache-2.0
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }  # delivery worker (§5.6), same features as activitypub_federation
 reqwest-middleware = "0.3"  # ClientWithMiddleware for the federation library's client (§5.12 DNS pinning); MIT OR Apache-2.0, same version as activitypub_federation
+quick-xml = { version = "0.41", features = ["encoding"] }  # bounded safety pre-scan and namespace resolution for inbound feeds (§5.15.2): DOCTYPE/depth checks before the parser crates run; same locked version as rss/atom_syndication, MIT
+rss = "2.1.2"         # inbound RSS 2.0 parser (§5.15.2, ADR 0022) and test parser for our feeds, MIT/Apache-2.0
+atom_syndication = "0.12.10"  # inbound Atom 1.0 parser (§5.15.2, ADR 0022), MIT/Apache-2.0
 rsa = "0.9"           # HTTP Signatures RSASSA-PKCS1-v1_5 SHA-256 (draft-cavage) [Conv], same version as activitypub_federation
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -47,7 +50,6 @@ lettre = { version = "0.11.26", default-features = false, features = ["smtp-tran
 [dev-dependencies]
 http-body-util = "0.1.5"
 icalendar = "0.17.17"   # test-only iCal parser, MIT/Apache-2.0 (ADR 0003, ADR 0016)
-rss = "2.1.2"             # test-only RSS parser, MIT/Apache-2.0 (ADR 0003, ADR 0016)
 tempfile = "3.27.0"
 
 [profile.release]
