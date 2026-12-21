@@ -179,7 +179,11 @@ pub struct Purged {
     pub jobs: u64,
 }
 
-fn url_hash(url: &str) -> String {
+/// SHA-256 (hex) of the full feed URL; the only URL-derived value that may
+/// be logged (§5.15.7).
+///
+/// Spec: §5.15.7
+pub fn url_hash(url: &str) -> String {
     Sha256::digest(url.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -753,6 +757,28 @@ pub async fn find_by_strong_identity(
     .await
 }
 
+/// The existing item of one source with the given identity – the same lookup
+/// [`upsert_item`] uses, so the import can pass its `reviewed_kind` to the
+/// classification before upserting.
+///
+/// Spec: §5.15.3 (the owner's current manual decision), §5.15.4
+pub async fn find_item_by_identity(
+    executor: impl SqliteExecutor<'_>,
+    source_id: &str,
+    identity_key: &str,
+    external_id: &str,
+) -> Result<Option<FeedItem>, sqlx::Error> {
+    sqlx::query_as::<_, FeedItem>(
+        "SELECT * FROM feed_item WHERE source_id = ?1 AND (identity_key = ?2 OR external_id = ?3)
+         ORDER BY identity_key = ?2 DESC LIMIT 1",
+    )
+    .bind(source_id)
+    .bind(identity_key)
+    .bind(external_id)
+    .fetch_optional(executor)
+    .await
+}
+
 /// Applies a review decision. `false` if the club has no such item, its
 /// source is deleted or the content hash is stale.
 ///
@@ -829,6 +855,29 @@ pub async fn mark_item_failed(
          WHERE id = ? AND actor_id = ? AND status != 'ignored'",
     )
     .bind(validation_json)
+    .bind(id)
+    .bind(actor_id)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected() == 1)
+}
+
+/// Marks an item `ignored` with a reason (e.g. `object_deleted`,
+/// §5.15.5). `false` if the club has no such item.
+///
+/// Spec: §5.3 `feed_item.status`, §5.15.5
+pub async fn mark_item_ignored(
+    conn: &mut SqliteConnection,
+    actor_id: i64,
+    id: &str,
+    reason: &str,
+) -> Result<bool, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE feed_item SET status = 'ignored', ignore_reason = ?,
+            updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ? AND actor_id = ?",
+    )
+    .bind(reason)
     .bind(id)
     .bind(actor_id)
     .execute(conn)

@@ -13,7 +13,9 @@ mod identity;
 mod mapping;
 mod model;
 mod parse;
+mod publisher;
 mod scan;
+mod service;
 
 pub use classify::{
     classify, AutoBlocker, Classification, ClassificationSource, ClassifyContext, DefaultKind,
@@ -28,6 +30,8 @@ pub use model::{
     ExtensionValue, FeedFormat, FieldIssue, IdentityKind, NormalizedFeed, NormalizedItem,
 };
 pub use parse::parse_feed;
+pub use publisher::{publish_item, PublishError, PublishMode, PublishOutcome};
+pub use service::{import_item, ImportError, ImportMode, ImportOutcome, StoredDraft};
 
 /// Bounds applied while parsing one feed document.
 ///
