@@ -96,6 +96,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-21 | §5.3, §5.15.2, §5.15.3 | Feed import clarified while building the adapter: classification source `unknown`, core-field and status mapping format, content of imported announcements, additional validation codes, reclassification after reconfiguring a source. |
 | 2026-12-21 | §5.15.4 | Feed fetch clarified while building the fetcher: accepted/refused media types and `Content-Encoding`, streamed body cap, one hand-followed re-validated redirect, and the fetch error codes (`invalid_feed_url`, `feed_fetch_failed`, `feed_too_large`, `feed_parse_failed`) with their retryable cases. |
 | 2026-12-21 | §5.15.4, §5.15.5 | Automatic publication pinned down while building the import/publisher: it runs only from a poll in the same transaction as the upsert (created item or update of a published item), so items pending at activation never publish by themselves; kind changes are refused with `invalid_state`, deleted objects set the item `ignored`/`object_deleted`, and disappeared event fields are cleared on update. |
+| 2026-12-21 | §5.15.6, §5.10.3 | Feed API clarified while building it: with `[feeds] enabled = false` all feed routes answer `404 not_found` and the OpenAPI document omits them; `GET /api/v1/instance` reports `feeds: {enabled, max_sources_per_club}` without the `ai` part until §5.15.8; preview limit range and 10 s rate limit, activate `409` on an active source, and the `content_hash` stale check on item review. |
 
 ### 0.3 Open questions
 
@@ -2499,16 +2500,21 @@ variants rather than duplicating federation rules.
 All routes use §5.10 authentication, club isolation, CSRF, paging, error envelope
 and generated OpenAPI. Another club's source/item answers `404`. The reference
 UI is a client only; no UI route or provider credential appears here.
+With `[feeds] enabled = false` every route of this section answers
+`404 not_found` and the OpenAPI document omits them; `GET /api/v1/instance`
+then reports `feeds: {enabled: false, max_sources_per_club}` (the `ai` part
+follows with §5.15.8). A suspended club gets `403 club_suspended` on every
+write; only an `active` club may preview, activate or publish.
 
 | Method, path | Purpose |
 |---|---|
 | `GET`, `POST /api/v1/me/feed-sources` | List/create sources; create starts `pending` and does not fetch |
 | `GET`, `PATCH`, `DELETE /api/v1/me/feed-sources/{id}` | Read, reconfigure or delete; configuration changes return the source to `pending` |
-| `POST /api/v1/me/feed-sources/{id}/preview` | `{limit?}`; fetch/upsert recent drafts without publishing or activating |
-| `POST /api/v1/me/feed-sources/{id}/activate` | `{existing: "skip" \| "review" \| "publish_approved"}`; start durable polling |
+| `POST /api/v1/me/feed-sources/{id}/preview` | `{limit?}` (1 to `[feeds] max_preview_items`, default 10; outside → `422`); fetch/upsert recent drafts without publishing or activating; at most one preview per source every 10 s (in memory), else `429` with `Retry-After`; a fetch/parse failure answers `422 validation_failed` with `fields.url` = the code and records the code on the source without changing its status |
+| `POST /api/v1/me/feed-sources/{id}/activate` | `{existing: "skip" \| "review" \| "publish_approved"}`; start durable polling; an `active` source → `409 invalid_state` |
 | `POST /api/v1/me/feed-sources/{id}/poll` | Manual poll, rate-limited to once per source per minute |
 | `GET /api/v1/me/feed-items?source_id=&status=` | Paged drafts, newest source update first |
-| `GET`, `PATCH /api/v1/me/feed-items/{id}` | Read or review `{reviewed_kind, event?, note?, decision}`; decision = `pending`, `approved`, `ignored` |
+| `GET`, `PATCH /api/v1/me/feed-items/{id}` | Read or review `{reviewed_kind, event?, note?, decision}`; decision = `pending`, `approved`, `ignored`. The owner's `event`/`note` replaces the draft and sets `classification_source = manual`; `approved` requires a complete valid draft, else `422` with the field codes (`incomplete_draft` when the draft is missing). An optional `content_hash` that no longer matches → `422` with `content_hash: stale_draft` |
 | `POST /api/v1/me/feed-items/{id}/publish` | Publish an approved draft or its approved update; `201` create, `200` update |
 
 `FeedSourceInput`: `url`, `default_kind`, `publish_policy` (`review` /

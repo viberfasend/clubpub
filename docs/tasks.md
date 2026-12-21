@@ -240,10 +240,10 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-29 | `ac29_reports_from_visitors_and_flags` | ignored |
 | AC-30 | `ac30_startup_backup_and_domain_guard` | enabled |
 | AC-31 | `ac31_mail_triggers_send_one_mail_each` | enabled (partly; the report trigger follows in #29) |
-| AC-32 | `ac32_feed_source_preview_review_and_activation_api` | ignored (F-11 in progress) |
+| AC-32 | `ac32_feed_source_preview_review_and_activation_api` | enabled (slice C) |
 | AC-33 | `ac33_unattended_feed_polling_is_durable_and_idempotent` | ignored (F-11 in progress; import/publisher tests in `tests/feed_import.rs`) |
 | AC-34 | `ac34_feed_updates_and_disappearance_follow_explicit_lifecycle` | ignored (F-11 in progress; import/publisher tests in `tests/feed_import.rs`) |
-| AC-35 | `ac35_feed_classification_fails_closed_to_review` | ignored (F-11 in progress; blocker tests in `tests/feed_import.rs`) |
+| AC-35 | `ac35_feed_classification_fails_closed_to_review` | enabled (slice C) |
 | AC-36 | `ac36_feed_fetch_and_parser_security_limits` | ignored (F-11 in progress; fetch tests in `tests/feed_fetch.rs`) |
 | AC-37 | `ac37_ai_feed_classification_is_optional_and_fail_closed` | ignored (F-11 + Q-12) |
 | AC-38 | `ac38_feed_lifecycle_retention_export_and_notifications` | ignored (F-11 in progress) |
@@ -269,8 +269,9 @@ is a separate repository and must only consume §5.15.6.
 - [x] Promote `rss` to production and add direct `atom_syndication`; implement
   RSS 2.0/Atom 1.0 parsing, namespace-URI mappings, bounded text/HTML conversion
   and malformed-feed fixtures; dependency review required – §5.15.2 → AC-35/36
-- [ ] Implement source/preview/review/activation/publication API with club
-  isolation, CSRF, errors and generated OpenAPI – §5.15.6 → AC-32/35
+- [x] Implement source/preview/review/activation/publication API with club
+  isolation, CSRF, errors and generated OpenAPI (`src/api/feeds.rs`; the
+  manual poll route follows with the worker) – §5.15.6 → AC-32/35 (enabled)
 - [ ] Implement durable conditional-GET worker, backoff, per-host limits,
   identity/content hashes and transactional `FeedPublisher`; refactor existing
   event/note domain functions into transactional variants – §5.15.4–§5.15.5 →
