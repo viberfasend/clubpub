@@ -45,11 +45,18 @@ pub async fn cleanup(pool: &SqlitePool) -> anyhow::Result<()> {
         .bind(days_ago(90))
         .execute(pool)
         .await?;
-    // Cached remote actors 30 days after last_used_at (§5.13.2).
-    sqlx::query("DELETE FROM remote_actor WHERE last_used_at < ?")
-        .bind(days_ago(30))
-        .execute(pool)
-        .await?;
+    // Cached remote actors 30 days after last_used_at (§5.13.2), unless a
+    // live reply still needs their inbox for its Update/Delete.
+    sqlx::query(
+        "DELETE FROM remote_actor WHERE last_used_at < ?
+         AND NOT EXISTS (
+             SELECT 1 FROM note
+             WHERE note.reply_to_actor_id = remote_actor.id AND note.deleted IS NULL
+         )",
+    )
+    .bind(days_ago(30))
+    .execute(pool)
+    .await?;
     // Host health: idle rows without failures after 30 days (§5.13.2).
     crate::db::hosts::purge_idle(pool, &days_ago(30)).await?;
     // Audit log 1 year (§5.13.2).

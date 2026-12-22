@@ -227,6 +227,15 @@ pub async fn find_remote_actor(
         .await
 }
 
+/// The `@user@host` handle of a remote actor, if its user name is known.
+///
+/// Spec: §5.10.5 Inbox item (`author.handle?`), §5.4.4 (`Mention` name)
+pub fn remote_handle(row: &RemoteActorRow) -> Option<String> {
+    let username = row.preferred_username.as_deref()?;
+    let host = Url::parse(&row.id).ok()?.host_str()?.to_owned();
+    Some(format!("@{username}@{host}"))
+}
+
 /// Inserts or updates the `remote_actor` row from fetched actor JSON
 /// (`fetched_at` = now; `last_used_at` is kept on update).
 ///
@@ -281,7 +290,8 @@ pub async fn touch_remote_actor(pool: &SqlitePool, id: &str) -> Result<(), sqlx:
 
 /// Deletes the `remote_actor` row, all follower rows, all inbox items and
 /// all reactions of that actor (self-`Delete`, §5.5.1; also called on a
-/// fetched `410` via [`Object::delete`]).
+/// fetched `410` via [`Object::delete`]). Replies to the actor stay, without
+/// its id and handle (§5.13.2).
 ///
 /// Spec: §5.5.1 (Delete), §5.5.4 steps 3 and 6, §5.13.2
 pub async fn delete_remote_actor(pool: &SqlitePool, id: &str) -> Result<(), sqlx::Error> {
@@ -291,6 +301,13 @@ pub async fn delete_remote_actor(pool: &SqlitePool, id: &str) -> Result<(), sqlx
         .await?;
     crate::db::inbox_items::delete_by_actor(pool, id).await?;
     crate::db::reactions::remove_by_actor(pool, id).await?;
+    sqlx::query(
+        "UPDATE note SET reply_to_actor_id = NULL, reply_to_handle = NULL
+         WHERE reply_to_actor_id = ?",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
     sqlx::query("DELETE FROM remote_actor WHERE id = ?")
         .bind(id)
         .execute(pool)

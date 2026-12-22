@@ -77,6 +77,7 @@ fn map_domain(err: DomainError, club: &Actor) -> ApiError {
             ApiError::ValidationFailed(fields)
         }
         DomainError::InvalidState => ApiError::InvalidState,
+        DomainError::ReplyNotAllowed => ApiError::ReplyNotAllowed,
         DomainError::NotFound => ApiError::NotFound,
         DomainError::Gone => ApiError::Gone,
         DomainError::Forbidden => {

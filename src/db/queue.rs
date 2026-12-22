@@ -402,6 +402,50 @@ pub async fn list_follower_inboxes(
     })
 }
 
+/// The inbox of one cached remote actor, `None` if the actor is not cached.
+///
+/// Spec: §5.6 Delivery (the author of the post a reply answers)
+pub async fn find_actor_inbox(
+    executor: impl SqliteExecutor<'_>,
+    remote_actor_id: &str,
+) -> Result<Option<FollowerInbox>, sqlx::Error> {
+    let row: Option<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT id, inbox, shared_inbox FROM remote_actor WHERE id = ?")
+            .bind(remote_actor_id)
+            .fetch_optional(executor)
+            .await?;
+    Ok(row.map(inbox_of_row))
+}
+
+/// The inboxes of all remote actors a club has replied to (notes that are
+/// not deleted).
+///
+/// Spec: §5.6 Delivery (`Delete{Group}` recipients)
+pub async fn list_replied_actor_inboxes(
+    executor: impl SqliteExecutor<'_>,
+    club_id: i64,
+) -> Result<Vec<FollowerInbox>, sqlx::Error> {
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT DISTINCT r.id, r.inbox, r.shared_inbox
+         FROM note n JOIN remote_actor r ON r.id = n.reply_to_actor_id
+         WHERE n.actor_id = ? AND n.deleted IS NULL",
+    )
+    .bind(club_id)
+    .fetch_all(executor)
+    .await?;
+    Ok(rows.into_iter().map(inbox_of_row).collect())
+}
+
+/// Row (`id`, `inbox`, `shared_inbox`) of `remote_actor` as a target.
+fn inbox_of_row(row: (String, String, Option<String>)) -> FollowerInbox {
+    let (remote_actor_id, inbox, shared_inbox) = row;
+    FollowerInbox {
+        remote_actor_id,
+        inbox,
+        shared_inbox,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

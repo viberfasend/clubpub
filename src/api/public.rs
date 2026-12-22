@@ -764,6 +764,9 @@ pub struct NotePublic {
     pub updated: Option<String>,
     pub likes_count: i64,
     pub announces_count: i64,
+    /// The remote object this note answers; only for replies to inbox items.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_reply_to_id: Option<String>,
 }
 
 /// Builds `NotePublic` (§5.10.5).
@@ -780,11 +783,12 @@ pub fn note_public(note: &Note, club: &Actor, config: &crate::config::Config) ->
         updated: note.updated.clone(),
         likes_count: note.likes_count,
         announces_count: note.announces_count,
+        in_reply_to_id: note.in_reply_to.clone(),
     }
 }
 
-/// `GET /api/v1/clubs/{slug}/notes` – announcements of the club, newest
-/// first (§5.10.3), paging.
+/// `GET /api/v1/clubs/{slug}/notes` – announcements of the club without its
+/// replies to inbox items, newest first (§5.10.3), paging.
 ///
 /// Spec: §5.10.3
 #[utoipa::path(

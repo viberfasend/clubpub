@@ -13,6 +13,7 @@ use crate::domain::dates::{
 };
 use crate::error::{Error, Result};
 use crate::federation::FedData;
+use activitypub_federation::kinds::link::MentionType;
 use activitypub_federation::kinds::object::{EventType, NoteType, PlaceType};
 use axum::extract::Path;
 use axum::http::HeaderMap;
@@ -443,7 +444,8 @@ pub fn validate_event_object(value: &serde_json::Value) -> Vec<String> {
 /// `contentMap.{language}` (`{language}` = `[instance] language`, §5.14; HTML
 /// from the plain-text source, §5.11.4), `published`, `updated`,
 /// `sensitive: false`, `to: [Public]`, `cc: [club followers]`. No `summary`
-/// (Mastodon would show it as a content warning on a Note) [Spec].
+/// (Mastodon would show it as a content warning on a Note) [Spec]. A reply to
+/// an inbox item adds `inReplyTo`, the author in `cc` and a `Mention`.
 ///
 /// Spec: §5.4.4 Announcement, §5.3 `note`
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -460,8 +462,26 @@ pub struct NoteObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated: Option<String>,
     pub sensitive: bool,
+    /// The remote object a reply answers [Spec]; absent on announcements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<Url>,
     pub to: Vec<Url>,
     pub cc: Vec<Url>,
+    /// The author of `in_reply_to` as a `Mention`, so that Mastodon notifies
+    /// them [Conv: Mastodon].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tag: Vec<MentionTag>,
+}
+
+/// `Mention` tag of a reply.
+///
+/// Spec: §5.4.4 (reply to an inbox item)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MentionTag {
+    #[serde(rename = "type")]
+    pub kind: MentionType,
+    pub href: Url,
+    pub name: String,
 }
 
 /// Builds the AS2 `Note` of an announcement per §5.4.4 from the stored
@@ -487,6 +507,29 @@ pub fn note_object(
     // §5.14: contentMap key is the instance language.
     let mut content_map = HashMap::new();
     content_map.insert(config.locale().tag().to_owned(), content.clone());
+    let remote_url = |uri: &String| {
+        Url::parse(uri)
+            .map_err(|err| Error::Internal(anyhow::anyhow!("note {} reply: {err}", note.uuid)))
+    };
+    let in_reply_to = note.in_reply_to.as_ref().map(remote_url).transpose()?;
+    let reply_to_actor = note
+        .reply_to_actor_id
+        .as_ref()
+        .map(remote_url)
+        .transpose()?;
+    let mut cc = vec![followers];
+    let mut tag = Vec::new();
+    if let Some(href) = reply_to_actor {
+        cc.push(href.clone());
+        tag.push(MentionTag {
+            kind: MentionType::Mention,
+            name: note
+                .reply_to_handle
+                .clone()
+                .unwrap_or_else(|| href.to_string()),
+            href,
+        });
+    }
     Ok(NoteObject {
         kind: NoteType::Note,
         id,
@@ -497,10 +540,12 @@ pub fn note_object(
         published: note.published.clone(),
         updated: note.updated.clone(),
         sensitive: false,
+        in_reply_to,
         to: vec![
             Url::parse(PUBLIC).map_err(|err| Error::Internal(anyhow::anyhow!("public: {err}")))?
         ],
-        cc: vec![followers],
+        cc,
+        tag,
     })
 }
 

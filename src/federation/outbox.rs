@@ -76,6 +76,7 @@ pub async fn outbox(
     data: FedData,
 ) -> Result<Response> {
     use crate::db::outbox::{count_outbox_items, list_outbox_items, OutboxItem};
+    use crate::federation::activities::{address_reply_author, create_activity};
     use crate::federation::objects::{event_object, note_object};
     use activitypub_federation::protocol::context::WithContext;
 
@@ -111,27 +112,22 @@ pub async fn outbox(
     let items = list_outbox_items(&data.db, actor.id, PAGE_SIZE, (page - 1) * PAGE_SIZE).await?;
     let mut ordered_items = Vec::with_capacity(items.len());
     for item in &items {
-        let (object_ap_id, object_value) = match item {
+        ordered_items.push(match item {
             OutboxItem::Event(event) => {
                 let ap_id = format!("{}/e/{}", data.config.base_url(), event.uuid);
                 let object = event_object(event, &actor, &data.config)?;
                 let value = serde_json::to_value(&object)
                     .map_err(|err| Error::Internal(anyhow::anyhow!("serialize event: {err}")))?;
-                (ap_id, value)
+                create_activity(&actor, &ap_id, &value)
             }
             OutboxItem::Note(note) => {
                 let ap_id = format!("{}/n/{}", data.config.base_url(), note.uuid);
                 let object = note_object(note, &actor, &data.config)?;
                 let value = serde_json::to_value(&object)
                     .map_err(|err| Error::Internal(anyhow::anyhow!("serialize note: {err}")))?;
-                (ap_id, value)
+                address_reply_author(create_activity(&actor, &ap_id, &value), note)
             }
-        };
-        ordered_items.push(crate::federation::activities::create_activity(
-            &actor,
-            &object_ap_id,
-            &object_value,
-        ));
+        });
     }
     let page_url = |n: i64| -> Result<Url> {
         Url::parse(&format!("{}/outbox?page={n}", actor.ap_id))

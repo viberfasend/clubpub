@@ -158,6 +158,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] `inbox_item` (unique per activity and club; [#28](https://github.com/viberfasend/clubpub/issues/28)) with routing against all active clubs, sanitizing and the 10 000-character limit, `Update{Note}`/`Delete`, purges – §5.5.1–§5.5.2, §5.11.4 → **AC-05**, **AC-25** (enabled)
 - [x] `object_reaction` (migration 10, `db::reactions`), `Like`/`Announce`/`Undo` in the inbound worker, counters recounted per change, purge on actor self-`Delete`, object deletion and club purge ([#28](https://github.com/viberfasend/clubpub/issues/28)) – §5.5.1 → **AC-16** (enabled)
 - [x] Inbox endpoints `GET`/`PATCH`/`DELETE /api/v1/me/inbox` with `?unread=true`, AC-23 isolation, OpenAPI, export ([#28](https://github.com/viberfasend/clubpub/issues/28); the report endpoint stays open for #29) – §5.10.3, §5.10.5
+- [x] Reply to a public inbox item, `POST /api/v1/me/inbox/{id}/reply` (migration 16): `Note` with `inReplyTo` and `Mention`, delivered to the author too – §5.5.2, §5.4.4, §5.6, §5.10.3 → **AC-40** (enabled)
 
 ### F-07 Registration and accounts – §5.11.1, §5.11.2
 
@@ -265,6 +266,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-37 | `ac37_ai_feed_classification_is_optional_and_fail_closed` | ignored (F-11 + Q-12) |
 | AC-38 | `ac38_feed_lifecycle_retention_export_and_notifications` | enabled (slice E) |
 | AC-39 | `ac39_club_pauses_and_resumes_a_feed_source` | enabled (#86) |
+| AC-40 | `ac40_club_replies_to_an_inbox_item` | enabled |
 
 ## F-11 Inbound feed import (§5.15, ADR 0022, #68)
 

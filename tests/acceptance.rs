@@ -5209,7 +5209,7 @@ async fn ac30_startup_backup_and_domain_guard() {
             .fetch_all(&app.state.db)
             .await
             .unwrap();
-    assert_eq!(versions.len(), 15); // migrations 1–15
+    assert_eq!(versions.len(), 16); // migrations 1–16
     let (inst,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM instance WHERE id = 1")
         .fetch_one(&app.state.db)
         .await
@@ -7928,4 +7928,304 @@ async fn ac39_club_pauses_and_resumes_a_feed_source() {
         .unwrap();
     let r = post(pause.clone(), cookie.clone()).await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
+}
+
+/// AC-40: A club answers a public inbox item. The author, who does not follow
+/// the club, receives `Create`, `Update` and `Delete` of the reply; the reply
+/// is an own note but no public announcement; refused requests store and send
+/// nothing.
+///
+/// Spec: §5.8 AC-40, §5.5.2 (replying to an item), §5.4.4, §5.6, §5.10.6
+#[tokio::test]
+async fn ac40_club_replies_to_an_inbox_item() {
+    use axum::http::Method;
+    use clubpub::db::inbox_items::{insert_inbox_item, InboxItemKind, NewInboxItem};
+    use serde_json::json;
+
+    let app = common::debug_app().await;
+    let db = &app.state.db;
+    app.state
+        .federation_coalesce_secs
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf", "active")
+        .await;
+    let other_id = app
+        .insert_club("sv-musterdorf", "SV Musterdorf", "active")
+        .await;
+    let club_ap = "http://vereine.example/v/tv-musterdorf";
+    let password = "s3cure!Enough#2027";
+    let mut cookies = Vec::new();
+    for (id, email) in [(club_id, "a@example.org"), (other_id, "b@example.org")] {
+        app.insert_account(Some(id), email, password, false).await;
+        let login = app.login(email, password).await;
+        cookies.push(common::TestApp::session_cookie(&login).unwrap());
+    }
+    let fake = common::fake::start().await;
+    let data = app.federation.to_request_data();
+    let object_id = format!("{}/statuses/1", fake.base_url);
+
+    // The public mention arrives through the receive pipeline, which also
+    // caches its author.
+    let mention = json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{object_id}/activity"),
+        "type": "Create",
+        "actor": fake.actor_id,
+        "object": {
+            "id": object_id,
+            "type": "Note",
+            "content": "<p>Wann ist Training?</p>",
+            "to": ["https://www.w3.org/ns/activitystreams#Public"],
+            "tag": [{ "type": "Mention", "href": club_ap }],
+        },
+    });
+    let response = app
+        .request(common::fake::signed_post(
+            "/inbox",
+            common::DOMAIN,
+            mention.to_string().as_bytes(),
+            &fake.keypair.private_key,
+            &format!("{}#main-key", fake.actor_id),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    clubpub::federation::activities::process_pending(&data)
+        .await
+        .unwrap();
+    let list = common::body_json(app.authed_get("/api/v1/me/inbox", &cookies[0]).await).await;
+    let item = list["items"][0]["id"].as_i64().expect("inbox item");
+
+    // Items that cannot be answered: private, object on a foreign host,
+    // author neither cached nor retrievable.
+    let insert = |n: u32, object: String, author: String, private: bool| async move {
+        insert_inbox_item(
+            db,
+            &NewInboxItem {
+                activity_id: &format!("https://remote.example/activities/{n}"),
+                object_id: &object,
+                actor_id: club_id,
+                kind: InboxItemKind::Mention,
+                remote_actor_id: &author,
+                object_json: "{}",
+                private,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query_scalar::<_, i64>("SELECT MAX(id) FROM inbox_item")
+            .fetch_one(db)
+            .await
+            .unwrap()
+    };
+    let private = insert(2, object_id.clone(), fake.actor_id.clone(), true).await;
+    let foreign_object = insert(
+        3,
+        "https://victim.example/statuses/9".to_owned(),
+        fake.actor_id.clone(),
+        false,
+    )
+    .await;
+    let unreachable = insert(
+        4,
+        format!("{}/statuses/4", fake.base_url),
+        format!("{}/users/nobody", fake.base_url),
+        false,
+    )
+    .await;
+
+    let uri = |id: i64| format!("/api/v1/me/inbox/{id}/reply");
+    let reply = |id: i64, cookie: usize, body: serde_json::Value| {
+        let (app, uri, cookie) = (&app, uri(id), cookies[cookie].clone());
+        async move { app.authed_json(Method::POST, &uri, &cookie, body).await }
+    };
+    let ok_body = || json!({ "content": "Dienstags um 18 Uhr." });
+    let long = "x".repeat(501);
+
+    // --- refused requests
+    let anonymous = app.post_json(&uri(item), ok_body()).await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    for (id, cookie, body, status, code) in [
+        (999_999, 0, ok_body(), 404, "inbox_item_not_found"),
+        (item, 1, ok_body(), 404, "inbox_item_not_found"),
+        (private, 0, ok_body(), 409, "reply_not_allowed"),
+        (foreign_object, 0, ok_body(), 409, "reply_not_allowed"),
+        (unreachable, 0, ok_body(), 409, "reply_not_allowed"),
+        (item, 0, json!({ "content": "" }), 422, "validation_failed"),
+        (
+            item,
+            0,
+            json!({ "content": long }),
+            422,
+            "validation_failed",
+        ),
+        (
+            item,
+            0,
+            json!({ "content": "x", "to": "y" }),
+            400,
+            "unknown_field",
+        ),
+    ] {
+        let response = reply(id, cookie, body).await;
+        assert_eq!(response.status().as_u16(), status, "item {id}: {code}");
+        assert_eq!(common::body_json(response).await["error"], code);
+    }
+    for (status, code) in [("suspended", "club_suspended"), ("pending", "forbidden")] {
+        let set = "UPDATE actor SET status = ? WHERE id = ?";
+        sqlx::query(set)
+            .bind(status)
+            .bind(club_id)
+            .execute(db)
+            .await
+            .unwrap();
+        let response = reply(item, 0, ok_body()).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{status}");
+        assert_eq!(common::body_json(response).await["error"], code);
+        sqlx::query(set)
+            .bind("active")
+            .bind(club_id)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+    assert_eq!(count_rows(db, "note").await, 0, "nothing stored");
+    assert_eq!(count_rows(db, "delivery_job").await, 0, "nothing sent");
+
+    // --- happy path; the author cache was purged meanwhile and is refetched
+    sqlx::query("DELETE FROM remote_actor")
+        .execute(db)
+        .await
+        .unwrap();
+    let response = reply(item, 0, ok_body()).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let location = response.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let note = common::body_json(response).await;
+    let uuid = note["uuid"].as_str().unwrap().to_owned();
+    assert_eq!(location, format!("/api/v1/me/notes/{uuid}"));
+    assert_eq!(note["in_reply_to_id"], object_id);
+    assert_eq!(note["content"], "Dienstags um 18 Uhr.");
+
+    // --- delivered to the author's server, signed
+    let deliver = |n: usize| {
+        let (app, fake, data) = (&app, &fake, &data);
+        async move {
+            clubpub::delivery::worker::process_due_jobs(data)
+                .await
+                .unwrap();
+            for _ in 0..100 {
+                if fake.received_count() >= n {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            let received = fake.received.lock().unwrap().clone();
+            assert_eq!(received.len(), n, "one request per activity");
+            let last = received.last().unwrap();
+            assert_eq!(last.uri, "/inbox", "shared inbox");
+            assert!(last.headers.contains_key("signature"));
+            let _ = app;
+            serde_json::from_slice::<serde_json::Value>(&last.body).unwrap()
+        }
+    };
+    let create = deliver(1).await;
+    assert_eq!(create["type"], "Create");
+    assert_eq!(create["actor"], club_ap);
+    let followers = format!("{club_ap}/followers");
+    assert_eq!(create["cc"], json!([followers, fake.actor_id]));
+    let object = &create["object"];
+    assert_eq!(object["type"], "Note");
+    assert_eq!(object["inReplyTo"], object_id);
+    assert_eq!(object["cc"], json!([followers, fake.actor_id]));
+    assert_eq!(
+        object["tag"],
+        json!([{ "type": "Mention", "href": fake.actor_id, "name": "@alice@localhost" }])
+    );
+
+    // --- an own note, in the outbox and at its AS2 id; not a public
+    // announcement
+    let own = common::body_json(app.authed_get("/api/v1/me/notes", &cookies[0]).await).await;
+    assert_eq!(own["items"][0]["uuid"], uuid);
+    assert_eq!(own["items"][0]["in_reply_to_id"], object_id);
+    let outbox = common::body_json(app.get("/v/tv-musterdorf/outbox?page=1").await).await;
+    assert_eq!(outbox["orderedItems"][0]["object"], *object);
+    assert_eq!(outbox["orderedItems"][0]["cc"], create["cc"]);
+    let single = common::body_json(app.get(&format!("/api/v1/notes/{uuid}")).await).await;
+    assert_eq!(single["in_reply_to_id"], object_id);
+    let public = common::body_json(app.get("/api/v1/clubs/tv-musterdorf/notes").await).await;
+    assert_eq!(public["total"], 0);
+    let rss = common::body_string(app.get("/v/tv-musterdorf.rss").await).await;
+    assert!(!rss.contains("Dienstags"), "{rss}");
+
+    // --- the retention job keeps the author while the reply is live
+    sqlx::query("UPDATE remote_actor SET last_used_at = '2000-01-01T00:00:00Z'")
+        .execute(db)
+        .await
+        .unwrap();
+    clubpub::db::retention::cleanup(db).await.unwrap();
+    assert_eq!(count_rows(db, "remote_actor").await, 1);
+
+    // --- edit and delete reach the author too
+    let note_uri = format!("/api/v1/me/notes/{uuid}");
+    let edited = app
+        .authed_json(
+            Method::PATCH,
+            &note_uri,
+            &cookies[0],
+            json!({ "content": "Mittwochs." }),
+        )
+        .await;
+    assert_eq!(edited.status(), StatusCode::OK);
+    clubpub::domain::events::process_due_federation(&data)
+        .await
+        .unwrap();
+    let update = deliver(2).await;
+    assert_eq!(update["type"], "Update");
+    assert_eq!(update["object"]["inReplyTo"], object_id);
+    assert_eq!(update["cc"], create["cc"]);
+    let deleted = app
+        .authed_json(Method::DELETE, &note_uri, &cookies[0], json!({}))
+        .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    let delete = deliver(3).await;
+    assert_eq!(delete["type"], "Delete");
+    assert_eq!(delete["cc"], create["cc"]);
+    let personal: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM note WHERE reply_to_actor_id IS NOT NULL OR reply_to_handle IS NOT NULL",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(personal, 0, "author data cleared with the reply (§5.13.2)");
+
+    // --- a follower on the same server gets one delivery, not two; deleting
+    // the club reaches the author
+    clubpub::db::queue::upsert_follower(
+        db,
+        club_id,
+        &fake.actor_id,
+        Some(&fake.inbox_url),
+        Some(&fake.shared_inbox_url),
+        &format!("{}/follows/1", fake.base_url),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reply(item, 0, ok_body()).await.status(),
+        StatusCode::CREATED
+    );
+    deliver(4).await;
+    sqlx::query("DELETE FROM follower")
+        .execute(db)
+        .await
+        .unwrap();
+    clubpub::domain::moderation::delete_club(&data, "tv-musterdorf", None)
+        .await
+        .unwrap();
+    let group = deliver(5).await;
+    assert_eq!(group["type"], "Delete");
+    assert_eq!(group["object"]["formerType"], "Group");
 }

@@ -73,6 +73,7 @@ fn map_domain(err: DomainError) -> ApiError {
     match err {
         DomainError::Validation { field, code } => ApiError::validation(field, code),
         DomainError::InvalidState => ApiError::InvalidState,
+        DomainError::ReplyNotAllowed => ApiError::ReplyNotAllowed,
         DomainError::NotFound => ApiError::NotFound,
         DomainError::Gone => ApiError::Gone,
         DomainError::Forbidden => ApiError::Forbidden,

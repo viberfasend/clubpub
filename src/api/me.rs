@@ -21,7 +21,7 @@ use crate::db::models::{Actor, Event, Note};
 use crate::domain::club::{update_club_profile, AddressPatch, ClubPatch, LocationPatch};
 use crate::domain::error::DomainError;
 use crate::domain::events::{cancel_event, create_event, delete_event, update_event, EventInput};
-use crate::domain::notes::{create_note, delete_note, update_note};
+use crate::domain::notes::{create_note, delete_note, reply_to_inbox_item, update_note};
 use crate::federation::FedData;
 use axum::body::Body;
 use axum::extract::{Path, Query};
@@ -50,6 +50,7 @@ fn map_domain(err: DomainError, club: &Actor) -> ApiError {
             fields
         }),
         DomainError::InvalidState => ApiError::InvalidState,
+        DomainError::ReplyNotAllowed => ApiError::ReplyNotAllowed,
         DomainError::NotFound => ApiError::NotFound,
         DomainError::Gone => ApiError::Gone,
         DomainError::Forbidden => {
@@ -226,6 +227,9 @@ pub struct NoteOwn {
     pub sequence: i64,
     pub likes_count: i64,
     pub announces_count: i64,
+    /// The remote object this note answers; only for replies to inbox items.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_reply_to_id: Option<String>,
 }
 
 /// Builds `NoteOwn` (§5.10.5).
@@ -245,6 +249,7 @@ pub fn note_own(note: &Note, club: &Actor, data: &FedData) -> NoteOwn {
         sequence: note.sequence,
         likes_count: public.likes_count,
         announces_count: public.announces_count,
+        in_reply_to_id: public.in_reply_to_id,
     }
 }
 
@@ -809,13 +814,19 @@ pub async fn create_me_note(
     let note = create_note(&data, &club, &input.content)
         .await
         .map_err(|err| map_domain(err, &club))?;
-    let body = note_own(&note, &club, &data);
-    let mut response = (StatusCode::CREATED, Json(body)).into_response();
+    Ok(note_created(&note, &club, &data))
+}
+
+/// `201` with `NoteOwn` and the `Location` of the new note.
+///
+/// Spec: §5.10.5
+fn note_created(note: &Note, club: &Actor, data: &FedData) -> Response {
+    let mut response = (StatusCode::CREATED, Json(note_own(note, club, data))).into_response();
     let location = format!("/api/v1/me/notes/{}", note.uuid);
     if let Ok(value) = axum::http::HeaderValue::from_str(&location) {
         response.headers_mut().insert(header::LOCATION, value);
     }
-    Ok(response)
+    response
 }
 
 /// Body of `PATCH /api/v1/me/notes/{uuid}`: `NoteInput` with an optional
@@ -927,15 +938,6 @@ pub struct InboxItemJson {
     pub in_reply_to: Option<InReplyTo>,
 }
 
-/// The `@user@host` handle of a remote actor (§5.10.5).
-///
-/// Spec: §5.10.5 Inbox item (`author.handle?`)
-fn remote_handle(row: &crate::db::models::RemoteActor) -> Option<String> {
-    let username = row.preferred_username.as_deref()?;
-    let host = url::Url::parse(&row.id).ok()?.host_str()?.to_owned();
-    Some(format!("@{username}@{host}"))
-}
-
 /// Resolves the own object a remote Note replied to (§5.10.5
 /// `in_reply_to?`): `{type, uuid, name?}`, only for live objects of the
 /// item's club (the routing of §5.5.2 guarantees the club, the liveness
@@ -1000,7 +1002,7 @@ pub async fn inbox_item_json(
     let author = match remote {
         Some(row) => {
             let name = row.name.clone();
-            let handle = remote_handle(&row);
+            let handle = crate::federation::remote_actor::remote_handle(&row);
             InboxAuthor {
                 id: row.id.clone(),
                 name,
@@ -1175,6 +1177,41 @@ pub async fn delete_me_inbox_item(
         .await
         .map_err(|_| ApiError::Internal)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/v1/me/inbox/{id}/reply` – answers a public inbox item with a
+/// federated note: `201` with `NoteOwn` and a `Location` header. A suspended
+/// club is read-only (`403 club_suspended`).
+///
+/// Spec: §5.10.3, §5.10.5, §5.5.2 (replying to an item), §5.8 AC-40
+#[utoipa::path(
+    post,
+    path = "/api/v1/me/inbox/{id}/reply",
+    params(("id" = i64, Path)),
+    request_body = NoteInput,
+    responses((status = 201, body = NoteOwn), (status = 401, description = "unauthenticated", body = serde_json::Value), (status = 403, description = "forbidden / club_suspended", body = serde_json::Value), (status = 404, description = "inbox_item_not_found (also other clubs' items)", body = serde_json::Value), (status = 409, description = "reply_not_allowed (private item, or the author cannot be reached)", body = serde_json::Value), (status = 422, description = "validation", body = serde_json::Value))
+)]
+pub async fn reply_me_inbox_item(
+    session: Session,
+    data: FedData,
+    Path(id): Path<i64>,
+    req: Request<Body>,
+) -> ApiResult<Response> {
+    let club = own_club(&data, &session).await?;
+    if club.status == "suspended" {
+        return Err(ApiError::ClubSuspended); // read-only (§5.10.3)
+    }
+    let input: NoteInput = parse_json(req).await?;
+    let item = own_inbox_item(&data, &club, id)
+        .await
+        .map_err(|err| match err {
+            ApiError::NotFound => ApiError::InboxItemNotFound,
+            other => other,
+        })?;
+    let note = reply_to_inbox_item(&data, &club, &item, &input.content)
+        .await
+        .map_err(|err| map_domain(err, &club))?;
+    Ok(note_created(&note, &club, &data))
 }
 
 /// `PUT /api/v1/me/password` body (§5.10.5): `current`, `new`.
