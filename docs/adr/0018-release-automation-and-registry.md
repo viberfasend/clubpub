@@ -1,6 +1,6 @@
 # 0018 – Conventional Commits, release automation with release-plz, no registry publishing yet
 
-- Status: Accepted; the release App (tag creation by release-plz) is superseded by [ADR 0021](0021-release-image-from-release-binaries.md) – admins tag by hand; the push trigger is replaced by a manual start ([ADR 0023](0023-release-pr-on-demand.md))
+- Status: Accepted; the release App (tag creation by release-plz) is superseded by [ADR 0021](0021-release-image-from-release-binaries.md) – admins tag by hand; the push trigger is replaced by a manual start ([ADR 0023](0023-release-pr-on-demand.md)); hand tagging and tag-triggered releases are superseded by [ADR 0025](0025-merging-the-release-pr-releases.md)
 - Date: 2026-12-13
 - Spec: §5.7.5
 

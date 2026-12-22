@@ -2,5 +2,5 @@
 self-hosted-runner:
   labels:
     # Blacksmith (https://docs.blacksmith.sh/blacksmith-runners/overview),
-    # used only for pushes to main and release tags.
+    # used only for pushes to main (CI and releases).
     - blacksmith-*

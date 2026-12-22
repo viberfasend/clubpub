@@ -5,9 +5,9 @@
 # (ADR 0023); it opens or updates one release PR ("chore: release vX.Y.Z")
 # with the next version in Cargo.toml/Cargo.lock and a new CHANGELOG.md
 # section, both derived from the Conventional Commit titles since the last
-# tag. An admin merges that PR and pushes the tag `vX.Y.Z` by hand, which
-# starts `.github/workflows/release.yml` (binaries, GitHub Release,
-# container image). release-plz never creates tags here (ADR 0021).
+# tag. Merging that PR starts `.github/workflows/release.yml` (binaries,
+# container image, GitHub Release), which also creates the tag `vX.Y.Z`
+# after an owner's approval (ADR 0025). release-plz never creates tags here.
 
 [workspace]
 # Versions come from git tags `v*`, not from a cargo registry. Nothing is
@@ -17,8 +17,8 @@
 # `publish = false` removed from Cargo.toml.
 git_only = true
 git_tag_name = "v{{ version }}"
-# release.yml creates the GitHub Release with the binaries; the admin
-# creates the tag (`release-plz release` is not run).
+# release.yml creates the GitHub Release with the binaries, and with it the
+# tag (`release-plz release` is not run).
 git_release_enable = false
 # Kept for a local `release-plz release`: only after a release PR.
 release_always = false

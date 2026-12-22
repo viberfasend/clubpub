@@ -1,8 +1,9 @@
 # Pull request and main-branch checks. Safe for pull requests from forks:
 # `pull_request` (not `pull_request_target`) runs fork code with a read-only
-# token and no secrets. The job names rustfmt / clippy / test /
-# "licences and advisories" are required status checks in the `protect-main`
-# ruleset: do not rename them without updating the ruleset.
+# token and no secrets. The job name `CI passed` (last job) is meant to be
+# the required status check in the `protect-main` ruleset: do not rename it.
+# It needs every other job here; add new jobs to its `needs`. No `paths`
+# filter on `pull_request`: the check must report on every pull request.
 # How to run every check locally: CONTRIBUTING.md, "What CI checks".
 #
 # Runners: everything triggered by `pull_request` (including forks) runs on
@@ -134,3 +135,21 @@ jobs:
       - name: No hidden or deceptive Unicode characters (Trojan Source)
         # Scans every tracked file, which includes everything the PR changes.
         run: python3 scripts/check-hidden-chars.py
+
+  # The one check the ruleset requires, identical in all viberfasend repos.
+  # A skipped job is fine; a failed or cancelled one is not.
+  ci-passed:
+    name: CI passed
+    if: ${{ always() }}
+    needs: [fmt, clippy, test, msrv, deny, hygiene]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: No job failed or was cancelled
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS"
+          [ "$FAILED" = "false" ]

@@ -66,13 +66,15 @@ that trip agents up:
   Conventional Commit titles of squash-merged PRs, but only when a
   maintainer runs the workflow `Release PR` by hand (ADR 0023). Do not start
   it unless the maintainer asks.
-- After the release PR is merged, an admin pushes an annotated `vX.Y.Z` tag (signing is optional, spec §5.7.5).
-  `release.yml` builds static musl binaries (x86_64, aarch64), then the job
-  **"GitHub Release and container image" waits** for an admin to approve the
-  `release` environment ("deployment protection rules", *Review deployments*
-  in the run). A run in state `waiting` is normal, not an error. Agents must
-  not approve it unless the maintainer asks explicitly: approving publishes
-  the release and the image, and tags cannot be moved.
+- **Merging the release PR releases** (ADR 0025); nobody pushes a tag. Agents
+  must not merge it unless the maintainer asks. `release.yml` builds static
+  musl binaries (x86_64, aarch64), then the job **"GitHub Release and
+  container image" waits** for an owner to approve the `release` environment
+  ("deployment protection rules", *Review deployments* in the run). A run in
+  state `waiting` is normal, not an error. Agents must not approve it unless
+  the maintainer asks explicitly: approving publishes the release and the
+  image and creates the tag, which cannot be moved. A failed release is
+  retried as described in `docs/maintainers/releasing.md`.
 - The image is `ghcr.io/viberfasend/clubpub:X.Y.Z` (also `X.Y` and
   `latest`), multi-arch (`linux/amd64`, `linux/arm64`). It is assembled from
   the release binaries by `Dockerfile.release`; nothing is compiled in it.

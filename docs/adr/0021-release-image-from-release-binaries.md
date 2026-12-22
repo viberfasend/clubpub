@@ -1,6 +1,6 @@
 # 0021 – Release image from the release binaries, admin-only publishing, no release App
 
-- Status: Accepted
+- Status: Accepted; tagging by the admin, the tag trigger and the tag-only environment are superseded by [ADR 0025](0025-merging-the-release-pr-releases.md)
 - Date: 2026-12-18
 - Spec: §5.7.5
 - Relates to: 0018 (release automation; its release App is replaced here)
