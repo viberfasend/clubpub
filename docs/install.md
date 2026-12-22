@@ -30,43 +30,90 @@ cd /opt/clubpub
 git clone https://github.com/viberfasend/clubpub.git .
 cd deploy
 cp .env.example .env
-# set CLUBPUB_DOMAIN=vereine.example in .env, and pin the release image:
-# CLUBPUB_VERSION=0.1.0 (ghcr.io/viberfasend/clubpub, built by CI – nothing
-# is compiled on the server)
+# in .env: set CLUBPUB_DOMAIN to your domain and CLUBPUB_VERSION to the newest
+# release (https://github.com/viberfasend/clubpub/releases, without the "v").
+# The image ghcr.io/viberfasend/clubpub is built by CI – nothing is compiled
+# on the server.
 cp config.example.toml config.toml
-# edit config.toml: domain, admin_email, data_dir = "/data" (already), and the
-# [legal] operator data; copy the terms template into the data volume:
+# edit config.toml: domain (permanent – it cannot be changed later),
+# admin_email and the [legal] operator data; data_dir = "/data" stays.
+# Terms of use, mounted into the container as /data/terms.md:
 cp ../docs/terms.example.md terms.md   # review/adapt it (legal review, Q-06)
 ```
 
-## 4. Web UI (1 min)
+## 4. Web UI (3 min, optional)
 
-The backend serves no HTML (ADR 0009). The reference UI
-([`viberfasend/clubpub-web`](https://github.com/viberfasend/clubpub-web)) is
-a Node server, not a folder of files (spec Q-05); it does not ship a
-container image yet, so this Compose stack does not start it. For a quick
-start you can leave `deploy/web/` empty – the API and feeds still work.
-Caddy serves any static UI you put into `deploy/web/`.
+The backend serves no HTML (ADR 0009). You can leave `deploy/web/` empty – the
+API, the feeds and federation still work – or put any static UI there, which
+Caddy serves.
 
-To run the reference UI next to the stack, start it as described in its
-README with `PUBLIC_ORIGIN=https://$CLUBPUB_DOMAIN` (equal to `[web]
-base_url`) and `BACKEND_URL` pointing at the backend, and replace the last
-`handle` block of `deploy/Caddyfile` with `handle { reverse_proxy <ui-host>:4321 }`
-(spec §5.7.4).
+The reference UI ([`viberfasend/clubpub-web`](https://github.com/viberfasend/clubpub-web),
+German) is a Node server with its own container image
+`ghcr.io/viberfasend/clubpub-web:<full commit sha>` (`linux/amd64` only). Pin
+the commit, not `:main`. To run it in this Compose stack:
 
-`[limits] trusted_proxies` takes exact IP addresses, no CIDR ranges, and must
-list both Caddy and the UI server; otherwise all visitors share one rate-limit
-bucket or `X-Forwarded-For` is ignored (§5.12). Container IPs are assigned
-dynamically, so pin them: give Caddy and the UI a fixed `ipv4_address` on a
-network you define in `compose.yml`, or run both with `network_mode: host`
-and keep the defaults `127.0.0.1` and `::1`.
+1. Create `deploy/compose.override.yml` (Compose reads it automatically):
+
+   ```yaml
+   services:
+     caddy:
+       networks:
+         default:
+           ipv4_address: 172.30.0.250
+     web:
+       image: ghcr.io/viberfasend/clubpub-web:<full commit sha>
+       restart: unless-stopped
+       environment:
+         HOST: 0.0.0.0        # only inside the Compose network; no `ports`
+         PUBLIC_ORIGIN: https://vereine.example   # exactly https://{domain}
+         BACKEND_URL: http://backend:8080
+         SOURCE_URL: https://github.com/viberfasend/clubpub-web
+       networks:
+         default:
+           ipv4_address: 172.30.0.251
+
+   networks:
+     default:
+       ipam:
+         config:
+           - subnet: 172.30.0.0/24
+             ip_range: 172.30.0.0/25   # dynamic addresses stay below the fixed ones
+   ```
+
+2. In `deploy/Caddyfile`, replace the last `handle` block with
+
+   ```
+   handle {
+   	reverse_proxy web:4321
+   }
+   ```
+
+3. In `config.toml`, let the backend's links match the UI's routes: use the
+   German `[web]` block that is commented in `deploy/config.example.toml`.
+
+`PUBLIC_ORIGIN` must equal the public origin exactly, otherwise every form
+answers `403`. More about the UI, also with nginx or host networking, is in its
+[`docs/deploy.md`](https://github.com/viberfasend/clubpub-web/blob/main/docs/deploy.md).
+
+**Trusted proxies:** `[limits] trusted_proxies` takes exact IP addresses, no
+CIDR ranges, and must list Caddy and the UI server; otherwise all visitors
+share one rate-limit bucket (§5.12). With the fixed addresses above:
+
+```toml
+[limits]
+trusted_proxies = ["172.30.0.250", "172.30.0.251"]
+```
+
+Without the reference UI you still need Caddy's part: its fixed address, the
+`networks` block and `trusted_proxies = ["172.30.0.250"]`. The default
+(`127.0.0.1` and `::1`) only fits when everything runs on the host network.
 
 ## 5. Start (2 min)
 
 ```sh
 cd /opt/clubpub/deploy
 docker compose up -d
-curl https://"$CLUBPUB_DOMAIN"/healthz    # → ok
+curl https://vereine.example/healthz    # your domain; → ok
 ```
 
 Caddy gets the TLS certificate automatically on the first request.
@@ -86,14 +133,25 @@ docker compose exec backend /clubpub club create tv-musterdorf \
 ## 6a. Email setup (optional, recommended for production)
 
 Without `[smtp]` in `config.toml`, mails (password reset, email
-verification, moderation notices) are stored in the database as
-`pending_mail` and shown to the admin via `GET /api/v1/admin/mail` – users
-cannot recover their accounts self-service. To send real mails, add an
+verification, moderation notices) are stored in the database table
+`pending_mail` and nobody receives them – users cannot recover their accounts
+self-service. An admin view (`GET /api/v1/admin/mail`) is planned but not built
+yet ([#30](https://github.com/viberfasend/clubpub/issues/30)). Until then, create
+a reset link with
+`docker compose exec backend /clubpub admin reset-password <email>`, or read the table on the server (needs the `sqlite3` package):
+
+```sh
+# prints password-reset and verification links: treat the output as secret
+sudo sqlite3 "$(docker volume inspect clubpub_data -f '{{.Mountpoint}}')/clubpub.sqlite" \
+    'SELECT created_at, to_address, subject, body FROM pending_mail ORDER BY id'
+```
+
+To send real mails, add an
 `[smtp]` section to `config.toml` and test it:
 
 ```sh
 # edit config.toml: add [smtp] host/port/security/username/password/from
-docker compose up -d   # restart with the new config
+docker compose restart backend   # `up -d` does not notice a changed config.toml
 docker compose exec backend /clubpub mail test you@example.org
 ```
 
@@ -128,7 +186,7 @@ feed_source = "/verwaltung/feeds/{id}"
 feed_review = "/verwaltung/feeds/eintraege"
 ```
 
-Restart the backend after the change. What clubs can do then (via the API,
+Restart the backend after the change (`docker compose restart backend`). What clubs can do then (via the API,
 §5.15.6 – the reference web UI consumes these routes):
 
 - create a feed source (HTTPS URL, mapping, interval), preview up to
@@ -151,12 +209,13 @@ is refused at startup.
 ## 7. Backups
 
 `clubpub backup` writes a consistent snapshot (`VACUUM INTO`, mode 0600 in
-`data/backups/`, pruned by `[backup] keep_daily`/`keep_weekly`). Schedule it
+`/data/backups` in the data volume, pruned by `[backup] keep_daily`/`keep_weekly`). Schedule it
 daily and copy the backups off-site, encrypted (they contain the private
 keys, §5.7.5):
 
 ```sh
-sudo cp deploy/clubpub-backup.{service,timer} /etc/systemd/system/
+cd /opt/clubpub
+sudo cp deploy/clubpub-backup.service deploy/clubpub-backup.timer /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now clubpub-backup.timer
 # Optional off-site copy (restic, encrypted): set RESTIC_REPOSITORY and
 # RESTIC_PASSWORD in /opt/clubpub/deploy/.env and see deploy/backup.sh.
@@ -169,7 +228,8 @@ re-send failed ones.
 
 ## 8. Upgrades
 
-Migrations are forward-only. Pull the new image and restart – if migrations
+Read the release notes first: they name migrations, new configuration keys and
+breaking changes. Migrations are forward-only. Pull the new image and restart – if migrations
 are pending, the backend first writes `backups/pre-migrate-{last}-{timestamp}.sqlite`
 (§5.7.5):
 
@@ -177,7 +237,11 @@ are pending, the backend first writes `backups/pre-migrate-{last}-{timestamp}.sq
 cd /opt/clubpub && git pull && cd deploy
 # set CLUBPUB_VERSION in .env to the new release (see its release notes)
 docker compose pull && docker compose up -d
+docker compose restart backend caddy   # if config.toml or Caddyfile changed
+curl https://vereine.example/healthz   # → ok
 ```
+
+Update the backend before the web UI: a newer UI can need a newer backend.
 
 Downgrades are not supported; rolling back means restoring the pre-migration
 backup with the old binary.
@@ -212,7 +276,7 @@ ReadWritePaths=/var/lib/clubpub
 WantedBy=multi-user.target
 ```
 
-Reference UI: install Node 22+, build `viberfasend/clubpub-web` (`npm ci &&
+Reference UI: install Node.js (version: `engines` in its `package.json`), build `viberfasend/clubpub-web` (`npm ci &&
 npm run build`) and run `node dist/server/entry.mjs` as its own systemd
 service on `127.0.0.1:4321` with `PUBLIC_ORIGIN=https://DOMAIN`,
 `BACKEND_URL=http://127.0.0.1:8080` (the backend's `listen`) and `SOURCE_URL` (the AGPL source link);

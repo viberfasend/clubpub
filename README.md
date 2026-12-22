@@ -15,7 +15,7 @@ English and German are built in; the Saarland pilot runs in German.
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 ![Status: pilot in development](https://img.shields.io/badge/status-pilot%20in%20development-orange)
 
-![ClubPub demo: map of the Saarland with clubs and the next events](docs/images/demo-start.jpg)
+![Start page of the reference web UI: map of the Saarland with the demo clubs, and the event search](docs/images/ui-start.jpg)
 
 ## Why
 
@@ -34,7 +34,7 @@ reach people wherever they already are:
 - **Privacy first:** no tracking, no third-party scripts, no cookies for
   visitors, data stays on one server in the region.
 
-![An event page next to a preview of how it looks in a Mastodon timeline](docs/images/demo-event.jpg)
+![Event page of the reference web UI: date, place and the form to open the event in the Fediverse](docs/images/ui-event.jpg)
 
 ## How it works
 
@@ -51,7 +51,9 @@ flowchart LR
 ClubPub is a **backend**: a single program that speaks
 [ActivityPub](https://www.w3.org/TR/activitypub/) with other servers, serves
 feeds, and offers a JSON API for a web interface. Any web interface can sit in
-front of it; the reference web UI lives in its own repository (ADR 0009).
+front of it; the reference web UI in the screenshots lives in its own
+repository, [`viberfasend/clubpub-web`](https://github.com/viberfasend/clubpub-web)
+([ADR 0009](docs/adr/0009-headless-backend-separate-web-ui.md)).
 
 ## Try it locally
 
@@ -75,6 +77,9 @@ curl -s http://127.0.0.1:8080/api/v1/events
 curl -s http://127.0.0.1:8080/events.ics
 ```
 
+To see it in a browser, run the reference web UI against this backend (see its
+README).
+
 Federation with Mastodon or Mobilizon needs a public domain with TLS. To run
 ClubPub on a public server, see [`docs/install.md`](docs/install.md).
 
@@ -96,11 +101,15 @@ yet.
 | Region- and language-neutral core (locales `en`, `de`) | ✅ done |
 | JSON API (`/api/v1`), club login, CSRF, data export | ✅ done |
 | Inbound RSS/Atom import with review and durable publishing | ✅ done – deterministic import available ([spec §5.15](docs/spec.md#515-inbound-feed-import-f-11)); AI-assisted classification is not available (legal review open, §5.15.8) |
-| CLI (`serve`/`healthcheck`/`backup`/`admin`/`club`/`domain-block`), moderation, audit log | ✅ done |
+| CLI (`serve`/`healthcheck`/`backup`/`admin`/`club`/`domain-block`/`mail test`) | ✅ done |
 | `[legal]`/terms, backups, retention, graceful shutdown | ✅ done |
 | Container image, releases, production `deploy/` files, [install guide](docs/install.md) | ✅ done |
-| Reference web UI (separate project) | ⏳ next |
-| Self-registration, moderation tools, reply inbox | after the pilot |
+| Self-registration with approval, email, password reset ([email guide](docs/email.md)) | ✅ done |
+| Inbox for replies and mentions, likes and boosts counted (API) | ✅ done |
+| Moderation via admin API and CLI: approve, suspend, delete, domain blocks, audit log | ✅ done |
+| Reference web UI ([separate project](https://github.com/viberfasend/clubpub-web)) | ✅ done for the pilot; the inbox view is open |
+| Interoperability run against real Mastodon and Mobilizon servers | ⏳ next ([#17](https://github.com/viberfasend/clubpub/issues/17)) |
+| Report form and incoming `Flag` ([#29](https://github.com/viberfasend/clubpub/issues/29)), admin view of unsent mails ([#30](https://github.com/viberfasend/clubpub/issues/30)) | after the pilot |
 
 The detailed task list is in [`docs/tasks.md`](docs/tasks.md); every
 acceptance criterion has a test in [`tests/acceptance.rs`](tests/acceptance.rs).
@@ -113,8 +122,10 @@ acceptance criterion has a test in [`tests/acceptance.rs`](tests/acceptance.rs).
 | [`docs/adr/`](docs/adr/) | Architecture decisions and why they were made |
 | [`docs/tasks.md`](docs/tasks.md) | What is done and what is next |
 | [`docs/install.md`](docs/install.md) | Install on a fresh server in under 15 minutes (AC-10) |
+| [`docs/email.md`](docs/email.md) | Set up outgoing mail (SMTP, DNS records) |
 | [`docs/README.md`](docs/README.md) | Guide to the documentation |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to contribute: claim an issue, pull requests, DCO |
+| [`AGENTS.md`](AGENTS.md), [`CLAUDE.md`](CLAUDE.md) | Project knowledge and working rules for coding agents |
 | [`SUPPORT.md`](SUPPORT.md) | Where to ask questions |
 | [`GOVERNANCE.md`](GOVERNANCE.md), [`MAINTAINERS.md`](MAINTAINERS.md) | Who decides and how |
 | [`SECURITY.md`](SECURITY.md) | How to report a vulnerability |
@@ -132,15 +143,7 @@ acceptance criterion has a test in [`tests/acceptance.rs`](tests/acceptance.rs).
 
 ## Development
 
-Requirement: current stable Rust (`rustup`).
-
-```sh
-cp config.example.toml config.toml   # set debug = true for local development
-cargo run -- config.toml
-curl http://127.0.0.1:8080/healthz
-```
-
-Before every commit:
+Set up a local instance as in [Try it locally](#try-it-locally). Before every commit:
 
 ```sh
 cargo fmt --all

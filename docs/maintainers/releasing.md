@@ -7,23 +7,23 @@ Contributors only need the PR title rules in
 ## Overview
 
 ```text
-PR "feat(api): …"  --squash-->  main
-                                  |
-            admin: Run workflow "Release PR" (release-plz.yml, by hand)
-                                  |
-                                  v
-                       release PR "chore: release v0.2.0"
-                                                              (+ CI started on it)
-                                                                  |
-                                          admin completes CHANGELOG, merges
-                                                                  |
-                                     admin: git tag -a v0.2.0 -m v0.2.0 && git push origin v0.2.0
-                                                                  |
-                         release.yml: musl binaries (Blacksmith, native x86_64 + arm64)
-                                                                  |
-                              admin approves the `release` environment in the run
-                                                                  |
-                     image ghcr.io/viberfasend/clubpub:0.2.0 (from the binaries), GitHub Release
+PRs, squash-merged into main (title: "feat(api): …")
+  |
+  |  admin runs the workflow "Release PR" (release-plz.yml, by hand)
+  v
+release PR "chore: release vX.Y.Z" (+ CI started on it)
+  |
+  |  admin completes the CHANGELOG section and merges
+  v
+main
+  |
+  |  admin: git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z
+  v
+release.yml: static musl binaries (native x86_64 + arm64)
+  |
+  |  admin approves the `release` environment in the run
+  v
+image ghcr.io/viberfasend/clubpub:X.Y.Z (from the binaries) and GitHub Release
 ```
 
 Only repository admins can release: only they may create `v*` tags, and the
@@ -85,32 +85,7 @@ release secret (ADR 0021).
    writer could otherwise push images to GHCR from a branch workflow
    (ADR 0021).
 
-## First release: v0.1.0 by hand
-
-The history before 0.1.0 is summarised by hand in `CHANGELOG.md` under
-`## [Unreleased]`; a generated section would list every commit since the
-start. So the first tag is made by hand, and the release PR job waits for it.
-
-1. Open a PR `chore: release v0.1.0` that only inserts
-   `## [0.1.0] - YYYY-MM-DD` (release date) directly below `## [Unreleased]`,
-   leaving `## [Unreleased]` empty. `Cargo.toml` already says `0.1.0`.
-   Merge it.
-2. As a repository admin, tag the squash commit and push the tag:
-
-   ```sh
-   git fetch origin
-   git log -1 origin/main            # the "chore: release v0.1.0" commit
-   git tag -a v0.1.0 -m "v0.1.0" origin/main
-   git push origin v0.1.0
-   ```
-
-3. `release.yml` builds the binaries; approve the `release` environment in
-   the run (Actions → the run → *Review deployments*). It then pushes the
-   image and creates the GitHub Release (notes = the `## [0.1.0]` section).
-   Later releases start with the workflow `Release PR` (below); it never
-   runs on its own.
-
-## Regular releases
+## Making a release
 
 1. When a release is due, start the workflow by hand (ADR 0023):
 
@@ -135,15 +110,15 @@ start. So the first tag is made by hand, and the release PR job waits for it.
    - breaking API changes (`/api/v1`).
 
    Use `### Database migrations`, `### Configuration` and the generated
-   `### Changed` as in the 0.1.0 section; the PR descriptions of the merged
+   `### Changed` as in the 0.2.0 section; the PR descriptions of the merged
    PRs say what operators must do. Reword generated lines where helpful.
    Do this last: if `main` gets new commits after your edit and you run the
-   workflow again, release-plz closes the edited PR (it never overwrites someone else's commits) and
-   opens a new one; copy your edit over.
+   workflow again, release-plz closes the edited PR (it never overwrites
+   someone else's commits) and opens a new one; copy your edit over.
 3. **Check the version.** Below 1.0: `!` (breaking) → `0.(x+1).0`, everything
    else → patch. If a breaking change was merged without `!`, change the
    version in `Cargo.toml` and the heading in the release PR by hand (or run
-   `release-plz set-version clubpub@0.3.0` locally and push).
+   `release-plz set-version clubpub@X.Y.0` locally and push).
 4. **Merge** the release PR (squash, title stays `chore: release vX.Y.Z`).
    Nothing is released yet.
 5. **Tag** the merge commit as an admin and push the tag:
@@ -167,17 +142,16 @@ start. So the first tag is made by hand, and the release PR job waits for it.
 7. Run the manual interoperability protocol (§5.8.1) against the staging
    instance for the release.
 
-Not every merge needs a release: the release PR can stay open and collect
-changes. Commits of type `docs`, `test`, `build`, `ci` and `chore` do not
+Not every merge needs a release. Commits of type `docs`, `test`, `build`, `ci` and `chore` do not
 appear in the changelog but still count for a patch release.
 
 ## Using a release image
 
 ```sh
-docker pull ghcr.io/viberfasend/clubpub:0.1.0      # exact version (recommended)
-docker pull ghcr.io/viberfasend/clubpub:0.1        # newest patch of 0.1
-gh attestation verify oci://ghcr.io/viberfasend/clubpub:0.1.0 \
-  --repo viberfasend/clubpub --source-ref refs/tags/v0.1.0
+docker pull ghcr.io/viberfasend/clubpub:X.Y.Z      # exact version (recommended)
+docker pull ghcr.io/viberfasend/clubpub:X.Y        # newest patch of X.Y
+gh attestation verify oci://ghcr.io/viberfasend/clubpub:X.Y.Z \
+  --repo viberfasend/clubpub --source-ref refs/tags/vX.Y.Z
 gh attestation verify clubpub-x86_64 --repo viberfasend/clubpub
 ```
 
@@ -187,9 +161,9 @@ upgrade.
 
 ## If something goes wrong
 
-- **No release PR appears:** check the run of `Release PR`. A notice "No
-  tag v* yet" means the first release was not tagged yet; "not permitted to
-  create or approve pull requests" means setup step 1 is missing.
+- **No release PR appears:** check the run of `Release PR`: "not permitted to
+  create or approve pull requests" means setup step 1 is missing. The workflow never runs on its
+  own (ADR 0023).
 - **The release PR has no checks:** the step "Run CI on the release
   branch" failed or was skipped; start CI by hand: `gh workflow run ci.yml
   --ref <release branch>`.

@@ -1,7 +1,7 @@
 //! Admin endpoints under `/api/v1/admin/*` (§5.10.3, issue #30): stats,
 //! clubs, approve/reject of registrations (§5.11.1, #26), domain blocks,
 //! hosts and the audit log. The endpoints whose
-//! features do not exist yet – reports/resolve (§5.11.5) and mail (§5.11.7)
+//! features do not exist yet – reports/resolve (#29) and `GET /admin/mail` (#30)
 //! – are not routed (§5.10.3).
 //!
 //! The [`AdminSession`] guard implements AC-23: without a session →

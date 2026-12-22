@@ -91,7 +91,7 @@ that trip agents up:
 
 ## Operating an instance (what to tell operators)
 
-- **Pin versions** in `compose.yml` / `.env` (`CLUBPUB_VERSION=0.1.0`),
+- **Pin versions** in `compose.yml` / `.env` (`CLUBPUB_VERSION=X.Y.Z`),
   never run `latest` in production.
 - **Update** = read the release notes (breaking changes, new `config.toml`
   keys, new `[web]` paths), `clubpub backup`, `docker compose pull`,
@@ -112,8 +112,10 @@ that trip agents up:
 - `PUBLIC_ORIGIN` of the UI must equal the public origin exactly, otherwise
   every form answers 403 (CSRF origin check).
 - **Mail in v0.1.0:** `[smtp]` with port 587 never connects (see the
-  pitfall below). Until a release with the fix, use `port = 465` if the
-  provider offers it.
+  pitfall below). Fixed in v0.2.0: update.
+- **Mails without SMTP** are only in the database table `pending_mail`;
+  `GET /api/v1/admin/mail` is specified but not built (#30). See
+  `docs/install.md` §6a.
 - Backups contain the actors' private keys: copy them off the server only
   encrypted, together with `config.toml`.
 
@@ -121,19 +123,18 @@ that trip agents up:
 
 - **lettre `relay()` is implicit TLS (port 465), not STARTTLS.** STARTTLS
   is `starttls_relay()`. v0.1.0 used `relay()` with port 587, so no mail
-  could be sent to a normal submission server (fixed for the next release,
+  could be sent to a normal submission server (fixed in v0.2.0,
   spec §5.7.2). Check the library's doc comment, not the function name.
 - **Do not decide "local" or "private" by string prefix** (`starts_with("10.")`
   also matches `10.example.com`). Parse an `IpAddr` and use `is_loopback()` /
   `is_private()`, as the SSRF checks of §5.12 do.
+- **Caddy reads environment variables as `{$NAME}`**, not `${NAME}`. Check a
+  changed Caddyfile with `caddy adapt` before committing it.
 
 ## Known stale documentation
 
-Fix these in a PR when you touch the area:
+Fix these in a PR when you touch the area, and remove the entry:
 
-- `docs/install.md` §4 says the reference UI "does not ship a container
-  image yet". It does now (`ghcr.io/viberfasend/clubpub-web:<sha>`), so the
-  Compose stack could start it.
 - clubpub-web `docs/deploy.md` still says the login, password, registration
   and admin pages are not built; they are on its `main` since the S4–S6
   slices.

@@ -1,6 +1,6 @@
 # 0014 – No geocoding service
 
-- Status: Accepted
+- Status: Accepted; the German route names below were replaced by `/map.geojson`, `/events.ics` and `/events.rss` ([ADR 0017](0017-region-and-language-neutral-core.md)), and `location.source` became `coordinates_source` (§5.9.2)
 - Date: 2026-12-13
 - Spec: §5.11.6, §5.7.3, §5.9.2, §5.9.3, §5.10 (`Location`)
 

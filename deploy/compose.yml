@@ -1,8 +1,9 @@
 # Production deployment of ClubPub (spec §5.7.4, docs/install.md).
 # Values come from .env (see .env.example) – no secrets in this repository.
 #
-#   cp .env.example .env        # set CLUBPUB_DOMAIN
+#   cp .env.example .env        # set CLUBPUB_DOMAIN and CLUBPUB_VERSION
 #   cp config.example.toml config.toml   # set domain, data_dir, [legal] …
+#   cp ../docs/terms.example.md terms.md   # adapt the terms of use
 #   docker compose up -d
 #
 name: clubpub
@@ -10,7 +11,7 @@ name: clubpub
 services:
   backend:
     # Release image built by CI (§5.7.5, ADR 0021) – pulled, never built here.
-    # Pin the version in `.env` (CLUBPUB_VERSION=0.1.0) and change it to upgrade.
+    # Pin the version in `.env` (CLUBPUB_VERSION=X.Y.Z) and change it to upgrade.
     image: ghcr.io/viberfasend/clubpub:${CLUBPUB_VERSION:-latest}
     command: ["/clubpub", "serve", "/config.toml"]
     environment:
@@ -47,7 +48,7 @@ services:
       - "443:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./web:/srv/web:ro          # static web UI (reference UI or your own)
+      - ./web:/srv/web:ro          # optional static web UI; reference UI: docs/install.md §4
       - caddy_data:/data
       - caddy_config:/config
       - caddy_logs:/var/log/caddy

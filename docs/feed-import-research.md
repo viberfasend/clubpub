@@ -1,6 +1,8 @@
 # Inbound feed import – research and options
 
-- Status: Research for spec §5.15 and ADR 0022
+- Status: Historical research for spec §5.15 and ADR 0022. The deterministic
+  import is built in `src/feed_import/`; where this text and the spec differ,
+  the spec wins.
 - Research date: 2026-12-18
 - Issue: [#68](https://github.com/viberfasend/clubpub/issues/68)
 
@@ -264,7 +266,10 @@ All sources were accessed on 2026-12-18.
 - [EDPB Opinion 28/2024 on AI models](https://www.edpb.europa.eu/news/edpb-opinion-on-ai-models-gdpr-principles-support-responsible-ai_en)
 - [European Commission – AI Act transparency guidelines](https://digital-strategy.ec.europa.eu/en/policies/guidelines-ai-transparency-obligations)
 
-## Remaining research before implementation
+## Remaining research before implementation (as of 2026-12-18)
+
+Still open: the pilot feeds, the presets and formats (Q-11, Q-13) and the
+legal review for AI (Q-12); see `docs/tasks.md`, F-11.
 
 - Collect 5–10 real pilot-club feeds, including mixed WordPress, dedicated event
   and Atom examples; record actual namespaces, missing fields, identity and

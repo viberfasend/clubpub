@@ -1,10 +1,11 @@
 # Production Caddyfile for ClubPub (spec §5.7.4). The backend serves no HTML
-# (ADR 0009): everything under @backend goes to ClubPub, the rest is the
-# static web UI from the web root. TLS is automatic for ${CLUBPUB_DOMAIN}.
+# (ADR 0009): everything under @backend goes to ClubPub, the rest to the web
+# root. For the reference UI (a Node server) replace the last `handle` block,
+# see docs/install.md §4. TLS is automatic for CLUBPUB_DOMAIN (.env).
 #
 # Access log: rotated, kept 7 days (§5.7.3 – the reverse proxy holds the only
 # IP logs).
-${CLUBPUB_DOMAIN} {
+{$CLUBPUB_DOMAIN} {
 	encode zstd gzip
 	request_body {
 		max_size 1MB

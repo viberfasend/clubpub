@@ -151,12 +151,13 @@ faster [Blacksmith](https://www.blacksmith.sh/) runners, and release tags build
 the binaries there; job names and steps are identical, so results are the
 same. Pull request jobs are never routed to Blacksmith.
 
-- **Language:** English for code, comments, docs and commit messages;
-  user-facing text in the web interface is German
-  ([ADR 0008](docs/adr/0008-english-as-repository-language.md)).
-- **Commits:** small and self-contained, [Conventional
-  Commits](https://www.conventionalcommits.org/) style (`feat:`, `fix:`,
-  `docs:`, `test:`, `build:`).
+## Code conventions
+
+- **Language:** English for code, comments, docs and commit messages. Texts
+  for end users (mails, date lines, category labels) live in the locale modules
+  `src/locale/` in every built-in language (spec §5.14,
+  [ADR 0008](docs/adr/0008-english-as-repository-language.md)).
+- **Commits:** small and self-contained, in the style described below.
 - **No unwrap/expect** outside tests; errors go through `src/error.rs`.
 
 ## Commit messages and PR titles
@@ -180,7 +181,7 @@ type(scope)!: description
   | `docs`, `test`, `build`, `ci`, `chore` | documentation, tests, build and dependencies, CI, everything else | not listed |
 
 - **scope** (optional) – a lowercase area in parentheses, e.g. `(api)`,
-  `(federation)`, `(demo)`, `(deps)`.
+  `(federation)`, `(feeds)`, `(deps)`.
 - **`!`** before the colon marks a **breaking change**: removed or renamed
   API fields or routes, configuration keys without a default, anything an
   operator or API client has to act on. Explain it in the PR description; a

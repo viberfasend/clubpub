@@ -5,8 +5,9 @@ fetches remote documents, so security reports are very welcome.
 
 ## Supported versions
 
-ClubPub has not had a release yet. Security fixes go to the `main` branch.
-Once releases exist, the latest release will be supported.
+The [latest release](https://github.com/viberfasend/clubpub/releases/latest) is
+supported. Security fixes go to the `main` branch and reach operators with the
+next release; older releases get no fixes, so please update.
 
 ## Reporting a vulnerability
 
@@ -23,5 +24,6 @@ advisory is published with credit to you, unless you prefer otherwise.
 - HTTP Signature verification of incoming activities (spec §5.5.4)
 - SSRF protection for remote fetches and deliveries (spec §5.12)
 - HTML sanitising of incoming and outgoing content (spec §5.11.4)
+- The feed importer: fetching and parsing feeds that clubs register (spec §5.15)
 - Sessions, CSRF protection and passwords (spec §5.10.2, §5.11.2)
 - Handling of private keys and backups (spec §5.7.5)

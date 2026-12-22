@@ -1,6 +1,6 @@
 # 0016 – Feeds serialized by hand
 
-- Status: Accepted
+- Status: Accepted; the German route names below were replaced by `/map.geojson`, `/events.ics` and `/events.rss` ([ADR 0017](0017-region-and-language-neutral-core.md))
 - Date: 2026-12-13
 - Spec: §5.9 (map data and feeds)
 

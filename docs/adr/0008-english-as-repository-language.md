@@ -1,6 +1,6 @@
 # 0008 – English as repository language
 
-- Status: Accepted
+- Status: Accepted; the German route names below were replaced by `/map.geojson`, `/events.ics` and `/events.rss` ([ADR 0017](0017-region-and-language-neutral-core.md))
 - Date: 2026-12-13
 - Spec: §0, §5.2, §5.8
 

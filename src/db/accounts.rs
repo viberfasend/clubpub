@@ -360,20 +360,6 @@ pub async fn set_password(
     set_password_in_tx(&mut conn, account_id, pw_hash, keep_session).await
 }
 
-/// Finds the account of a club by its actor id (§5.11.7 mails to the club
-/// address).
-///
-/// Spec: §5.3 `account`, §5.11.7
-pub async fn find_account_by_actor(
-    pool: &SqlitePool,
-    actor_id: i64,
-) -> Result<Option<Account>, sqlx::Error> {
-    sqlx::query_as::<_, Account>("SELECT * FROM account WHERE actor_id = ?")
-        .bind(actor_id)
-        .fetch_optional(pool)
-        .await
-}
-
 /// Sets `last_login_at` to now.
 ///
 /// Spec: §5.3 `account`, §5.11.2

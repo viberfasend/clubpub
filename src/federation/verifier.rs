@@ -26,24 +26,20 @@ use std::net::{IpAddr, SocketAddr};
 use url::Url;
 
 /// Rejects URLs whose host is on the `domain_block` list (exact host or
-/// subdomain) [Conv: Mastodon blocklist].
+/// subdomain) [Conv: Mastodon blocklist]. Applies in debug mode too.
 ///
 /// Spec: §5.12, §5.5.4 step 1, §5.11.5
 #[derive(Clone)]
 pub struct ClubUrlVerifier {
     db: SqlitePool,
-    /// In debug mode the library already allows `http`/`localhost`; the
-    /// blocklist applies in both modes.
-    #[allow(dead_code)]
-    debug: bool,
 }
 
 impl ClubUrlVerifier {
     /// Creates the verifier.
     ///
     /// Spec: §5.12
-    pub fn new(db: SqlitePool, debug: bool) -> Self {
-        Self { db, debug }
+    pub fn new(db: SqlitePool) -> Self {
+        Self { db }
     }
 }
 

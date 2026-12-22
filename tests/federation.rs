@@ -895,7 +895,7 @@ async fn url_verifier_rejects_blocked_domains() {
     use url::Url;
 
     let app = common::app().await;
-    let verifier = ClubUrlVerifier::new(app.state.db.clone(), false);
+    let verifier = ClubUrlVerifier::new(app.state.db.clone());
     let ok = Url::parse("https://mastodon.example/users/alice").unwrap();
     let other = Url::parse("https://mobilizon.example/relay").unwrap();
     assert!(verifier.verify(&ok).await.is_ok());

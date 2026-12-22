@@ -18,43 +18,6 @@ pub async fn find_event_by_uuid(
         .await
 }
 
-/// Counts the outbox entries of a club: public (club active), not deleted,
-/// newest `published` first is applied by the list query.
-///
-/// Spec: §5.4.5 Outbox (totalItems)
-pub async fn count_outbox_events(pool: &SqlitePool, actor_id: i64) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT COUNT(*) FROM event e JOIN actor a ON a.id = e.actor_id
-         WHERE e.actor_id = ? AND e.deleted IS NULL AND a.status = 'active'",
-    )
-    .bind(actor_id)
-    .fetch_one(pool)
-    .await
-}
-
-/// Lists the outbox entries of a club: not deleted, club active, newest
-/// `published` first (§5.4.5), at most `limit`, skipping `offset`.
-///
-/// Spec: §5.4.5 Outbox pages (at most 20, newest first)
-pub async fn list_outbox_events(
-    pool: &SqlitePool,
-    actor_id: i64,
-    limit: i64,
-    offset: i64,
-) -> Result<Vec<Event>, sqlx::Error> {
-    sqlx::query_as::<_, Event>(
-        "SELECT e.* FROM event e JOIN actor a ON a.id = e.actor_id
-         WHERE e.actor_id = ? AND e.deleted IS NULL AND a.status = 'active'
-         ORDER BY e.published DESC, e.uuid DESC
-         LIMIT ? OFFSET ?",
-    )
-    .bind(actor_id)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(pool)
-    .await
-}
-
 /// Counts upcoming public events of active clubs (relay outbox `totalItems`,
 /// §5.4.5): same filter as [`list_upcoming_public_events`].
 ///
