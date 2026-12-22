@@ -4927,7 +4927,7 @@ async fn ac30_startup_backup_and_domain_guard() {
             .fetch_all(&app.state.db)
             .await
             .unwrap();
-    assert_eq!(versions.len(), 14); // migrations 1–14
+    assert_eq!(versions.len(), 15); // migrations 1–15
     let (inst,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM instance WHERE id = 1")
         .fetch_one(&app.state.db)
         .await
@@ -7115,11 +7115,361 @@ async fn ac37_ai_feed_classification_is_optional_and_fail_closed() {
     todo!("write together with the feature after Q-12 (spec §5.15.8)");
 }
 
+/// Mails of one kind in `pending_mail` (the test app has no SMTP, so every
+/// mail is stored as a pending row, §5.11.7).
+async fn mail_count(db: &sqlx::SqlitePool, kind: &str) -> i64 {
+    let sql = format!("SELECT COUNT(*) FROM pending_mail WHERE kind = '{kind}'");
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
 /// AC-38: Feed suspension, deletion, retention, export and notifications preserve lifecycle rules.
 ///
 /// Spec: §5.8 AC-38, §5.15.5, §5.15.7, §5.13.2
 #[tokio::test]
-#[ignore = "spec §5.8 AC-38 – F-11 feed import not built yet"]
 async fn ac38_feed_lifecycle_retention_export_and_notifications() {
-    todo!("write together with the feature (spec §5.15.5, §5.13.2)");
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::debug_config(dir.path());
+    config.feeds.enabled = true;
+    config.feeds.max_sources_per_club = 10;
+    let app = common::app_with_config(config).await;
+    let (base, feed, _server) = start_mutable_feed_server().await;
+    let url = format!("{base}/feed");
+    let data = app.federation.to_request_data();
+    let (club_id, cookie) = ac32_login(&app, "tv-musterdorf", "a@musterdorf.example").await;
+    let db = &app.state.db;
+    let mapping = ac32_mapping().to_string();
+    let body_a = ac32_feed_xml("ac38", 0);
+    let body_b = ac32_feed_xml("ac38r", 0);
+
+    // --- M-13: the third consecutive failure (or the source error), once
+    // per incident; M-14 on the first success after it (§5.11.7)
+    feed.set(|s| {
+        s.body = body_a.clone();
+        s.status = Some(StatusCode::SERVICE_UNAVAILABLE);
+    });
+    let src = feed_source_due(&app, club_id, &url, "automatic", &mapping).await;
+    clubpub::feed_import::process_due_polls(&data)
+        .await
+        .unwrap(); // streak 1
+    run_feed_due(&app, &data, &src.id).await; // streak 2
+    assert_eq!(
+        mail_count(db, "m13").await,
+        0,
+        "no M-13 before the third failure"
+    );
+    run_feed_due(&app, &data, &src.id).await; // streak 3 → M-13
+    assert_eq!(mail_count(db, "m13").await, 1, "M-13 on the third failure");
+    run_feed_due(&app, &data, &src.id).await; // streak 4
+    assert_eq!(
+        mail_count(db, "m13").await,
+        1,
+        "at most one M-13 per incident"
+    );
+    let source = clubpub::db::feed_import::get_source(db, club_id, &src.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(source.failure_notified_at.is_some(), "incident marker set");
+    let (m13_body,): (String,) = sqlx::query_as("SELECT body FROM pending_mail WHERE kind = 'm13'")
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert!(
+        m13_body.contains("127.0.0.1") && !m13_body.contains(&url),
+        "feed_name is the host name only, never the full URL: {m13_body}"
+    );
+
+    // The feed recovers: the first success queues exactly one M-14 and
+    // clears the marker in the same transaction.
+    feed.set(|s| s.status = None);
+    run_feed_due(&app, &data, &src.id).await;
+    assert_eq!(mail_count(db, "m14").await, 1, "M-14 on the first success");
+    let source = clubpub::db::feed_import::get_source(db, club_id, &src.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(source.failure_notified_at.is_none(), "marker cleared");
+    assert_eq!(source.status, "active");
+    assert_eq!(
+        count_rows(db, "event").await,
+        1,
+        "the valid event published"
+    );
+    run_feed_due(&app, &data, &src.id).await;
+    assert_eq!(mail_count(db, "m14").await, 1, "no second M-14");
+
+    // --- M-15: one digest per club per 7 days while pending items exist
+    let review_src = feed_source_due(&app, club_id, &url, "review", &mapping).await;
+    feed.set(|s| s.body = body_b.clone());
+    run_feed_due(&app, &data, &review_src.id).await;
+    assert_eq!(
+        count_rows(db, "event").await,
+        1,
+        "a review source never auto-publishes"
+    );
+    assert_eq!(mail_count(db, "m15").await, 1, "one digest per club");
+    run_feed_due(&app, &data, &src.id).await;
+    run_feed_due(&app, &data, &review_src.id).await;
+    assert_eq!(mail_count(db, "m15").await, 1, "7-day throttle per club");
+
+    // --- Export (§5.13.2): feed_sources and feed_items with the same JSON
+    // as §5.15.6, without cache validators
+    let r = app.authed_get("/api/v1/me/export", &cookie).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let export = common::body_json(r).await;
+    let sources = export["feed_sources"].as_array().expect("feed_sources");
+    assert!(!sources.is_empty(), "sources are exported");
+    for key in ["id", "url", "status", "publish_policy"] {
+        assert!(sources[0].get(key).is_some(), "export keeps {key}");
+    }
+    for hidden in ["etag", "last_modified", "url_hash"] {
+        assert!(
+            sources[0].get(hidden).is_none(),
+            "no cache validator {hidden} in the export"
+        );
+    }
+    let items = export["feed_items"].as_array().expect("feed_items");
+    assert!(!items.is_empty(), "review drafts are exported");
+    assert!(items[0].get("id").is_some() && items[0].get("status").is_some());
+
+    // --- Retention (§5.13.2, §5.15.7) on a second club: an origin mapping
+    // is removed only when its object tombstone was purged and the item was
+    // not seen for 90 days; while the feed still lists the item the mapping
+    // is kept.
+    let (club_b, _cookie_b) = ac32_login(&app, "club-b", "b@musterdorf.example").await;
+    let src_b = feed_source_due(&app, club_b, &url, "automatic", &mapping).await;
+    feed.set(|s| s.body = ac32_feed_xml("ac38b", 0));
+    run_feed_due(&app, &data, &src_b.id).await;
+    assert_eq!(count_rows(db, "event").await, 2);
+    let (item_b, uuid_b): (String, String) = sqlx::query_as(
+        "SELECT id, object_uuid FROM feed_item WHERE source_id = ? AND object_uuid IS NOT NULL",
+    )
+    .bind(&src_b.id)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    // Object tombstone older than 90 days and item not seen for 90 days:
+    // both go in the daily retention run.
+    let old = (chrono::Utc::now() - chrono::Duration::days(100))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    sqlx::query("UPDATE event SET deleted = ? WHERE uuid = ?")
+        .bind(&old)
+        .bind(&uuid_b)
+        .execute(db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE feed_item SET last_seen_at = ? WHERE id = ?")
+        .bind(&old)
+        .bind(&item_b)
+        .execute(db)
+        .await
+        .unwrap();
+    // A second published item whose object is gone but that the feed still
+    // lists (last_seen within 90 days): the mapping is kept.
+    let src_b2 = feed_source_due(&app, club_b, &url, "automatic", &mapping).await;
+    feed.set(|s| s.body = ac32_feed_xml("ac38c", 0));
+    run_feed_due(&app, &data, &src_b2.id).await;
+    let (item_c, uuid_c): (String, String) = sqlx::query_as(
+        "SELECT id, object_uuid FROM feed_item WHERE source_id = ? AND object_uuid IS NOT NULL",
+    )
+    .bind(&src_b2.id)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM event WHERE uuid = ?")
+        .bind(&uuid_c)
+        .execute(db)
+        .await
+        .unwrap();
+    clubpub::db::retention::cleanup(db).await.unwrap();
+    assert!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM event WHERE uuid = ?")
+            .bind(&uuid_b)
+            .fetch_one(db)
+            .await
+            .unwrap()
+            == 0,
+        "the tombstone was purged"
+    );
+    assert!(
+        clubpub::db::feed_import::get_item(db, club_b, &item_b)
+            .await
+            .unwrap()
+            .is_none(),
+        "the origin mapping of the purged object was removed"
+    );
+    assert!(
+        clubpub::db::feed_import::get_item(db, club_b, &item_c)
+            .await
+            .unwrap()
+            .is_some(),
+        "the mapping is kept while the feed still lists the item"
+    );
+
+    // --- Suspension pauses without replay (§5.15.5)
+    clubpub::domain::moderation::suspend_club(&data, "tv-musterdorf", "test", None)
+        .await
+        .unwrap();
+    let source = clubpub::db::feed_import::get_source(db, club_id, &src.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(source.status, "paused", "suspending pauses the sources");
+    let (jobs,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM feed_poll_job WHERE source_id = ? AND status = 'pending'",
+    )
+    .bind(&src.id)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(jobs, 0, "pending jobs are dropped");
+    let queued = clubpub::db::feed_import::queue_review_digest(
+        &data,
+        club_id,
+        &chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+    )
+    .await
+    .unwrap();
+    assert!(!queued, "no M-15 for a suspended club");
+    clubpub::domain::moderation::unsuspend_club(&data, "tv-musterdorf", None)
+        .await
+        .unwrap();
+    let source = clubpub::db::feed_import::get_source(db, club_id, &src.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(source.status, "paused", "unsuspending resumes nothing");
+
+    // --- Source deletion preserves published objects and replay tombstones
+    let r = app
+        .authed_json(
+            axum::http::Method::DELETE,
+            &format!("/api/v1/me/feed-sources/{}", src.id),
+            &cookie,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        count_rows(db, "event").await,
+        1,
+        "published objects are preserved"
+    );
+    let source = clubpub::db::feed_import::get_source_by_id(db, &src.id)
+        .await
+        .unwrap();
+    assert!(
+        source.is_none(),
+        "a deleted source is not returned (its tombstone items keep the row)"
+    );
+    // Re-adding the same feed must not bring the deleted source's items back.
+    let src2 = feed_source_due(&app, club_id, &url, "automatic", &mapping).await;
+    feed.set(|s| s.body = body_a.clone());
+    run_feed_due(&app, &data, &src2.id).await;
+    assert_eq!(
+        count_rows(db, "event").await,
+        1,
+        "the replay tombstone stops recreation"
+    );
+
+    // --- Club deletion purges feed data (§5.15.5)
+    clubpub::domain::moderation::delete_club(&data, "tv-musterdorf", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        count_rows(db, "feed_source").await,
+        2,
+        "only club B's two sources stay"
+    );
+    let (own,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM feed_source WHERE actor_id = ?")
+        .bind(club_id)
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert_eq!(own, 0, "the deleted club's feed data is purged");
+    let (own_items,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM feed_item WHERE actor_id = ?")
+        .bind(club_id)
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert_eq!(own_items, 0, "the deleted club's items are purged");
+}
+
+/// Robustness (F-11): truncated, byte-flipped and hostile feeds go through
+/// the whole import (fetch, parse, classify, import, publish gate) without a
+/// panic and without publishing anything invalid (§5.15.2, §5.15.4).
+///
+/// Spec: §5.15.2, §5.15.4, §5.15.7
+#[tokio::test]
+async fn feed_robustness_truncated_and_byte_flipped_feeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::debug_config(dir.path());
+    config.feeds.enabled = true;
+    config.feeds.max_sources_per_club = 10;
+    let app = common::app_with_config(config).await;
+    let (base, feed, _server) = start_mutable_feed_server().await;
+    let url = format!("{base}/feed");
+    let data = app.federation.to_request_data();
+    let (club_id, _cookie) = ac32_login(&app, "tv-musterdorf", "a@musterdorf.example").await;
+    let db = &app.state.db;
+    let mapping = ac32_mapping().to_string();
+
+    // Control: one valid feed publishes exactly one event and one note.
+    let src_ok = feed_source_due(&app, club_id, &url, "automatic", &mapping).await;
+    feed.set(|s| s.body = ac32_feed_xml("rbOK", 1));
+    run_feed_due(&app, &data, &src_ok.id).await;
+    assert_eq!(count_rows(db, "event").await, 1);
+    assert_eq!(count_rows(db, "note").await, 1);
+
+    // Corrupted bodies, all with identities that were never published.
+    let good = ac32_feed_xml("rbX", 1);
+    let half = String::from_utf8_lossy(&good.as_bytes()[..good.len() / 2]).into_owned();
+    let tail = String::from_utf8_lossy(&good.as_bytes()[..good.len() - 20]).into_owned();
+    let past_pub = (chrono::Utc::now() - chrono::Duration::days(40))
+        .format("%a, %d %b %Y %H:%M:%S +0000")
+        .to_string();
+    let past_event = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+         <rss version=\"2.0\" xmlns:kalender=\"http://purl.org/rss/1.0/modules/event/\">\
+         <channel><title>t</title><item><title>Alt</title><guid isPermaLink=\"false\">rbX-past</guid>\
+         <pubDate>{past_pub}</pubDate><category>Termine</category><description>x</description>\
+         <kalender:startdate>2020-01-01T14:00</kalender:startdate></item></channel></rss>"
+    );
+    let corrupted: Vec<String> = vec![
+        half,                                           // truncated mid-item
+        tail,                                           // truncated at the end
+        good.replacen("<item>", "<item", 1),            // byte-flipped structure
+        good.replacen("</guid>", "</guid", 1),          // unterminated end tag
+        good.replacen("<guid", "<guidX", 1),            // well-formed, but no strong identity
+        "<html><body>no feed</body></html>".to_owned(), // HTML instead of a feed
+        "<?xml version=\"1.0\"?><!DOCTYPE rss [<!ENTITY a \"aaaaaaaaaa\">]>\
+         <rss version=\"2.0\"><channel><title>&a;</title></channel></rss>"
+            .to_owned(), // entity bomb
+        format!("<rss version=\"2.0\"><channel>{}", "<a>".repeat(500)), // deep nesting
+        past_event,                                     // parses, but invalid (past event)
+    ];
+
+    for (index, body) in corrupted.into_iter().enumerate() {
+        let src = feed_source_due(&app, club_id, &url, "automatic", &mapping).await;
+        feed.set(|s| {
+            s.body = body.clone();
+            s.status = None;
+        });
+        // No panic: the whole import runs and the test continues.
+        run_feed_due(&app, &data, &src.id).await;
+        assert_eq!(
+            count_rows(db, "event").await,
+            1,
+            "corrupted feed #{index} never publishes an event"
+        );
+        assert_eq!(
+            count_rows(db, "note").await,
+            1,
+            "corrupted feed #{index} never publishes a note"
+        );
+    }
 }
