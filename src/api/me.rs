@@ -1376,6 +1376,28 @@ pub async fn export(session: Session, data: FedData) -> ApiResult<Json<serde_jso
                 .map_err(|_| ApiError::Internal)?,
         );
     }
+    // F-11 source configuration and review drafts are part of the export
+    // (§5.13.2, §5.15.7): the same JSON as §5.15.6, without cache validators.
+    let source_rows = crate::db::feed_import::list_sources(&data.db, club.id, -1, 0)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    let mut feed_sources = Vec::with_capacity(source_rows.len());
+    for source in &source_rows {
+        feed_sources.push(
+            serde_json::to_value(crate::api::feeds::source_json(&data, source).await?)
+                .map_err(|_| ApiError::Internal)?,
+        );
+    }
+    let item_rows = crate::db::feed_import::list_items(&data.db, club.id, None, None, -1, 0)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    let mut feed_items = Vec::with_capacity(item_rows.len());
+    for item in &item_rows {
+        feed_items.push(
+            serde_json::to_value(crate::api::feeds::item_json(item)?)
+                .map_err(|_| ApiError::Internal)?,
+        );
+    }
     Ok(Json(serde_json::json!({
         "account": {
             "email": account.email,
@@ -1393,5 +1415,7 @@ pub async fn export(session: Session, data: FedData) -> ApiResult<Json<serde_jso
         "notes": notes_json,
         "inbox_items": inbox_items,
         "follower_count": followers,
+        "feed_sources": feed_sources,
+        "feed_items": feed_items,
     })))
 }

@@ -160,10 +160,11 @@ pub struct FeedSourceJson {
     pub updated_at: String,
 }
 
-/// Builds the API view of a source (§5.15.6).
+/// Builds the API view of a source (§5.15.6). Also used by the data export
+/// (§5.13.2: the same JSON, without cache validators).
 ///
-/// Spec: §5.15.6
-async fn source_json(data: &FedData, source: &FeedSource) -> ApiResult<FeedSourceJson> {
+/// Spec: §5.15.6, §5.13.2
+pub(crate) async fn source_json(data: &FedData, source: &FeedSource) -> ApiResult<FeedSourceJson> {
     let pending_count = count_items(&data.db, source.actor_id, Some(&source.id), Some("pending"))
         .await
         .map_err(|_| ApiError::Internal)?;
@@ -244,10 +245,10 @@ pub struct FeedItemJson {
 }
 
 /// Builds the API view of an item (§5.15.6). An unreadable stored value is
-/// an error, never a panic.
+/// an error, never a panic. Also used by the data export (§5.13.2).
 ///
-/// Spec: §5.15.6, §5.15.5
-fn item_json(item: &FeedItem) -> ApiResult<FeedItemJson> {
+/// Spec: §5.15.6, §5.15.5, §5.13.2
+pub(crate) fn item_json(item: &FeedItem) -> ApiResult<FeedItemJson> {
     let draft = StoredDraft::from_json(&item.payload_json).map_err(|_| ApiError::Internal)?;
     let validation: Vec<FieldIssue> =
         serde_json::from_str(&item.validation_json).map_err(|_| ApiError::Internal)?;
