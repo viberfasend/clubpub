@@ -36,11 +36,17 @@ admin_club = "/admin/clubs/{id}"
 admin_reports = "/admin/reports"
 feed_source = "/club/feeds/{id}"
 feed_review = "/club/feed-items"
-# --- German pilot UI example (commented) ---
+# --- Reference web UI (viberfasend/clubpub-web, German routes) ---
 # base_url = ""                      # must equal https://{domain} exactly
 # club = "/verein/{slug}"
 # event = "/termin/{uuid}"
 # note = "/mitteilung/{uuid}"
+# verify_email = "/registrieren/bestaetigen?token={token}"
+# reset_password = "/passwort-zuruecksetzen?token={token}"
+# login = "/anmelden"
+# forgot_password = "/passwort-vergessen"
+# admin_club = "/admin/vereine/{id}"
+# admin_reports = "/admin/meldungen"
 # feed_source = "/verwaltung/feeds/{id}"
 # feed_review = "/verwaltung/feeds/eintraege"
 
@@ -56,7 +62,9 @@ terms_path = "terms.md"            # relative to data_dir; start from docs/terms
 delivery_concurrency = 16
 delivery_per_host = 2
 inbox_per_minute_per_ip = 60
-trusted_proxies = ["127.0.0.1", "::1"]   # Caddy runs on the same host
+# Exact addresses of Caddy and the UI server. The default fits the host network
+# only; for deploy/compose.yml pin and list their addresses (docs/install.md §4).
+trusted_proxies = ["127.0.0.1", "::1"]
 
 [backup]                           # defaults shown (§5.7.2)
 dir = "backups"                    # relative to data_dir, mode 0700; files 0600
@@ -64,7 +72,7 @@ keep_daily = 14
 keep_weekly = 8
 
 # [smtp] is optional (§5.11.7); without it mails are stored as pending_mail
-# (§5.11.1) and shown to the admin via GET /api/v1/admin/mail.
+# rows in the database and nobody receives them (docs/install.md §6a).
 # See docs/email.md for provider examples, DNS records (SPF/DKIM/DMARC) and
 # troubleshooting. Test with: docker compose exec backend /clubpub mail test you@example.org
 # [smtp]

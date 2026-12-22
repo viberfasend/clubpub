@@ -1,8 +1,8 @@
 # Email Setup for Hosters (spec §5.11.7, §5.7.2)
 
 ClubPub sends plain-text emails for password resets, email address
-verification, moderation notices and admin notifications (templates M-01 to
-M-12, §5.11.7). This guide covers setting up outgoing mail on your instance.
+verification, moderation notices, feed-import notices and admin notifications (templates M-01 to
+M-15, §5.11.7). This guide covers setting up outgoing mail on your instance.
 
 ## How it works
 
@@ -10,12 +10,15 @@ Every email is first written to a durable queue (`mail_job` table) in the
 same database transaction as the action that triggered it (ADR 0019). A
 background worker picks up due jobs and sends them via SMTP. Failed sends
 are retried 3 times over 30 minutes (after 1, 5 and 24 minutes); after the
-third failure the mail is moved to `pending_mail` and shown to the admin via
-`GET /api/v1/admin/mail`.
+third failure the mail is moved to the `pending_mail` table.
 
 **Without `[smtp]` configured**, no emails are sent. Instead, every mail is
-stored directly as a `pending_mail` row. The admin can read them via the API
-and pass reset links or verification links to users manually. This is the
+stored directly as a `pending_mail` row. Nobody receives them: the admin
+has to read the table and pass reset or verification links on by hand. The
+planned admin view (`GET /api/v1/admin/mail`) is not built yet
+([#30](https://github.com/viberfasend/clubpub/issues/30)); the query for the
+database is in [install.md §6a](install.md#6a-email-setup-optional-recommended-for-production).
+Rows are deleted after 7 days. This is the
 default for a quick start, but production instances should configure SMTP so
 users can recover their accounts self-service.
 
@@ -250,9 +253,9 @@ a provider's SMTP server.
 ### Mails are stored as `pending_mail` instead of being sent
 
 - No `[smtp]` section is configured – add one and restart.
-- Or all 3 retries failed (after 30 minutes); check `last_error` in the
-  `mail_job` table before the job was moved, and the admin mail view
-  (`GET /api/v1/admin/mail`).
+- Or all 3 retries failed (after 30 minutes). The job is removed then, so look
+  for the reason in the backend log (`docker compose logs backend`); while
+  retries are still running it is in `mail_job.last_error`.
 
 ### TLS errors
 

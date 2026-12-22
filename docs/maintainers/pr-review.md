@@ -57,7 +57,7 @@ git apply --check --stat /tmp/prN.diff      # what it touches, does it apply
       `permissions:`, unpinned third-party actions, use of secrets, `curl | sh`.
 - [ ] **Code that runs at build time:** a new or changed `build.rs`, new
       proc-macro crates, `[build-dependencies]`, `.cargo/config.toml`,
-      `rust-toolchain.toml`, `Dockerfile`, `deploy/*.sh`. These execute on CI
+      `rust-toolchain.toml`, `Dockerfile`, `Dockerfile.release`, `deploy/*.sh`. These execute on CI
       and on every developer machine.
 - [ ] **New or changed dependencies** (`Cargo.toml`, `Cargo.lock`): is it
       needed? Well-known and maintained? Licence AGPL-compatible
@@ -82,8 +82,9 @@ own tests.
 | HTTP Signature verification, receive pipeline | §5.5.4 | `src/federation/signatures.rs`, `src/federation/inbox.rs`, `src/federation/verifier.rs`, `src/federation/remote_actor.rs` |
 | SSRF protection, inbound limits, rate limits | §5.12 | `src/federation/verifier.rs`, `src/delivery/`, `src/ratelimit.rs` |
 | HTML sanitising of content | §5.11.4 | `src/domain/text.rs` |
+| Feed import: fetching and parsing foreign documents | §5.15.4, §5.15.7 | `src/feed_import/` (`fetch.rs`, `scan.rs`, `parse.rs`, `html.rs`) |
 | Sessions, CSRF, passwords | §5.10.2, §5.11.2 | `src/api/auth.rs`, `src/api/mod.rs`, `src/db/accounts.rs` |
-| Keys, backups, releases | §5.7.5 | `src/db/startup.rs`, `deploy/`, `Dockerfile` |
+| Keys, backups, releases | §5.7.5 | `src/db/startup.rs`, `deploy/`, `Dockerfile`, `Dockerfile.release` |
 | Database schema | §5.3 | `migrations/` (never edit an existing migration) |
 
 Watch especially for: a check that is removed, weakened or moved after the
@@ -104,7 +105,9 @@ clock skew, rate limits); allow-lists that grow.
 - [ ] Behaviour changes are in `docs/spec.md` first, with a change-log row (§0.2).
 - [ ] Acceptance tests enabled or sharpened (`tests/acceptance.rs`).
 - [ ] Public functions cite their spec section (`/// Spec: §x.y`).
-- [ ] `CHANGELOG.md` updated if users or operators notice the change.
+- [ ] What operators or API clients must do (migration, configuration key,
+      breaking API change) is in the PR description. `CHANGELOG.md` is not edited
+      in PRs; the release PR generates it (ADR 0018).
 - [ ] English in the repository; German only in user-facing UI text.
 
 ## 6. Merging

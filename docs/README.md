@@ -6,15 +6,15 @@ built, and every acceptance criterion has a test.
 | Document | Purpose |
 |---|---|
 | [`spec.md`](spec.md) | The specification. Single source of truth for behaviour, data model, protocol details and operations. Sections are referenced from code (`Spec: §5.5`). |
-| [`feed-import-research.md`](feed-import-research.md) | F-11 inbound RSS/Atom import: feed/club patterns, Rust parser spike, product options and AI/legal research (§5.15, ADR 0022). |
+| [`feed-import-research.md`](feed-import-research.md) | Research behind the F-11 RSS/Atom import (2026-12-18, historical): feed/club patterns, Rust parser spike, product options and AI/legal research. The built behaviour is in §5.15 and ADR 0022. |
 | [`tasks.md`](tasks.md) | Task list with status, ordered by the pilot plan. |
 | [`adr/`](adr/) | Architecture Decision Records: context, decision and consequences of each significant choice. |
-| [`install.md`](install.md) | Installing ClubPub on a fresh server (Docker or binary). |
+| [`install.md`](install.md) | Installing ClubPub on a fresh server (Docker or binary), with the web UI, feed import, backups and upgrades. |
 | [`email.md`](email.md) | Email/SMTP setup for hosters: configuration, provider examples, DNS records (SPF/DKIM/DMARC), testing and troubleshooting (§5.11.7). |
 | [`terms.example.md`](terms.example.md) | Template for an instance's terms of use (German). |
-| [`images/`](images/) | Screenshots of the former demo UI (replaced by the reference UI, ADR 0009). |
+| [`images/`](images/) | Screenshots of the reference web UI with the demo data, used in the README. |
 | [`maintainers/pr-review.md`](maintainers/pr-review.md) | Maintainer checklist for reviewing pull requests, including security checks for untrusted contributions. |
-| [`maintainers/releasing.md`](maintainers/releasing.md) | How releases are made: release PR, tag, first release, one-time setup of the release automation. |
+| [`maintainers/releasing.md`](maintainers/releasing.md) | How releases are made: release PR, tag, approval, one-time setup of the release automation. |
 
 ## Reading the spec
 

@@ -1,6 +1,6 @@
 # 0019 – Durable mail queue and lettre for SMTP
 
-- Status: Accepted
+- Status: Accepted; the kinds were extended to `m13`–`m15` for the feed mails (§5.11.7), and the admin view of `pending_mail` is not built yet
 - Date: 2026-12-15
 - Spec: §5.3 (`mail_job`, `pending_mail`, `token`), §5.11.1, §5.11.7, §5.13.2, §5.7.2 (`[smtp]`)
 - Relates to: 0004 (own delivery queue), 0017 (locale mails)

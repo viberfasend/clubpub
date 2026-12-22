@@ -1,6 +1,6 @@
 # ClubPub – Clubs in the Fediverse: Tech Stack and MVP Specification
 
-Last updated: 2026-12-18 · Author: Andreas
+Last updated: 2026-12-22 · Author: Andreas
 
 > This document is the **single source of truth** for ClubPub.
 > Code, tests and ADRs refer to its sections (`§5.5` etc.).
@@ -99,6 +99,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-21 | §5.15.6, §5.10.3 | Feed API clarified while building it: with `[feeds] enabled = false` all feed routes answer `404 not_found` and the OpenAPI document omits them; `GET /api/v1/instance` reports `feeds: {enabled, max_sources_per_club}` without the `ai` part until §5.15.8; preview limit range and 10 s rate limit, activate `409` on an active source, and the `content_hash` stale check on item review. |
 | 2026-12-21 | §5.15.6 | Manual poll clarified while building the worker: it answers `202` with the source, pulls an unclaimed pending job forward or creates one without disturbing a claimed job, and is limited to once per source per minute (`429` with `Retry-After`). |
 | 2026-12-21 | §5.11.7, §5.13.2, §5.15.7 | Feed mails, retention and export pinned down while building them: `{feed_name}` is the host name of the feed URL only; M-13 fires when a source enters `error` or on its third consecutive failure, once per incident (`failure_notified_at`), M-14 on the first success after an M-13 (marker read and mail queued in the same transaction; owner reactivation clears the marker without a mail), M-15 as one digest per club per 7 days while pending items exist, checked after successful polls, never for suspended clubs; an origin mapping is removed only when its object tombstone is purged and the item was last seen more than 90 days ago, and a `deleted` source without items is removed; the export gains `feed_sources` and `feed_items` with the same JSON as §5.15.6, without cache validators. |
+| 2026-12-22 | §4, §4.1, §5.3, §5.10.3, §5.10.5, §5.11.1, §5.11.7, §5.13.2, §5.15 | Documentation brought in line with the code, no change in behaviour: the reference UI has registration, password reset, admin club and feed pages; `approve`/`reject` are built; `GET /admin/mail` and the report routes are the only admin routes not built; F-11 is implemented except AI (AC-37); accepted terms are stored in `account.terms_version` (the text named `declaration_version`); `postal_code` follows `postal_code_pattern`. |
 
 ### 0.3 Open questions
 
@@ -248,7 +249,7 @@ The figures are estimates, not measurements. A load test belongs in the pilot.
 | F-10 JSON API with OpenAPI for any web UI (same origin) | Yes | | |
 | F-11 RSS/Atom import with preview, review and durable publishing (§5.15) | | Yes, deterministic; AI suggestions after Q-12 | Automatic AI publishing and additional formats |
 | Replying to inbox items from the club account | | Yes | |
-| Editing announcements (`Update{Note}`) | | With F-11 | |
+| Editing announcements (`Update{Note}`) | | Yes, built with F-11 | |
 | Event banners (`Image`/`Document` attachment) after interop tests | | Yes | |
 | API for UIs on other origins (bearer tokens, CORS) | | Yes | |
 | RSVP via Join, capacity limit, waiting list (TentativeAccept) | | Yes | |
@@ -276,22 +277,22 @@ the pilot leaves parts out, it does not change behaviour.
 | F-01 Group actor | complete: discovery, receive pipeline, follow/unfollow, remote actor updates and deletes (§5.2, §5.4.1, §5.5.4) | – |
 | Delivery | §5.6 complete; host health (Q-03, AC-15) was built ahead of the MVP | – |
 | F-02 Events, F-09 relay | complete (§5.4.3, §5.5.3, §5.6, §5.11.3) | – |
-| F-03 Announcements | create and delete | – |
+| F-03 Announcements | create and delete; editing (`Update{Note}`) built with F-11 | – |
 | F-04, F-05 Map data and feeds | complete (§5.9) | – |
 | F-06 Inbox | complete: incoming `Create{Note}` is routed to inbox items (§5.5.2, AC-05) and `Like`/`Announce`/`Undo` are counted (§5.5.1, AC-16) | – |
 | F-07 Accounts | clubs created by the admin with `clubpub club create` (status `active`); login, logout, sessions, CSRF, password change (§5.10.2, §5.11.2); password reset by mail and email change, built ahead of the MVP like AC-15/AC-16, including mail delivery (§5.11.7) and the mails it triggers (M-01, M-05 to M-10, M-12); self-registration, email verification of registrations and the approval flow (§5.11.1, M-02 to M-04, AC-19), also built ahead of the MVP ([#26](https://github.com/viberfasend/clubpub/issues/26)) | – |
 | F-08 Moderation | CLI: `club suspend`, `club unsuspend`, `club delete`, `domain-block add/remove`; behaviour as in §5.11.5 including `Delete{Group}`; audit log entries for these commands; the mails of §5.11.7 (M-05, M-06, M-10) go out with these actions | report form, incoming `Flag` (answered `202` and discarded), admin API for reports and mail (§5.10.3: `reports`, `resolve`, `GET /admin/mail`; the other admin endpoints, including `approve`/`reject`, are built ahead of the MVP, issues #30 and #26), M-11 |
 | F-10 API | OpenAPI; public endpoints except `POST /reports`; `auth/register` (ahead of the MVP, #26), `auth/login`, `auth/logout`, `auth/me`, `auth/password/forgot`, `auth/password/reset`, `auth/verify-email`, `PUT /me/email`; club endpoints for profile, events, announcements, password, inbox; data export; admin endpoints for clubs (including `approve`/`reject`, #26), domain blocks, hosts and audit log (issue #30, ahead of the MVP) | admin endpoints for reports and mail |
 | Security and operations | §5.12 complete (SSRF, rate limits, clock); subcommands, backup, `[legal]`, terms of use, retention jobs, install guide, container image, startup order (§5.7) | – |
-| Reference UI | map and list, club page, event page, announcement page, login, club area (profile with map picker, events, announcements, password), `/impressum`, `/datenschutz`, `/nutzungsregeln` | registration, password reset, inbox view, report form, admin pages |
+| Reference UI | map and list, club page, event page, announcement page, login, club area (profile with map picker, events, announcements, password), `/impressum`, `/datenschutz`, `/nutzungsregeln`; registration, password reset, admin pages for clubs and the feed pages (§5.15), built ahead of the MVP | inbox view, report form, admin pages for reports and mail |
 
 **Configuration in the pilot:** `[smtp]` is honoured (without it, mails are
 stored as `pending_mail`, §5.11.1) and `[instance] registration_open` is
 honoured like everywhere else: it drives NodeInfo `openRegistrations`,
 `registration_open` in `GET /api/v1/instance` and whether `auth/register`
 answers (`403 registration_closed` when `false`, §5.11.1). The reference UI
-has no registration pages in the pilot, so the pilot instance sets
-`registration_open = false` until they exist.
+has registration pages; the pilot starts with `registration_open = false`
+(clubs are created by the admin), and the operator decides when to open it.
 
 **Pilot acceptance:** AC-01 to AC-04, AC-06 to AC-14, AC-17, AC-18, AC-20 (login
 part: Argon2id, uniform failures, lockout), AC-21 to AC-25, AC-26, AC-27 (via
@@ -387,8 +388,9 @@ Conventions: table and column names are English. Timestamps are RFC 3339 text
 in UTC. Booleans are `INTEGER` 0/1 with a `CHECK`. `PRAGMA foreign_keys=ON`;
 foreign keys cascade on delete unless stated. Exceptions with `ON DELETE SET
 NULL`, so history survives account deletion: `audit_log.account_id`,
-`report.resolved_by`, `report.reporter` (account ids), `domain_block.created_by`. Migration "1" exists; "new" means
-a later migration.
+`report.resolved_by`, `report.reporter` (account ids), `domain_block.created_by`. In
+the last column, "1" is the first migration and "new" a later one (`migrations/`); only `report` does
+not exist yet (§5.11.5).
 
 | Table | Columns | Migration |
 |---|---|---|
@@ -1575,7 +1577,7 @@ one category; an event inherits it unless it sets its own. Output to Mobilizon u
 | `GET /api/v1/admin/stats` | `AdminStats` (§5.10.5): pending clubs, open reports, failing hosts |
 | `GET /api/v1/admin/clubs?status=` | Clubs by status, including declaration and register data |
 | `GET /api/v1/admin/clubs/{id}` | Detail; `{id}` = `actor.id` |
-| `POST /api/v1/admin/clubs/{id}/approve`, `/reject` | With `reason` for reject; follows with the registration flow (§5.11.1, not built yet) |
+| `POST /api/v1/admin/clubs/{id}/approve`, `/reject` | With `reason` for reject (§5.11.1) |
 | `POST /api/v1/admin/clubs/{id}/suspend`, `/unsuspend` | With `reason` for suspend; no body for unsuspend |
 | `DELETE /api/v1/admin/clubs/{id}` | Club deletion (no body) |
 | `GET /api/v1/admin/reports`, `GET /api/v1/admin/reports/{id}` | Reports; follows with the report form (§5.11.5, not built yet) |
@@ -1583,10 +1585,10 @@ one category; an event inherits it unless it sets its own. Output to Mobilizon u
 | `GET`, `POST /api/v1/admin/domain-blocks`; `DELETE /api/v1/admin/domain-blocks/{domain}` | Domain blocks |
 | `GET /api/v1/admin/hosts` | `host_health` entries |
 | `GET /api/v1/admin/audit-log` | Read-only, newest first |
-| `GET /api/v1/admin/mail` | `pending_mail` (no SMTP or failed sends); follows with the mail queue (§5.11.7, not built yet) |
+| `GET /api/v1/admin/mail` | `pending_mail` (no SMTP or failed sends, §5.11.7); not built yet (#30) |
 
-Routes whose feature does not exist yet (approve/reject, reports, resolve,
-mail) are not routed until it does. List endpoints use the shared paging of
+Routes whose feature does not exist yet (reports, resolve, mail) are
+not routed until it does. List endpoints use the shared paging of
 §5.10.1 (`page`/`per_page`, default 20, max 100): clubs are sorted newest
 first (`created_at` descending, then `id` descending), hosts by `domain`
 ascending, audit entries newest first (`id` descending). `status` on the
@@ -1613,7 +1615,7 @@ UTC), `url`. `?` marks optional fields (may be absent or `null`).
 
 | Object | Fields |
 |---|---|
-| `Address` | `street?`, `postal_code?` (5 digits), `locality?` |
+| `Address` | `street?`, `postal_code?` (must match `[instance] postal_code_pattern` when set, §5.14), `locality?` |
 | `Location` | `lat` (float), `lon` (float) – both or none (§5.11.6) |
 | `ClubRef` | `slug`, `name`, `url` (web UI), `handle` (`@slug@domain`) |
 | `Category` | `slug`, `label` (instance language), `mobilizon_id` |
@@ -1862,8 +1864,9 @@ pending limit (`429`), and only last the email (registered → M-12, nothing
 stored; otherwise create). The same `201` in both cases.
 
 Without `[smtp]`, every mail is stored in `pending_mail` and shown to the admin
-(`GET /api/v1/admin/mail`), who passes the link on. Password reset without
-SMTP: `clubpub admin reset-password`. `registration_open = false` disables
+(`GET /api/v1/admin/mail`, not built yet: until then only in the database), who
+passes the link on. Password reset without SMTP: `clubpub admin
+reset-password`. `registration_open = false` disables
 `register` (`403`).
 
 #### 5.11.2 Passwords and sessions
@@ -1896,7 +1899,7 @@ SMTP: `clubpub admin reset-password`. `registration_open = false` disables
   expired keys, new keys get `429` (fail closed).
 - **Tokens:** 256-bit random, stored hashed in `token`, single use; reset
   valid 1 h, verification 24 h. Responses of login, registration, email change
-and password reset never reveal whether an email exists.
+  and password reset never reveal whether an email exists.
 
 #### 5.11.3 Event and announcement lifecycle
 
@@ -2101,7 +2104,7 @@ mail. A mail worker beside the delivery worker (§5.7.1) sends the due jobs
 via `[smtp]`. A failed send is retried 3 times over 30 minutes (after 1, 5
 and 24 minutes); after the third retry the failure is logged **without the
 address** (§5.7.3), the mail is kept as a `pending_mail` row and the job is
-removed. `pending_mail` is what `GET /api/v1/admin/mail` shows (§5.10.3).
+removed. `pending_mail` is what `GET /api/v1/admin/mail` will show (§5.10.3).
 Without `[smtp]` no job is created: the mail is stored as a `pending_mail`
 row directly. Successful jobs keep status `sent` for 24 hours – so the M-12
 throttle of the last 24 h survives a restart – and are then purged (§5.13.2).
@@ -2199,9 +2202,9 @@ Germany, where the pilot runs.
   events and notes including past ones (plain-text source and generated HTML),
   the follower count, the inbox items, and F-11 source configuration, review
   drafts, AI notice acceptances and origin mappings (§5.15.7) as the keys
-`feed_sources` and `feed_items` – the same JSON as §5.15.6, without cache
-validators. Follower URIs,
-  raw feed documents and raw AI payloads are not exported (third-party data or
+  `feed_sources` and `feed_items` – the same JSON as §5.15.6, without cache
+  validators. Follower URIs, raw feed documents and raw AI payloads are not
+  exported (third-party data or
   not retained); deleted objects are not included.
 - **Terms of use** (pilot: „Nutzungsregeln“): text file at `[legal]
   terms_path` (Markdown, in the instance language), maintained by the
@@ -2209,8 +2212,8 @@ validators. Follower URIs,
   `debug = true`. Its version is the first 12 hex digits of its SHA-256; the
   API serves `{version, text}` at `GET /api/v1/terms`, and the reference UI
   shows it at a page of its choice (pilot: `/nutzungsregeln`). Registration stores the accepted version
-  (`account.declaration_version`); a request with an outdated version gets
-  `422` (`fields.declaration_version = "outdated"`). When the file changes,
+  (`account.terms_version`); a request with an outdated version gets
+  `422` (`fields.terms_version = "outdated"`). When the file changes,
   existing clubs are not asked again in the MVP; the operator informs them by
   mail. Minimum content: who may register (clubs with seat in the region),
   what may be published (club events and announcements, no advertising for
@@ -2260,7 +2263,8 @@ core (ADR 0017):
 
 ### 5.15 Inbound feed import (F-11)
 
-**Status: accepted for Phase 2 (2026-12-21); implementation in progress. AC-32 to AC-38 are ignored.
+**Status: accepted for Phase 2 (2026-12-21) and implemented, except the AI part
+(§5.15.8, AC-37), which waits for Q-12.
 Research and parser evidence: [`feed-import-research.md`](feed-import-research.md);
 architecture: ADR 0022.**
 

@@ -1,6 +1,6 @@
 # 0003 – AGPL-3.0 licence and dependency compatibility
 
-- Status: Accepted
+- Status: Accepted; askama and the embedded static files were removed with [ADR 0009](0009-headless-backend-separate-web-ui.md)
 - Date: 2026-12-12
 - Spec: §2.2 ("check the library's licence before starting")
 

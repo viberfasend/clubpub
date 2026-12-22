@@ -1,6 +1,6 @@
 # 0002 – Rust, axum 0.7 and activitypub_federation 0.6
 
-- Status: Accepted
+- Status: Accepted; askama and the embedded static files were removed with [ADR 0009](0009-headless-backend-separate-web-ui.md)
 - Date: 2026-12-12
 - Spec: §1, §2
 
