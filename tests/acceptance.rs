@@ -467,16 +467,22 @@ async fn ac03_mobilizon_instance_follows_relay_and_lists_event() {
         announce["cc"],
         serde_json::json!(["http://vereine.example/relay/followers"])
     );
-    // The Accept arrived too (before or after the Announce).
-    {
-        let recorded = fake.received.lock().expect("lock");
-        assert!(
+    // The Accept arrives too, before or after the Announce: the two are
+    // separate deliveries, so wait for it as well.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let accepted = {
+            let recorded = fake.received.lock().expect("lock");
             recorded
                 .iter()
                 .filter_map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).ok())
-                .any(|v| v["type"] == "Accept" && v["actor"] == "http://vereine.example/relay"),
-            "Accept for the relay Follow"
-        );
+                .any(|v| v["type"] == "Accept" && v["actor"] == "http://vereine.example/relay")
+        };
+        if accepted {
+            break;
+        }
+        assert!(Instant::now() < deadline, "Accept for the relay Follow");
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
     // Publishing: a new public event after the follow → another Announce.
