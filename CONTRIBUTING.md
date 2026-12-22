@@ -114,6 +114,7 @@ licence compatible with AGPL-3.0 ([ADR 0003](docs/adr/0003-license-agpl.md)).
 | `licences and advisories` | `ci.yml` | `cargo deny check` ([`deny.toml`](deny.toml)) |
 | `hidden characters and lockfile` | `ci.yml` | `python3 scripts/check-hidden-chars.py` and `cargo metadata --locked --format-version 1 >/dev/null` |
 | `actionlint`, `zizmor` | `workflow-lint.yml` | `actionlint` and `uvx zizmor@1.33.1 .` (only when you touch `.github/`) |
+| `build` | `pages.yml` | see [`site/README.md`](site/README.md) (project page; only when it or the code it describes changes) |
 | `dependency review` | `dependency-review.yml` | – (GitHub service; `cargo deny check` covers the same ground) |
 | `CodeQL (rust)`, `CodeQL (actions)` | `codeql.yml` | – (results under *Security → Code scanning*) |
 | Scorecard | `scorecard.yml` | – (runs on `main` and weekly only) |

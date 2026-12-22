@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <!-- Redoc uses inline styles and a blob worker for its search; everything else, network requests included, is limited to this site. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src blob:; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>API reference – ClubPub</title>
+  <meta name="description" content="Full API reference of the ClubPub backend: the JSON API from its OpenAPI document, login and CSRF rules, and the ActivityPub, calendar, RSS and map routes.">
+  <link rel="canonical" href="https://viberfasend.github.io/clubpub/api/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://viberfasend.github.io/clubpub/api/">
+  <meta property="og:title" content="ClubPub API reference">
+  <meta property="og:description" content="The JSON API, login rules, and the ActivityPub, calendar, RSS and map routes of the ClubPub backend.">
+  <meta property="og:image" content="https://viberfasend.github.io/clubpub/social-card.png">
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+  <script type="module" src="reference.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="../"><img src="../icon.svg" alt="" width="28" height="28">ClubPub <span>backend</span></a>
+      <nav aria-label="Main">
+        <a href="../#scope">What it does</a>
+        <a href="../#flow">Example</a>
+        <a href="./" aria-current="page">API</a>
+        <a href="../#run">Run it</a>
+        <a href="https://github.com/viberfasend/clubpub">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="wrap">
+      <div class="text">
+        <h1>API reference</h1>
+        <p class="lead">The JSON API that your website or app uses, and the public addresses that other servers, calendars and feed readers use.</p>
+        <p>This page describes the <code>main</code> branch at <a href="https://github.com/viberfasend/clubpub/commit/{{COMMIT}}">{{COMMIT_SHORT}}</a> (package version {{VERSION}}), which can be ahead of the <a href="https://github.com/viberfasend/clubpub/releases/latest">latest release</a>. A running server describes its own version at <code>/api/v1/openapi.json</code>.</p>
+        <p class="buttons">
+          <a class="button primary" href="#reference">All {{OPERATION_COUNT}} operations</a>
+          <a class="button" href="openapi.json">openapi.json</a>
+          <a class="button" href="https://github.com/viberfasend/clubpub/blob/main/docs/spec.md#510-client-api">Specification</a>
+        </p>
+        <h2>On this page</h2>
+        <ul class="plain">
+          <li><a href="#rules">Rules for every call</a>: login, CSRF, errors, lists</li>
+          <li><a href="#bodies">Request bodies</a> that the OpenAPI document leaves open</li>
+          <li><a href="#outside">Routes outside the JSON API</a>: ActivityPub, calendar, RSS, map</li>
+          <li><a href="#gaps">Known gaps</a></li>
+          <li><a href="#reference">Generated reference</a> for the JSON API</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap" id="rules">
+      <h2>Rules for every call</h2>
+      <div class="columns">
+        <div>
+          <h3>Login</h3>
+          <p><code>POST /api/v1/auth/login</code> sets the cookie <code>__Host-session</code> (<code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=Lax</code>). Send it with every request that needs a login. There are no API keys or tokens.</p>
+          <ul>
+            <li>Club accounts use <code>/api/v1/me/…</code>. A session ends after 8 hours without use, or after 30 days.</li>
+            <li>Admin accounts use <code>/api/v1/admin/…</code>. A session ends after 2 hours without use, or after 12 hours. Admins have no club, so <code>/me/…</code> answers <code>403</code> for them.</li>
+            <li>Without a session: <code>401 unauthenticated</code>. With the wrong role: <code>403 forbidden</code>.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Requests that change something</h3>
+          <p>Every request other than <code>GET</code> needs both, or it gets <code>403 csrf_failed</code>. This includes login and requests without a body.</p>
+          <ul>
+            <li><code>Content-Type: application/json</code> (for <code>PATCH</code> also <code>application/merge-patch+json</code>)</li>
+            <li><code>Origin</code> equal to the configured <code>[web] base_url</code>, or <code>Sec-Fetch-Site: same-origin</code></li>
+          </ul>
+          <p>There are no CORS headers. A browser client has to run on the same domain as ClubPub.</p>
+        </div>
+        <div>
+          <h3>Errors</h3>
+<pre tabindex="0" role="region" aria-label="Shape of an error answer"><code>{
+  "error": "validation_failed",
+  "message": "…",
+  "fields": { "start_local": "start_in_past" }
+}</code></pre>
+          <p><code>fields</code> appears when single fields are at fault. The <a href="https://github.com/viberfasend/clubpub/blob/main/docs/spec.md#5106-error-codes">list of codes</a> is in the specification.</p>
+        </div>
+        <div>
+          <h3>Lists, times and limits</h3>
+          <ul>
+            <li>Lists take <code>page</code> and <code>per_page</code> (default 20, at most 100) and answer <code>items</code>, <code>page</code>, <code>per_page</code>, <code>total</code>.</li>
+            <li>Timestamps are RFC 3339 in UTC. Event times are entered as local time plus a time zone.</li>
+            <li>Bodies may be up to 64 KiB. Unknown fields are refused with <code>400 unknown_field</code>.</li>
+            <li>Rate limits answer <code>429</code> with <code>Retry-After</code>.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap" id="bodies">
+      <h2>Request bodies the document leaves open</h2>
+      <p class="text">For these operations the OpenAPI document says only “JSON”. The fields below are taken from the code. A question mark means optional.</p>
+      <div class="table" tabindex="0" role="region" aria-labelledby="t-bodies">
+        <table>
+          <caption id="t-bodies">Fields of untyped request bodies</caption>
+          <thead><tr><th scope="col">Operation</th><th scope="col">Fields</th></tr></thead>
+          <tbody>
+            <tr data-body="POST /api/v1/me/events"><th scope="row"><code class="route"><b>POST</b> /api/v1/me/events</code></th><td><code>name</code> (3–200 characters), <code>start_local</code> (<code>2027-06-12T14:00</code>, or a date for all-day events), <code>end_local?</code>, <code>all_day?</code>, <code>timezone?</code> (default: the server's), <code>description?</code> (plain text, up to 5000), <code>category?</code> (default: the club's), <code>location_name?</code> (up to 150), <code>address? {street?, postal_code?, locality?}</code>, <code>location? {lat, lon}</code>. An event cannot start in the past or last longer than 14 days.</td></tr>
+            <tr data-body="PATCH /api/v1/me/events/{uuid}"><th scope="row"><code class="route"><b>PATCH</b> /api/v1/me/events/{uuid}</code></th><td>The same fields, all optional, plus <code>status?</code> (<code>scheduled</code> or <code>postponed</code>). <code>null</code> does not clear a field yet (<a href="https://github.com/viberfasend/clubpub/issues/45">#45</a>).</td></tr>
+            <tr data-body="PATCH /api/v1/me/club"><th scope="row"><code class="route"><b>PATCH</b> /api/v1/me/club</code></th><td>All optional: <code>name</code>, <code>summary</code> (up to 500), <code>category</code>, <code>legal_form</code> (<code>registered</code> or <code>unregistered</code>), <code>register_nr</code>, <code>register_court</code>, <code>website</code> (https), <code>address {street?, postal_code?, locality?}</code>, <code>location {lat, lon}</code>, <code>discoverable</code>. The <code>slug</code> cannot change.</td></tr>
+            <tr data-body="POST /api/v1/me/feed-sources"><th scope="row"><code class="route"><b>POST</b> /api/v1/me/feed-sources</code></th><td><code>url</code> (https), <code>default_kind</code> (<code>event</code>, <code>note</code> or <code>review</code>), <code>publish_policy</code> (<code>review</code> or <code>automatic</code>), <code>mapping</code> (<a href="https://github.com/viberfasend/clubpub/blob/main/docs/spec.md#5152-feed-adapter-and-mapping">format</a>), <code>terms_version</code>, <code>poll_interval_seconds?</code> (300–86400). <code>ai_assistance</code> and <code>ai_notice_version</code> are reserved; asking for AI is refused.</td></tr>
+            <tr data-body="PATCH /api/v1/me/feed-sources/{id}"><th scope="row"><code class="route"><b>PATCH</b> /api/v1/me/feed-sources/{id}</code></th><td>The same fields, all optional.</td></tr>
+            <tr data-body="POST /api/v1/me/feed-sources/{id}/preview"><th scope="row"><code class="route"><b>POST</b> /api/v1/me/feed-sources/{id}/preview</code></th><td><code>limit?</code> (default 10, at most 25)</td></tr>
+            <tr data-body="POST /api/v1/me/feed-sources/{id}/activate"><th scope="row"><code class="route"><b>POST</b> /api/v1/me/feed-sources/{id}/activate</code></th><td><code>existing</code>: what happens to items already seen: <code>skip</code>, <code>review</code> or <code>publish_approved</code></td></tr>
+            <tr data-body="PATCH /api/v1/me/feed-items/{id}"><th scope="row"><code class="route"><b>PATCH</b> /api/v1/me/feed-items/{id}</code></th><td><code>decision</code> (<code>pending</code>, <code>approved</code> or <code>ignored</code>), <code>reviewed_kind?</code> (<code>event</code> or <code>note</code>), <code>event?</code> or <code>note?</code> (the corrected draft, shaped like in the answer), <code>content_hash?</code> (refuses the change if the draft has changed since)</td></tr>
+            <tr data-body="POST /api/v1/admin/clubs/{id}/reject"><th scope="row"><code class="route"><b>POST</b> /api/v1/admin/clubs/{id}/reject</code></th><td><code>reason</code> (up to 1000 characters)</td></tr>
+            <tr data-body="POST /api/v1/admin/clubs/{id}/suspend"><th scope="row"><code class="route"><b>POST</b> /api/v1/admin/clubs/{id}/suspend</code></th><td><code>reason</code> (up to 1000 characters)</td></tr>
+            <tr data-body="POST /api/v1/admin/domain-blocks"><th scope="row"><code class="route"><b>POST</b> /api/v1/admin/domain-blocks</code></th><td><code>domain</code>, <code>reason</code> (up to 1000 characters), <code>public_note?</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="wrap" id="outside">
+      <h2>Routes outside the JSON API</h2>
+      <p class="text">These are public and not part of the OpenAPI document. <code>{slug}</code> is a club's short name. Opened in a browser, club, event, announcement and relay addresses redirect (<code>303</code>) to your site. They answer with ActivityPub data when the request accepts <code>application/activity+json</code>.</p>
+      <div class="table" tabindex="0" role="region" aria-labelledby="t-feeds">
+        <table>
+          <caption id="t-feeds">Calendar, RSS and map</caption>
+          <thead><tr><th scope="col">Route</th><th scope="col">What it is</th></tr></thead>
+          <tbody>
+            <tr data-route="GET /events.ics"><th scope="row"><code class="route"><b>GET</b> /events.ics</code></th><td>iCal feed of all clubs' events</td></tr>
+            <tr data-route="GET /events.rss"><th scope="row"><code class="route"><b>GET</b> /events.rss</code></th><td>RSS feed of all clubs' events and announcements</td></tr>
+            <tr><th scope="row"><code class="route"><b>GET</b> /v/{slug}.ics</code></th><td>iCal feed of one club</td></tr>
+            <tr><th scope="row"><code class="route"><b>GET</b> /v/{slug}.rss</code></th><td>RSS feed of one club</td></tr>
+            <tr data-route="GET /map.geojson"><th scope="row"><code class="route"><b>GET</b> /map.geojson</code></th><td>Clubs and upcoming events that have coordinates, as GeoJSON points</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="text">All of them take the filters <code>category</code>, <code>place</code>, <code>from</code>, <code>to</code> and <code>limit</code> (<a href="https://github.com/viberfasend/clubpub/blob/main/docs/spec.md#59-feeds-and-map-data">details</a>).</p>
+      <div class="table" tabindex="0" role="region" aria-labelledby="t-ap">
+        <table>
+          <caption id="t-ap">ActivityPub and discovery, used by other servers</caption>
+          <thead><tr><th scope="col">Route</th><th scope="col">What it is</th></tr></thead>
+          <tbody>
+            <tr data-route="GET /.well-known/webfinger"><th scope="row"><code class="route"><b>GET</b> /.well-known/webfinger</code></th><td>WebFinger: finds a club by its address, with <code>?resource=acct:slug@domain</code></td></tr>
+            <tr data-route="GET /.well-known/nodeinfo"><th scope="row"><code class="route"><b>GET</b> /.well-known/nodeinfo</code></th><td>Points to the NodeInfo document and the relay</td></tr>
+            <tr data-route="GET /nodeinfo/2.1"><th scope="row"><code class="route"><b>GET</b> /nodeinfo/2.1</code></th><td>NodeInfo: software, version, number of active clubs</td></tr>
+            <tr data-route="GET /v/{slug}"><th scope="row"><code class="route"><b>GET</b> /v/{slug}</code></th><td>The club as an ActivityPub <code>Group</code></td></tr>
+            <tr data-route="POST /v/{slug}/inbox"><th scope="row"><code class="route"><b>POST</b> /v/{slug}/inbox</code></th><td>Receives signed activities for one club: follows, replies, likes</td></tr>
+            <tr data-route="GET /v/{slug}/outbox"><th scope="row"><code class="route"><b>GET</b> /v/{slug}/outbox</code></th><td>The club's published events and announcements, paged</td></tr>
+            <tr data-route="GET /v/{slug}/followers"><th scope="row"><code class="route"><b>GET</b> /v/{slug}/followers</code></th><td>Number of followers only; the list stays private</td></tr>
+            <tr data-route="GET /v/{slug}/following"><th scope="row"><code class="route"><b>GET</b> /v/{slug}/following</code></th><td>Always 0: clubs follow nobody</td></tr>
+            <tr data-route="POST /inbox"><th scope="row"><code class="route"><b>POST</b> /inbox</code></th><td>Shared inbox for all clubs</td></tr>
+            <tr data-route="GET /e/{uuid}"><th scope="row"><code class="route"><b>GET</b> /e/{uuid}</code></th><td>An event as an ActivityPub object; <code>410</code> once deleted</td></tr>
+            <tr data-route="GET /n/{uuid}"><th scope="row"><code class="route"><b>GET</b> /n/{uuid}</code></th><td>An announcement as an ActivityPub object; <code>410</code> once deleted</td></tr>
+            <tr data-route="GET /relay"><th scope="row"><code class="route"><b>GET</b> /relay</code></th><td>The relay account that Mobilizon servers can follow</td></tr>
+            <tr data-route="POST /relay/inbox"><th scope="row"><code class="route"><b>POST</b> /relay/inbox</code></th><td>Receives signed activities for the relay</td></tr>
+            <tr data-route="GET /relay/outbox"><th scope="row"><code class="route"><b>GET</b> /relay/outbox</code></th><td>The relay's pointers to upcoming events</td></tr>
+            <tr data-route="GET /relay/followers"><th scope="row"><code class="route"><b>GET</b> /relay/followers</code></th><td>Number of servers following the relay</td></tr>
+            <tr data-route="GET /relay/announces/{uuid}"><th scope="row"><code class="route"><b>GET</b> /relay/announces/{uuid}</code></th><td>One of the relay's pointers</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="table" tabindex="0" role="region" aria-labelledby="t-ops">
+        <table>
+          <caption id="t-ops">Operations</caption>
+          <thead><tr><th scope="col">Route</th><th scope="col">What it is</th></tr></thead>
+          <tbody>
+            <tr data-route="GET /healthz"><th scope="row"><code class="route"><b>GET</b> /healthz</code></th><td>Answers <code>200 ok</code> when the server and its database work</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="text">Which status each route gives for unknown, suspended and deleted clubs is in the <a href="https://github.com/viberfasend/clubpub/blob/main/docs/spec.md#52-url-scheme">URL scheme</a> of the specification.</p>
+    </section>
+
+    <section class="wrap" id="gaps">
+      <h2>Known gaps</h2>
+      <div class="text">
+        <p>In the OpenAPI document:</p>
+        <ul class="plain">
+          <li>It has no security schemes. Login and CSRF rules are described <a href="#rules">above</a> only.</li>
+          <li>Error answers have no schema. They all have the shape shown <a href="#rules">above</a>.</li>
+          <li>Some request bodies have no schema. They are listed <a href="#bodies">above</a>.</li>
+          <li>A server with <code>[feeds] enabled = false</code>, the default, leaves the feed import routes out of its own document. This page shows them.</li>
+        </ul>
+        <p>In the specification, but not built. These routes do not exist yet:</p>
+        <ul class="plain">
+          <li data-unbuilt="POST /api/v1/reports"><code>POST /api/v1/reports</code> (<a href="https://github.com/viberfasend/clubpub/issues/29">#29</a>)</li>
+          <li data-unbuilt="POST /api/v1/me/inbox/{id}/report"><code>POST /api/v1/me/inbox/{id}/report</code> (<a href="https://github.com/viberfasend/clubpub/issues/29">#29</a>)</li>
+          <li data-unbuilt="GET /api/v1/admin/reports"><code>GET /api/v1/admin/reports</code> (<a href="https://github.com/viberfasend/clubpub/issues/29">#29</a>)</li>
+          <li data-unbuilt="GET /api/v1/admin/reports/{id}"><code>GET /api/v1/admin/reports/{id}</code> (<a href="https://github.com/viberfasend/clubpub/issues/29">#29</a>)</li>
+          <li data-unbuilt="POST /api/v1/admin/reports/{id}/resolve"><code>POST /api/v1/admin/reports/{id}/resolve</code> (<a href="https://github.com/viberfasend/clubpub/issues/29">#29</a>)</li>
+          <li data-unbuilt="GET /api/v1/admin/mail"><code>GET /api/v1/admin/mail</code> (<a href="https://github.com/viberfasend/clubpub/issues/30">#30</a>)</li>
+          <li data-unbuilt="DELETE /api/v1/me/club"><code>DELETE /api/v1/me/club</code></li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <section class="reference" id="reference" aria-label="Generated reference of the JSON API">
+    <div id="redoc">
+      <div class="wrap fallback">
+        <h2>Generated reference</h2>
+        <p>This part needs JavaScript. Without it, use the <a href="../#api">list of all operations</a> or the <a href="openapi.json">openapi.json</a> file.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <div class="wrap">
+      <p>The generated reference is rendered by <a href="https://github.com/Redocly/redoc">Redoc</a> {{REDOC_VERSION}} (<a href="redoc.LICENSE.txt">MIT licence</a>), served from this site with its telemetry and remote logo turned off.</p>
+      <p>This page loads nothing from third parties, sets no cookies and does not track you. It is hosted by GitHub Pages.</p>
+    </div>
+  </footer>
+</body>
+</html>
