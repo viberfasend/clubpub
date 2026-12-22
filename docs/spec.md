@@ -102,6 +102,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-22 | §4, §4.1, §5.3, §5.10.3, §5.10.5, §5.11.1, §5.11.7, §5.13.2, §5.15 | Documentation brought in line with the code, no change in behaviour: the reference UI has registration, password reset, admin club and feed pages; `approve`/`reject` are built; `GET /admin/mail` and the report routes are the only admin routes not built; F-11 is implemented except AI (AC-37); accepted terms are stored in `account.terms_version` (the text named `declaration_version`); `postal_code` follows `postal_code_pattern`. |
 | 2026-12-22 | §5.8 AC-39, §5.10.3, §5.15.5, §5.15.6 | A club can pause its own feed source: `POST /api/v1/me/feed-sources/{id}/pause` turns an `active` source `paused` (else `409 invalid_state`), drops its poll job and stops a poll in flight from writing drafts or publishing; `activate` resumes (#86). |
 | 2026-12-22 | §5.8, §5.10.1 | AC-17 pinned down: the OpenAPI document lists every routed `/api/v1` path and method. The public club, event and note routes were served but missing from it ([#85](https://github.com/viberfasend/clubpub/issues/85)); no change in route behaviour. |
+| 2026-12-22 | §5.11.7 | M-01 wording fits both triggers (registration and email change): „Falls Sie das nicht angefordert haben" instead of „Wenn Sie sich nicht registriert haben"; no full stop directly after `{link}` (mail clients may include it in the link) (#89). |
 
 ### 0.3 Open questions
 
@@ -2049,8 +2050,8 @@ placeholders and structure in English.
 Bodies (each ends with the signature `– {instance}\n{web.base_url}`):
 
 - **M-01:** „Guten Tag, bitte bestätigen Sie Ihre E-Mail-Adresse für
-  {instance} mit diesem Link: {link}. Der Link ist 24 Stunden gültig. Wenn Sie
-  sich nicht registriert haben, ignorieren Sie diese E-Mail.“
+  {instance} mit diesem Link: {link} Der Link ist 24 Stunden gültig. Falls Sie
+  das nicht angefordert haben, ignorieren Sie diese E-Mail.“
 - **M-02:** „Ein neuer Verein wartet auf Freigabe: {club} ({slug}),
   {locality}. {flags} Prüfen: {admin_link}“ (`[web] admin_club`) – `{flags}` lists warnings such as
   „Postleitzahl außerhalb der Region“.
