@@ -127,6 +127,10 @@ impl Object for RemoteActor {
     type Kind = RemoteActorJson;
     type Error = Error;
 
+    fn id(&self) -> &Url {
+        &self.id
+    }
+
     fn last_refreshed_at(&self) -> Option<DateTime<Utc>> {
         DateTime::parse_from_rfc3339(&self.row.fetched_at)
             .ok()
@@ -138,7 +142,7 @@ impl Object for RemoteActor {
         row.map(RemoteActor::new).transpose()
     }
 
-    async fn delete(self, data: &Data<AppState>) -> Result<(), Error> {
+    async fn delete(&self, data: &Data<AppState>) -> Result<(), Error> {
         // Fetch returned 410/Tombstone: purge the sender's data
         // (spec §5.5.1 Delete, §5.5.4 coverage table).
         delete_remote_actor(&data.db, &self.row.id).await?;
@@ -193,10 +197,6 @@ impl Object for RemoteActor {
 }
 
 impl Actor for RemoteActor {
-    fn id(&self) -> Url {
-        self.id.clone()
-    }
-
     fn public_key_pem(&self) -> &str {
         &self.public_key_pem
     }

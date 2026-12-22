@@ -32,11 +32,11 @@ pub fn router(federation: FederationConfig<AppState>) -> Router {
         )
         .route("/nodeinfo/2.1", get(federation::nodeinfo::nodeinfo))
         // [Spec] actors, inbox, outbox, collections
-        .route("/v/:slug", get(federation::actors::club))
-        .route("/v/:slug/inbox", post(federation::inbox::actor_inbox))
-        .route("/v/:slug/outbox", get(federation::outbox::outbox))
-        .route("/v/:slug/followers", get(federation::outbox::followers))
-        .route("/v/:slug/following", get(federation::outbox::following))
+        .route("/v/{slug}", get(federation::actors::club))
+        .route("/v/{slug}/inbox", post(federation::inbox::actor_inbox))
+        .route("/v/{slug}/outbox", get(federation::outbox::outbox))
+        .route("/v/{slug}/followers", get(federation::outbox::followers))
+        .route("/v/{slug}/following", get(federation::outbox::following))
         .route("/inbox", post(federation::inbox::shared_inbox))
         // [Conv] relay for Mobilizon
         .route("/relay", get(federation::actors::relay))
@@ -44,12 +44,12 @@ pub fn router(federation: FederationConfig<AppState>) -> Router {
         .route("/relay/outbox", get(federation::relay::relay_outbox))
         .route("/relay/followers", get(federation::relay::relay_followers))
         .route(
-            "/relay/announces/:uuid",
+            "/relay/announces/{uuid}",
             get(federation::relay::relay_announce),
         )
         // Objects
-        .route("/e/:uuid", get(federation::objects::event))
-        .route("/n/:uuid", get(federation::objects::note))
+        .route("/e/{uuid}", get(federation::objects::event))
+        .route("/n/{uuid}", get(federation::objects::note))
         // Feeds and map
         .route("/events.ics", get(feeds_ical))
         .route("/events.rss", get(feeds_rss))

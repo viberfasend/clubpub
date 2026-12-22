@@ -5598,7 +5598,7 @@ async fn start_feed_server(note_count: usize) -> (String, tokio::task::JoinHandl
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let router = axum::Router::new().route(
-        "/feed/:prefix",
+        "/feed/{prefix}",
         axum::routing::get(
             move |axum::extract::Path(prefix): axum::extract::Path<String>| {
                 let xml = ac32_feed_xml(&prefix, note_count);

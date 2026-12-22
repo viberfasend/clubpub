@@ -47,6 +47,10 @@ impl Object for LocalActor {
     type Kind = serde_json::Value;
     type Error = Error;
 
+    fn id(&self) -> &Url {
+        &self.id
+    }
+
     async fn read_from_id(object_id: Url, data: &Data<AppState>) -> Result<Option<Self>, Error> {
         let actor = find_actor_by_ap_id(&data.db, object_id.as_str()).await?;
         actor.map(LocalActor::new).transpose()
@@ -86,10 +90,6 @@ impl Object for LocalActor {
 }
 
 impl ActorTrait for LocalActor {
-    fn id(&self) -> Url {
-        self.id.clone()
-    }
-
     fn public_key_pem(&self) -> &str {
         &self.actor.public_key_pem
     }

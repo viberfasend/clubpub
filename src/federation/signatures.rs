@@ -16,7 +16,7 @@ use base64::Engine;
 use rsa::pkcs1v15::VerifyingKey;
 use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
 use rsa::signature::Verifier;
-use rsa::{Pkcs1v15Sign, RsaPrivateKey, RsaPublicKey};
+use rsa::{Pkcs1v15Sign, PrivateKey, PublicKey};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -297,7 +297,7 @@ pub fn verify_signature(
 ) -> Result<(), SignatureError> {
     let signing_string = build_signing_string(method, uri, &params.headers, headers, params)?;
     let public_key =
-        RsaPublicKey::from_public_key_pem(public_key_pem).map_err(|_| SignatureError::Invalid)?;
+        PublicKey::from_public_key_pem(public_key_pem).map_err(|_| SignatureError::Invalid)?;
     let signature = Base64
         .decode(params.signature.trim())
         .map_err(|_| SignatureError::Invalid)?;
@@ -326,7 +326,7 @@ pub fn sign_outgoing(
     // actually sent, so signature and header cannot diverge).
     date: &str,
 ) -> Result<String, Error> {
-    let private_key = RsaPrivateKey::from_pkcs8_pem(private_key_pem)
+    let private_key = PrivateKey::from_pkcs8_pem(private_key_pem)
         .map_err(|err| Error::Internal(anyhow::anyhow!("parse private key: {err}")))?;
     let digest = Base64.encode(Sha256::digest(body));
     let signing_string = format!(
@@ -374,7 +374,7 @@ mod tests {
         let signing_string = format!(
             "(request-target): post {path}\nhost: {host}\ndate: {date}\ndigest: SHA-256={digest}"
         );
-        let key = RsaPrivateKey::from_pkcs8_pem(private_key).expect("parse key");
+        let key = PrivateKey::from_pkcs8_pem(private_key).expect("parse key");
         let sig = key
             .sign(
                 Pkcs1v15Sign::new::<Sha256>(),

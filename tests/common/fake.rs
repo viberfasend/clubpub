@@ -19,7 +19,7 @@ use axum::Router;
 use base64::engine::general_purpose::STANDARD as Base64;
 use base64::Engine;
 use rsa::pkcs8::DecodePrivateKey;
-use rsa::{Pkcs1v15Sign, RsaPrivateKey};
+use rsa::{Pkcs1v15Sign, PrivateKey};
 use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -75,7 +75,7 @@ pub async fn start() -> FakeRemote {
         .route("/users/alice/inbox", post(record))
         // Delivery classification tests: answer with the given status code
         // (429 also sends `Retry-After: 120`).
-        .route("/fail/:code", post(fail))
+        .route("/fail/{code}", post(fail))
         // Host health tests: switchable answer (§5.6).
         .route("/flaky", post(flaky))
         .with_state(state);
@@ -244,7 +244,7 @@ pub fn signed_post_with_date(
     key_id: &str,
     date_time: std::time::SystemTime,
 ) -> Request<axum::body::Body> {
-    let private_key = RsaPrivateKey::from_pkcs8_pem(private_key_pem).expect("parse test key");
+    let private_key = PrivateKey::from_pkcs8_pem(private_key_pem).expect("parse test key");
     let digest = Base64.encode(Sha256::digest(body));
     let date = httpdate::fmt_http_date(date_time);
     // The signing string is built exactly like the library verifies it:

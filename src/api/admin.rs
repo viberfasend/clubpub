@@ -45,7 +45,6 @@ pub struct AdminSession {
     pub account: Account,
 }
 
-#[async_trait::async_trait]
 impl<S> FromRequestParts<S> for AdminSession
 where
     S: Send + Sync,

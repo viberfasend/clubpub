@@ -490,7 +490,6 @@ pub struct Session {
     pub id_hash: String,
 }
 
-#[async_trait::async_trait]
 impl<S> FromRequestParts<S> for Session
 where
     S: Send + Sync,
