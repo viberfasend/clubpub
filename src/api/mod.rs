@@ -41,7 +41,7 @@ use crate::federation::FedData;
 pub const MAX_API_BODY: usize = 64 * 1024;
 
 /// Base of the OpenAPI document: info and schemas. The paths are added only by
-/// `utoipa_axum::routes!` in [`api_router`]; do not list them here.
+/// `utoipa_axum::routes!` in [`api_registry`]; do not list them here.
 ///
 /// Spec: §5.10.1, ADR 0015
 #[derive(OpenApi)]
@@ -51,16 +51,16 @@ pub const MAX_API_BODY: usize = 64 * 1024;
 )]
 pub struct ApiDoc;
 
-/// Builds the `/api/v1` router and its OpenAPI document from one registry
-/// (ADR 0015: route and documentation cannot be added separately). The 64 KiB
-/// body limit of §5.12 applies to the API routes.
+/// The one registry of all `/api/v1` handlers: router and OpenAPI document are
+/// both taken from it (ADR 0015: route and documentation cannot be added
+/// separately).
 ///
-/// Spec: §5.10.1, §5.12
-pub fn api_router() -> Router {
+/// Spec: §5.10.1
+fn api_registry() -> OpenApiRouter {
     // One `routes!` call per handler: utoipa-axum 0.1 folds a multi-handler
     // `routes!` into a single MethodRouter, which panics on two same-method
     // handlers (axum "overlapping method route").
-    let (router, mut api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
+    OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes![public::instance])
         .routes(routes![legal::terms])
         .routes(routes![public::categories])
@@ -123,8 +123,32 @@ pub fn api_router() -> Router {
         .routes(routes![feeds::patch_feed_item])
         .routes(routes![feeds::publish_feed_item])
         .routes(routes![openapi_json])
-        .split_for_parts();
+}
+
+/// Router and tagged OpenAPI document from [`api_registry`].
+fn api_parts() -> (Router, utoipa::openapi::OpenApi) {
+    let (router, mut api) = api_registry().split_for_parts();
     tag_operations(&mut api);
+    (router, api)
+}
+
+/// The complete OpenAPI document, feed routes included, without a running
+/// server, configuration or database. `examples/openapi.rs` prints it for the
+/// project page. A server serves the same document at
+/// `GET /api/v1/openapi.json`, minus the feed routes while feeds are disabled
+/// (see [`openapi_json`]).
+///
+/// Spec: §5.10.1, §5.15.6
+pub fn openapi_document() -> utoipa::openapi::OpenApi {
+    api_parts().1
+}
+
+/// Builds the `/api/v1` router with its OpenAPI document. The 64 KiB body
+/// limit of §5.12 applies to the API routes.
+///
+/// Spec: §5.10.1, §5.12
+pub fn api_router() -> Router {
+    let (router, api) = api_parts();
     router
         // The document served by [`openapi_json`].
         .layer(Extension(Arc::new(api)))

@@ -2546,6 +2546,12 @@ async fn ac17_openapi_document_lists_implemented_routes() {
     assert_eq!(response.status(), StatusCode::OK);
     let doc = common::body_json(response).await;
     assert_eq!(doc["openapi"], "3.1.0", "OpenAPI 3.1 (§5.10.1)");
+    // The project page is generated from the same document (examples/openapi.rs).
+    assert_eq!(
+        serde_json::to_value(clubpub::api::openapi_document()).unwrap(),
+        doc,
+        "openapi_document() equals the served document"
+    );
 
     let mut documented = BTreeSet::new();
     for (path, item) in doc["paths"].as_object().expect("paths object") {
