@@ -102,6 +102,43 @@ TLS modes (`starttls`/`tls`/`none`), provider examples (Gmail, Mailgun,
 SendGrid, SES, local Postfix relay), DNS records (SPF, DKIM, DMARC) and
 troubleshooting.
 
+## 6b. Inbound feed import (optional, off by default)
+
+Clubs can import their own RSS 2.0/Atom 1.0 feeds (events and
+announcements) with review and durable publishing (spec §5.15). The feature
+is **off by default**; enable it in `config.toml`:
+
+```toml
+[feeds]
+enabled = true
+# optional; the values shown are the defaults (spec §5.7.2)
+poll_interval_seconds = 900   # 5 minutes to 24 hours
+max_sources_per_club = 3
+max_preview_items = 25
+max_response_bytes = 1048576  # 64 KiB to 1 MiB
+max_items_per_poll = 100
+```
+
+Restart the backend after the change. What clubs can do then (via the API,
+§5.15.6 – the reference web UI consumes these routes):
+
+- create a feed source (HTTPS URL, mapping, interval), preview up to
+  `max_preview_items` drafts, correct and approve them, then activate;
+- choose `publish_policy = "automatic"` to publish valid deterministic items
+  without review, or `"review"` to approve every item themselves;
+- watch the source health and the review queue, and trigger a manual poll
+  (at most once per source per minute).
+
+Where errors show: a failing source gets `status = "error"` with
+`last_error_code` (visible in `GET /api/v1/me/feed-sources/{id}`), the club
+receives the mails M-13/M-14 (problem / reachable again) and M-15 (review
+digest) at its account address – with `[smtp]` by mail, without it as
+`pending_mail` rows for the admin. Feed URLs, response bodies and feed text
+never appear in logs; only `url_hash`, source id and error codes are logged
+(§5.15.7). AI-assisted classification (`[feeds.ai]`) is **not available**:
+it waits for the legal/provider review (§5.15.8), and `enabled = true` there
+is refused at startup.
+
 ## 7. Backups
 
 `clubpub backup` writes a consistent snapshot (`VACUUM INTO`, mode 0600 in
