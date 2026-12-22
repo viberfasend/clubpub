@@ -9,7 +9,7 @@ subscribe to them in their calendar. No app, no account, no ads.
 It starts with the clubs (*Vereine*) of the Saarland, Germany – but nothing
 in the core is tied to a country or language: region, time zone, language and
 legal texts are configuration ([spec §5.14](docs/spec.md#514-region-and-language-neutrality)).
-English and German are built in; the Saarland pilot runs in German.
+English, German and French are built in; the Saarland pilot runs in German.
 
 [![CI](https://github.com/viberfasend/clubpub/actions/workflows/ci.yml/badge.svg)](https://github.com/viberfasend/clubpub/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
@@ -29,8 +29,8 @@ reach people wherever they already are:
 - **Calendar:** every club and the whole region have an iCal feed (`.ics`)
   that Google, Apple, Outlook and Thunderbird can subscribe to.
 - **Map and website:** a map of all clubs and upcoming events, plus RSS.
-- **Any region, any language:** configure your region and language; English
-  and German are built in, more can be added as locale modules.
+- **Any region, any language:** configure your region and language; English,
+  German and French are built in, more can be added as locale modules.
 - **Privacy first:** no tracking, no third-party scripts, no cookies for
   visitors, data stays on one server in the region.
 
@@ -100,7 +100,7 @@ yet.
 | Announcements, club profile updates | ✅ done |
 | Map data (GeoJSON), iCal and RSS feeds | ✅ done |
 | Abuse protection (rate limits, SSRF protection, response headers) | ✅ done |
-| Region- and language-neutral core (locales `en`, `de`) | ✅ done |
+| Region- and language-neutral core (locales `en`, `de`, `fr`) | ✅ done |
 | JSON API (`/api/v1`), club login, CSRF, data export | ✅ done |
 | Inbound RSS/Atom import with review and durable publishing | ✅ done – deterministic import available ([spec §5.15](docs/spec.md#515-inbound-feed-import-f-11)); AI-assisted classification is not available (legal review open, §5.15.8) |
 | CLI (`serve`/`healthcheck`/`backup`/`admin`/`club`/`domain-block`/`mail test`) | ✅ done |
