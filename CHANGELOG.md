@@ -10,6 +10,19 @@ do not add entries under Unreleased in feature PRs.
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/viberfasend/clubpub/compare/v0.3.0...v0.4.0) - 2026-12-22
+
+### Added
+
+- *(api)* Let a club pause a feed source ([#87](https://github.com/viberfasend/clubpub/pull/87))
+- *(locale)* Add French locale (fr) ([#92](https://github.com/viberfasend/clubpub/pull/92))
+
+### Fixed
+
+- *(api)* List the public routes in the OpenAPI document (§5.10.1) ([#88](https://github.com/viberfasend/clubpub/pull/88))
+- *(mail)* M-01 wording fits email change, no full stop after link ([#89](https://github.com/viberfasend/clubpub/pull/89)) ([#91](https://github.com/viberfasend/clubpub/pull/91))
+- *(api)* PATCH null clears optional event fields; remove private key after Delete{Group} ([#95](https://github.com/viberfasend/clubpub/pull/95))
+
 ## [0.3.0](https://github.com/viberfasend/clubpub/compare/v0.2.0...v0.3.0) - 2026-12-22
 
 ### Added
