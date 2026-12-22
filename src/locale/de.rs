@@ -92,8 +92,8 @@ pub fn mail(id: MailId, p: &MailParams<'_>) -> (String, String) {
         MailId::M01 => (
             format!("{}: Bitte E-Mail-Adresse bestätigen", p.instance),
             format!(
-                "Guten Tag, bitte bestätigen Sie Ihre E-Mail-Adresse für {} mit diesem Link: {}. \
-                 Der Link ist 24 Stunden gültig. Wenn Sie sich nicht registriert haben, ignorieren \
+                "Guten Tag, bitte bestätigen Sie Ihre E-Mail-Adresse für {} mit diesem Link: {} \
+                 Der Link ist 24 Stunden gültig. Falls Sie das nicht angefordert haben, ignorieren \
                  Sie diese E-Mail.",
                 p.instance, p.link
             ),

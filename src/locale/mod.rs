@@ -346,7 +346,7 @@ mod mail_tests {
         assert!(
             de(MailId::M01).1.starts_with(
                 "Guten Tag, bitte bestätigen Sie Ihre E-Mail-Adresse für Vereine im Saarland mit \
-                 diesem Link: https://vereine.example/registrieren/bestaetigen?token=abc. Der Link \
+                 diesem Link: https://vereine.example/registrieren/bestaetigen?token=abc Der Link \
                  ist 24 Stunden gültig."
             ),
             "M-01 body"
