@@ -24,7 +24,7 @@ use crate::db::audit;
 use crate::db::blocks::insert_domain_block;
 use crate::db::models::Actor;
 use crate::domain::error::{DomainError, DomainResult};
-use crate::federation::activities::enqueue_activity;
+use crate::federation::activities::enqueue_activity_with_extra_tx;
 use crate::federation::FedData;
 use sqlx::SqlitePool;
 
@@ -454,9 +454,17 @@ pub async fn delete_club(
     {
         targets.push(relay.id);
     }
-    enqueue_activity(data, &club, &delete, &targets)
+    let mut tx = crate::db::begin_write(&data.db)
         .await
         .map_err(DomainError::internal)?;
+    // The servers of authors the club replied to hold copies too (§5.6).
+    let replied = crate::db::queue::list_replied_actor_inboxes(&mut *tx, club.id)
+        .await
+        .map_err(DomainError::internal)?;
+    enqueue_activity_with_extra_tx(&mut tx, &club, &delete, &targets, replied)
+        .await
+        .map_err(DomainError::internal)?;
+    tx.commit().await.map_err(DomainError::internal)?;
     // Purge (§5.11.5). Reactions to the club's objects go first (§5.13.2).
     // The `actor` row stays (status `deleted`), so the club's inbox items are
     // deleted explicitly. The rest of the purge runs in one transaction

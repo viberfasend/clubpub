@@ -58,6 +58,7 @@
         "GET /api/v1/me/inbox": "List replies and mentions from the Fediverse",
         "PATCH /api/v1/me/inbox/{id}": "Mark an inbox item read or unread",
         "DELETE /api/v1/me/inbox/{id}": "Delete an inbox item",
+        "POST /api/v1/me/inbox/{id}/reply": "Reply to an inbox item in the Fediverse",
         "PUT /api/v1/me/password": "Change your password",
         "PUT /api/v1/me/email": "Change your login email",
         "GET /api/v1/me/export": "Download all data of your club"

@@ -107,7 +107,7 @@ yet.
 | `[legal]`/terms, backups, retention, graceful shutdown | ✅ done |
 | Container image, releases, production `deploy/` files, [install guide](docs/install.md) | ✅ done |
 | Self-registration with approval, email, password reset ([email guide](docs/email.md)) | ✅ done |
-| Inbox for replies and mentions, likes and boosts counted (API) | ✅ done |
+| Inbox for replies and mentions with federated answers, likes and boosts counted (API) | ✅ done |
 | Moderation via admin API and CLI: approve, suspend, delete, domain blocks, audit log | ✅ done |
 | Reference web UI ([separate project](https://github.com/viberfasend/clubpub-web)) | ✅ done for the pilot; the inbox view is open |
 | Interoperability run against real Mastodon and Mobilizon servers | ⏳ next ([#17](https://github.com/viberfasend/clubpub/issues/17)) |

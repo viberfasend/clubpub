@@ -106,6 +106,7 @@ fn api_registry() -> OpenApiRouter {
         .routes(routes![me::me_inbox])
         .routes(routes![me::patch_me_inbox_item])
         .routes(routes![me::delete_me_inbox_item])
+        .routes(routes![me::reply_me_inbox_item])
         .routes(routes![me::change_password])
         .routes(routes![me::change_email])
         .routes(routes![me::export])
@@ -346,8 +347,12 @@ pub enum ApiError {
     EmailNotVerified,
     #[error("not_found")]
     NotFound,
+    #[error("inbox_item_not_found")]
+    InboxItemNotFound,
     #[error("invalid_state")]
     InvalidState,
+    #[error("reply_not_allowed")]
+    ReplyNotAllowed,
     #[error("gone")]
     Gone,
     #[error("payload_too_large")]
@@ -394,8 +399,8 @@ impl ApiError {
             | ApiError::RegistrationClosed
             | ApiError::ClubSuspended
             | ApiError::EmailNotVerified => StatusCode::FORBIDDEN,
-            ApiError::NotFound => StatusCode::NOT_FOUND,
-            ApiError::InvalidState => StatusCode::CONFLICT,
+            ApiError::NotFound | ApiError::InboxItemNotFound => StatusCode::NOT_FOUND,
+            ApiError::InvalidState | ApiError::ReplyNotAllowed => StatusCode::CONFLICT,
             ApiError::Gone => StatusCode::GONE,
             ApiError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             ApiError::ValidationFailed(_) | ApiError::InvalidToken | ApiError::TokenExpired => {
@@ -421,7 +426,9 @@ impl ApiError {
             ApiError::ClubSuspended => "club_suspended",
             ApiError::EmailNotVerified => "email_not_verified",
             ApiError::NotFound => "not_found",
+            ApiError::InboxItemNotFound => "inbox_item_not_found",
             ApiError::InvalidState => "invalid_state",
+            ApiError::ReplyNotAllowed => "reply_not_allowed",
             ApiError::Gone => "gone",
             ApiError::PayloadTooLarge => "payload_too_large",
             ApiError::ValidationFailed(_) => "validation_failed",

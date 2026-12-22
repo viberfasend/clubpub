@@ -14,7 +14,7 @@ use sqlx::SqlitePool;
 #[derive(Debug, Clone)]
 pub enum OutboxItem {
     Event(Box<Event>),
-    Note(Note),
+    Note(Box<Note>),
 }
 
 impl OutboxItem {
@@ -83,7 +83,7 @@ pub async fn list_outbox_items(
             }
             _ => {
                 if let Some(note) = find_note_by_uuid(pool, &uuid).await? {
-                    items.push(OutboxItem::Note(note));
+                    items.push(OutboxItem::Note(Box::new(note)));
                 }
             }
         }

@@ -21,6 +21,9 @@ pub enum DomainError {
     /// `409 invalid_state` (event/club state table, §5.11.3/§5.11.5).
     #[error("invalid_state")]
     InvalidState,
+    /// `409 reply_not_allowed` (inbox item cannot be answered, §5.5.2).
+    #[error("reply_not_allowed")]
+    ReplyNotAllowed,
     /// `404 not_found`.
     #[error("not_found")]
     NotFound,

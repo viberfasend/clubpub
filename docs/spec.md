@@ -103,6 +103,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-22 | §5.8 AC-39, §5.10.3, §5.15.5, §5.15.6 | A club can pause its own feed source: `POST /api/v1/me/feed-sources/{id}/pause` turns an `active` source `paused` (else `409 invalid_state`), drops its poll job and stops a poll in flight from writing drafts or publishing; `activate` resumes (#86). |
 | 2026-12-22 | §5.8, §5.10.1 | AC-17 pinned down: the OpenAPI document lists every routed `/api/v1` path and method. The public club, event and note routes were served but missing from it ([#85](https://github.com/viberfasend/clubpub/issues/85)); no change in route behaviour. |
 | 2026-12-22 | §5.11.7 | M-01 wording fits both triggers (registration and email change): „Falls Sie das nicht angefordert haben" instead of „Wenn Sie sich nicht registriert haben"; no full stop directly after `{link}` (mail clients may include it in the link) (#89). |
+| 2026-12-22 | §4, §4.1, §5.3, §5.4.4, §5.5.2, §5.6, §5.8 AC-40, §5.9.5, §5.10.3, §5.10.5, §5.10.6, §5.11.3, §5.13.2 | Replying to inbox items built (F-06, was Phase 2): `POST /api/v1/me/inbox/{id}/reply` publishes a public `Note` with `inReplyTo` and a `Mention` of the author, delivered to the club followers **and** the author. Private items cannot be answered (`409 reply_not_allowed`), because every ClubPub note is public. Replies are listed in `GET /me/notes` and the outbox, but not in the public announcement list or RSS. |
 
 ### 0.3 Open questions
 
@@ -245,13 +246,13 @@ The figures are estimates, not measurements. A load test belongs in the pilot.
 | F-03 Announcements (Note) | Yes | | |
 | F-04 Map and list with filters (category, place, date) – data via `/map.geojson` and the API | Yes | | |
 | F-05 iCal and RSS feed per club and global | Yes | | |
-| F-06 Inbox for mentions and replies (read-only) | Yes | | |
+| F-06 Inbox for mentions and replies | Yes | | |
 | F-07 Club registration with self-declaration, approval by admin | Yes | | |
 | F-08 Moderation: report, suspend, block servers | Yes | | |
 | F-09 Relay actor for Mobilizon instances | Yes | | |
 | F-10 JSON API with OpenAPI for any web UI (same origin) | Yes | | |
 | F-11 RSS/Atom import with preview, review and durable publishing (§5.15) | | Yes, deterministic; AI suggestions after Q-12 | Automatic AI publishing and additional formats |
-| Replying to inbox items from the club account | | Yes | |
+| Replying to public inbox items from the club account (§5.5.2) | | Yes, built with F-06 | |
 | Editing announcements (`Update{Note}`) | | Yes, built with F-11 | |
 | Event banners (`Image`/`Document` attachment) after interop tests | | Yes | |
 | API for UIs on other origins (bearer tokens, CORS) | | Yes | |
@@ -282,7 +283,7 @@ the pilot leaves parts out, it does not change behaviour.
 | F-02 Events, F-09 relay | complete (§5.4.3, §5.5.3, §5.6, §5.11.3) | – |
 | F-03 Announcements | create and delete; editing (`Update{Note}`) built with F-11 | – |
 | F-04, F-05 Map data and feeds | complete (§5.9) | – |
-| F-06 Inbox | complete: incoming `Create{Note}` is routed to inbox items (§5.5.2, AC-05) and `Like`/`Announce`/`Undo` are counted (§5.5.1, AC-16) | – |
+| F-06 Inbox | complete: incoming `Create{Note}` is routed to inbox items (§5.5.2, AC-05) and `Like`/`Announce`/`Undo` are counted (§5.5.1, AC-16); replying to public items (§5.5.2, AC-40), built ahead of Phase 2 | – |
 | F-07 Accounts | clubs created by the admin with `clubpub club create` (status `active`); login, logout, sessions, CSRF, password change (§5.10.2, §5.11.2); password reset by mail and email change, built ahead of the MVP like AC-15/AC-16, including mail delivery (§5.11.7) and the mails it triggers (M-01, M-05 to M-10, M-12); self-registration, email verification of registrations and the approval flow (§5.11.1, M-02 to M-04, AC-19), also built ahead of the MVP ([#26](https://github.com/viberfasend/clubpub/issues/26)) | – |
 | F-08 Moderation | CLI: `club suspend`, `club unsuspend`, `club delete`, `domain-block add/remove`; behaviour as in §5.11.5 including `Delete{Group}`; audit log entries for these commands; the mails of §5.11.7 (M-05, M-06, M-10) go out with these actions | report form, incoming `Flag` (answered `202` and discarded), admin API for reports and mail (§5.10.3: `reports`, `resolve`, `GET /admin/mail`; the other admin endpoints, including `approve`/`reject`, are built ahead of the MVP, issues #30 and #26), M-11 |
 | F-10 API | OpenAPI; public endpoints except `POST /reports`; `auth/register` (ahead of the MVP, #26), `auth/login`, `auth/logout`, `auth/me`, `auth/password/forgot`, `auth/password/reset`, `auth/verify-email`, `PUT /me/email`; club endpoints for profile, events, announcements, password, inbox; data export; admin endpoints for clubs (including `approve`/`reject`, #26), domain blocks, hosts and audit log (issue #30, ahead of the MVP) | admin endpoints for reports and mail |
@@ -400,7 +401,7 @@ not exist yet (§5.11.5).
 | `instance` | id (always 1), domain, name, description, default_timezone (from `[instance] timezone`), created_at – mirror of `[instance]`, see below | 1 (+ column new) |
 | `actor` | id, kind (`group` = club, `relay`), slug (immutable), ap_id, name, summary, category (§5.9.6 slug), legal_form (`registered`, `unregistered`), register_nr, register_court, website, street, postal_code, locality, lat, lon, osm_ref, status (`pending`, `active`, `suspended`, `rejected`, `deleted`), status_reason, approved_at, discoverable (default 1), private_key_pem (NULL after deletion is delivered), public_key_pem, created_at, updated_at | 1 (+ columns new) |
 | `event` | uuid, actor_id, name, content, category (NULL = club's), start_time, end_time, previous_start_time, federate_after, timezone, all_day, status (`scheduled`, `cancelled`, `postponed`), location_name, street, postal_code, locality, lat, lon, sequence (default 0), likes_count, announces_count, published, updated, deleted; `CHECK (end_time IS NULL OR end_time >= start_time)` | 1 (+ columns new) |
-| `note` | uuid, actor_id, content, published, updated, deleted, sequence (default 0), federate_after, likes_count, announces_count | new (+ columns with F-11) |
+| `note` | uuid, actor_id, content, published, updated, deleted, sequence (default 0), federate_after, likes_count, announces_count; only for replies to inbox items (§5.5.2): in_reply_to (remote object id), reply_to_actor_id (its author, a `remote_actor` id), reply_to_handle (`@user@host`) | new (+ columns with F-11 and replies) |
 | `follower` | id, local_actor_id (club or relay), remote_actor_id (URI), inbox, shared_inbox, follow_activity_id, created_at; unique (local_actor_id, remote_actor_id) | 1 (+ columns new) |
 | `delivery_job` | id, actor_id (signing actor), activity_id, inbox_url, host (lowercased host of `inbox_url`), payload, attempts, next_attempt_at, status (`pending`, `done`, `failed`), last_error, created_at | 1 (+ columns new) |
 | `host_health` | domain (PK), consecutive_failures, probe_count, first_failure_at, last_success_at, next_probe_at, unavailable_since | new |
@@ -458,6 +459,7 @@ midnight after the last day (exclusive), both in `timezone` converted to UTC.
 `event(start_time) WHERE deleted IS NULL`, `actor(kind, status, category)`,
 `note(actor_id, published) WHERE deleted IS NULL`,
 `note(federate_after) WHERE deleted IS NULL` (F-11),
+`note(reply_to_actor_id) WHERE reply_to_actor_id IS NOT NULL`,
 `delivery_job(status, next_attempt_at)`, `follower(remote_actor_id)`,
 `inbox_item(actor_id, read, received_at)`, `session(expires_at)`,
 `token(expires_at)`, `mail_job(status, next_attempt_at)`,
@@ -718,6 +720,12 @@ text, §5.11.4), `published`, `updated`, `sensitive: false`, `to: [Public]`,
 `cc: [club followers]`. No `summary` (Mastodon would show it as a content
 warning on a Note).
 
+A **reply** to an inbox item (§5.5.2) is the same `Note` plus `inReplyTo` = the
+remote object's `id` [Spec], the author's id in `cc`, and `tag: [{"type":
+"Mention", "href": <author id>, "name": "@user@host"}]`, which makes Mastodon
+notify the author [Conv: Mastodon]. `name` is the author's id when the handle
+is unknown. Announcements that are no reply have neither `inReplyTo` nor `tag`.
+
 #### 5.4.5 Outbox and collections
 
 `GET /v/{slug}/outbox` [Spec 5.1]:
@@ -799,6 +807,20 @@ Decided with issue #28:
   by any other actor is ignored.
 - **`Delete` of a Note/Tombstone** removes the items of that actor for that
   object id; a club's `Announce` of received posts never happens (§5.5.1).
+
+**Replying to an item** (`POST /api/v1/me/inbox/{id}/reply`, §5.10.3): the
+club's answer is stored as a `note` with `in_reply_to` = the item's `object_id`
+and federated as the reply `Note` of §5.4.4. The item itself does not change;
+it can be answered more than once. Afterwards the reply is an ordinary note:
+`PATCH`/`DELETE /me/notes/{uuid}` edit and delete it, and it outlives the
+inbox item. The answer is `409 reply_not_allowed` if
+
+- the item is `private`: ClubPub notes are always public, so a reply would
+  expose a private conversation;
+- the host of `object_id` differs from the author's host: the reply would be
+  attached to a third party's post;
+- the author's actor document is neither cached nor retrievable, so that there
+  is no inbox to deliver to.
 
 #### 5.5.3 Relay
 
@@ -888,10 +910,12 @@ ignored (no secure mode in the MVP).
 
 - **Recipients:**
   - `Create{Event}`, `Create{Note}`, `Update{Note}`, `Delete{Note}`,
-    `Update{Group}`: club followers.
+    `Update{Group}`: club followers. If the note is a reply (§5.4.4), also the
+    author of the post it answers, whose id is in `cc` of the activity.
   - Relay `Announce{Event}`: relay followers (§5.5.3).
   - `Update{Event}`, `Delete{Event}`, `Delete{Group}`: club followers **and**
-    relay followers.
+    relay followers; `Delete{Group}` also the authors the club has replied to,
+    because their servers hold a copy of the reply.
   - Targets are bundled by `sharedInbox`, otherwise the individual inbox
     [Spec 7.1.3]; duplicates removed by URL. Blocked domains (§5.11.5) and
     unavailable hosts (below) get no jobs.
@@ -1356,6 +1380,17 @@ additionally checked against real Mastodon and Mobilizon (Q-08).
   flight writes no draft and publishes nothing, published objects remain, and
   `activate` resumes. Other states answer `409`, another club `404`.
 
+**Replies to inbox items (F-06)**
+
+- **AC-40** A club answers a public inbox item: the author's server receives one
+  signed `Create{Note}` with `inReplyTo` = the item's `object_id` and a `Mention`
+  of the author, even if the author does not follow the club; `Update` and
+  `Delete` of the reply reach it too. The reply is in `GET /me/notes` and the
+  outbox, not in the public announcement list or RSS. A suspended club gets
+  `403 club_suspended`, no session `401`, an unknown item or another club's
+  `404 inbox_item_not_found`, a private item `409 reply_not_allowed`, invalid
+  content `422`; none of these stores or sends anything.
+
 #### 5.8.1 Interoperability test protocol
 
 Automated tests cannot prove AC-01 to AC-06; real servers can. Before every
@@ -1458,7 +1493,9 @@ RSS 2.0, `Content-Type: application/rss+xml; charset=utf-8`. Items are events
 and notes, newest `published` first, 50 items (`limit` maximum 100),
 cancelled and deleted items omitted. No date window by default; `from`/`to`
 apply only when given and filter events by the event window. Notes ignore
-dates and are filtered by `category` and `place` of their club. Item: `guid isPermaLink="false"`
+dates and are filtered by `category` and `place` of their club; replies to
+inbox items (§5.5.2) are omitted, they make no sense without the post they
+answer. Item: `guid isPermaLink="false"`
 = object id; `link` = web UI URL; `pubDate` = `published` (RFC 822); `title`
 = date and name for events (`en` `12 Jun 2027 – Summer fair`, `de`
 `12.06.2027 – Sommerfest`), the first 80 characters for notes; `description` =
@@ -1544,7 +1581,7 @@ one category; an event inherits it unless it sets its own. Output to Mobilizon u
 | `GET /api/v1/terms` | Terms of use: `{version, text}` (§5.13) |
 | `GET /api/v1/clubs` | Active clubs; `category`, `place`, `q` (name), paging |
 | `GET /api/v1/clubs/{slug}` | Club profile, follower count, handle `@slug@domain` |
-| `GET /api/v1/clubs/{slug}/events`, `/notes` | Upcoming events, announcements |
+| `GET /api/v1/clubs/{slug}/events`, `/notes` | Upcoming events, announcements (without replies to inbox items) |
 | `GET /api/v1/events` | Events; §5.9.1 parameters plus `q`, paging |
 | `GET /api/v1/events/{uuid}`, `GET /api/v1/notes/{uuid}` | Single object; deleted → `410` |
 | `POST /api/v1/reports` | Visitor report (§5.11.5) |
@@ -1569,12 +1606,13 @@ one category; an event inherits it unless it sets its own. Output to Mobilizon u
 | `GET`, `POST /api/v1/me/events` | List (also past), create |
 | `GET`, `PATCH`, `DELETE /api/v1/me/events/{uuid}` | Read, edit, delete |
 | `POST /api/v1/me/events/{uuid}/cancel` | Cancel |
-| `GET`, `POST /api/v1/me/notes`; `PATCH`, `DELETE /api/v1/me/notes/{uuid}` | Announcements; PATCH edits content and federates `Update{Note}` (with F-11) |
+| `GET`, `POST /api/v1/me/notes`; `PATCH`, `DELETE /api/v1/me/notes/{uuid}` | Announcements, including replies to inbox items; PATCH edits content and federates `Update{Note}` (with F-11) |
 | `GET`, `POST /api/v1/me/feed-sources`; `GET`, `PATCH`, `DELETE /api/v1/me/feed-sources/{id}` | F-11 source setup/configuration (§5.15.6) |
 | `POST /api/v1/me/feed-sources/{id}/preview`, `/activate`, `/pause`, `/poll` | F-11 preview, activation/baseline, pause and manual poll (§5.15.6) |
 | `GET /api/v1/me/feed-items`; `GET`, `PATCH /api/v1/me/feed-items/{id}`; `POST /api/v1/me/feed-items/{id}/publish` | F-11 persistent review and publication (§5.15.6) |
 | `GET /api/v1/me/inbox` | Inbox items, `unread` filter |
 | `PATCH`, `DELETE /api/v1/me/inbox/{id}` | Mark read, delete |
+| `POST /api/v1/me/inbox/{id}/reply` | Answer a public item with a federated note (§5.5.2) |
 | `POST /api/v1/me/inbox/{id}/report` | Report a remote item |
 | `PUT /api/v1/me/password` | `{current, new}`; revokes other sessions |
 | `PUT /api/v1/me/email` | `{email, password}`; new verification |
@@ -1709,7 +1747,8 @@ event that starts before now → `fields.start_local = start_in_past`. A
 **Announcement**
 
 `NotePublic`: `uuid`, `ap_id`, `url`, `club` (`ClubRef`), `content_html`,
-`published`, `updated?`, `likes_count`, `announces_count`. `NoteOwn` adds
+`published`, `updated?`, `likes_count`, `announces_count`, `in_reply_to_id?` (the
+remote object id, only for replies to inbox items). `NoteOwn` adds
 `content` (plain text) and `sequence`. `NoteInput`: `content`, required, 1–500 characters;
 `PATCH /me/notes/{uuid}` takes the same field optionally and returns `NoteOwn`.
 F-11 `FeedSource`, `FeedSourceInput`, `FeedItem` and review payloads are defined
@@ -1726,6 +1765,8 @@ in §5.15.6 and included in the same generated OpenAPI document.
 | `in_reply_to?` | `{type: "event" \| "note", uuid, name?}` for replies to own objects |
 
 `PATCH /api/v1/me/inbox/{id}`: `{read: bool}`. Query `?unread=true`.
+`POST /api/v1/me/inbox/{id}/reply`: `NoteInput`; `201` with `NoteOwn` and a
+`Location` header, like `POST /me/notes`.
 
 **Account and authentication**
 
@@ -1805,8 +1846,8 @@ nested fields, e.g. `address.postal_code`) to codes. The UI translates them.
 | 400 | `malformed_json`, `unknown_field`, `invalid_parameter` | request cannot be read |
 | 401 | `unauthenticated`, `invalid_credentials` | no session; wrong email or password (same for both) |
 | 403 | `forbidden`, `csrf_failed`, `registration_closed`, `club_suspended`, `email_not_verified` | |
-| 404 | `not_found` | also for objects of other clubs |
-| 409 | `invalid_state` | action not allowed in the current state (§5.11.3, §5.11.5) |
+| 404 | `not_found`, `inbox_item_not_found` | also for objects of other clubs; `inbox_item_not_found` only from `POST /me/inbox/{id}/reply` |
+| 409 | `invalid_state`, `reply_not_allowed` | action not allowed in the current state (§5.11.3, §5.11.5); the inbox item cannot be answered (§5.5.2) |
 | 410 | `gone` | deleted object |
 | 413 | `payload_too_large` | |
 | 422 | `validation_failed` (details in `fields`), `invalid_token`, `token_expired` | |
@@ -1922,6 +1963,7 @@ reset-password`. `registration_open = false` disables
 | Delete event | `deleted=now`, content cleared | `Delete` with `Tombstone`; `410` |
 | Create announcement | insert `note` | `Create{Note}` |
 | Edit announcement | update `content`, strictly newer `updated`, `sequence+1`, `federate_after=now+60 s`; at most 10 updates/hour, further edits move to the next free slot | `Update{Note}` with full Note (with F-11) |
+| Reply to an inbox item | insert `note` with `in_reply_to` (§5.5.2); edit and delete as for announcements | `Create{Note}` with `inReplyTo`, also to the author |
 | Delete announcement | `deleted=now` | `Delete` with `Tombstone`; `410` |
 | F-11 feed create/update | same event/note rules plus origin mapping in one transaction (§5.15.5) | same activities; never a duplicate on retry |
 
@@ -2186,8 +2228,9 @@ Germany, where the pilot runs.
 | Contact email, password hash | `account` | while the club exists |
 | Club data entered by the club | `actor`, `event`, `note` | controlled by the club; purged on deletion |
 | Follower URIs | `follower` | until `Undo`, remote `Delete`, block or club deletion |
-| Cached remote actors | `remote_actor` | refreshed; purged 30 days after `last_used_at` (set when the actor follows, reacts, writes to an inbox or is shown) |
+| Cached remote actors | `remote_actor` | refreshed; purged 30 days after `last_used_at` (set when the actor follows, reacts, writes to an inbox or is shown); kept while a note that is not deleted replies to the actor, so its `Update`/`Delete` can be delivered |
 | Inbox items | `inbox_item` | until deleted by the club or club deletion |
+| Author of an answered post (id, handle) | `note` | until the reply is deleted or the remote actor deletes itself |
 | Reactions | `object_reaction` | until `Undo`, remote actor deletion, or deletion of the object |
 | Reports | `report` | `contact_email` cleared on resolution; resolved or dismissed reports deleted after 1 year |
 | Host health | `host_health` | rows without failures and without activity for 30 days deleted |

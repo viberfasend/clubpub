@@ -798,6 +798,20 @@ fn delete_activity_typed(
     )
 }
 
+/// Adds the author of the answered post to the `cc` of an activity about a
+/// reply; activities about other notes stay unchanged.
+///
+/// Spec: §5.4.4 (reply to an inbox item), §5.6 Delivery (recipients)
+pub fn address_reply_author(
+    mut activity: serde_json::Value,
+    note: &crate::db::models::Note,
+) -> serde_json::Value {
+    if let (Some(author), Some(cc)) = (&note.reply_to_actor_id, activity["cc"].as_array_mut()) {
+        cc.push(serde_json::Value::String(author.clone()));
+    }
+    activity
+}
+
 /// Relay `Announce{Event}` by URI: id `{base_url}/relay/announces/{uuid}`,
 /// actor = relay, `object` = the event id (Mobilizon re-fetches it and checks
 /// `attributedTo`), `to: [Public]`, `cc: [relay followers]` [Conv: Mobilizon].
@@ -871,6 +885,22 @@ pub async fn enqueue_activity_tx(
     activity: &serde_json::Value,
     target_actor_ids: &[i64],
 ) -> Result<usize> {
+    enqueue_activity_with_extra_tx(conn, signing_actor, activity, target_actor_ids, Vec::new())
+        .await
+}
+
+/// [`enqueue_activity_tx`] with additional recipients who need not follow
+/// anyone, e.g. the author of the post a reply answers. Bundling, duplicate
+/// removal and domain blocks apply to them as well.
+///
+/// Spec: §5.6 Delivery (recipients), §5.5.2 (replying to an item)
+pub async fn enqueue_activity_with_extra_tx(
+    conn: &mut sqlx::SqliteConnection,
+    signing_actor: &Actor,
+    activity: &serde_json::Value,
+    target_actor_ids: &[i64],
+    extra: Vec<crate::db::queue::FollowerInbox>,
+) -> Result<usize> {
     use crate::db::blocks::domain_blocked;
     use crate::db::queue::{enqueue_delivery_job, list_follower_inboxes};
     use std::collections::BTreeSet;
@@ -882,6 +912,7 @@ pub async fn enqueue_activity_tx(
     for target_actor_id in target_actor_ids {
         followers.extend(list_follower_inboxes(&mut *conn, *target_actor_id).await?);
     }
+    followers.extend(extra);
     // Bundle by sharedInbox, else personal inbox; dedup by URL; skip blocked
     // and unavailable hosts (§5.6 host health).
     let mut targets: Vec<String> = Vec::new();

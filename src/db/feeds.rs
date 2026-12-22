@@ -69,6 +69,7 @@ pub async fn list_map_clubs(pool: &SqlitePool) -> Result<Vec<Actor>, sqlx::Error
 
 /// Lists the notes of active clubs, not deleted, newest `published` first,
 /// optionally restricted to one club. No date window (RSS default, §5.9.5).
+/// Replies to inbox items are omitted (§5.9.5, §5.10.3).
 ///
 /// Spec: §5.9.5
 pub async fn list_feed_notes(
@@ -77,7 +78,8 @@ pub async fn list_feed_notes(
 ) -> Result<Vec<Note>, sqlx::Error> {
     let mut sql = String::from(
         "SELECT n.* FROM note n JOIN actor a ON a.id = n.actor_id
-         WHERE a.status = 'active' AND a.kind = 'group' AND n.deleted IS NULL",
+         WHERE a.status = 'active' AND a.kind = 'group' AND n.deleted IS NULL
+           AND n.in_reply_to IS NULL",
     );
     if let Some(club) = club_id {
         sql.push_str(" AND n.actor_id = ?");

@@ -120,6 +120,13 @@ pub struct Note {
     pub sequence: i64,
     /// Due time of the coalesced `Update{Note}` (§5.11.3).
     pub federate_after: Option<String>,
+    /// The remote object this note answers (§5.5.2); `None` for ordinary
+    /// announcements.
+    pub in_reply_to: Option<String>,
+    /// Author of `in_reply_to` (a `remote_actor` id).
+    pub reply_to_actor_id: Option<String>,
+    /// The author's `@user@host`, if known.
+    pub reply_to_handle: Option<String>,
 }
 
 /// Account: one login per club, or an admin (`actor_id` NULL, §5.1).
