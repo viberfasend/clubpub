@@ -36,6 +36,9 @@ pub enum MailId {
     M10,
     M11,
     M12,
+    M13,
+    M14,
+    M15,
 }
 
 impl MailId {
@@ -56,6 +59,9 @@ impl MailId {
             MailId::M10 => "m10",
             MailId::M11 => "m11",
             MailId::M12 => "m12",
+            MailId::M13 => "m13",
+            MailId::M14 => "m14",
+            MailId::M15 => "m15",
         }
     }
 
@@ -69,7 +75,7 @@ impl MailId {
     /// All templates (for tests).
     ///
     /// Spec: §5.11.7
-    pub const ALL: [MailId; 12] = [
+    pub const ALL: [MailId; 15] = [
         MailId::M01,
         MailId::M02,
         MailId::M03,
@@ -82,6 +88,9 @@ impl MailId {
         MailId::M10,
         MailId::M11,
         MailId::M12,
+        MailId::M13,
+        MailId::M14,
+        MailId::M15,
     ];
 }
 
@@ -133,6 +142,15 @@ pub struct MailParams<'a> {
     pub list: &'a str,
     /// Admin reports link (M-11, `[web] admin_reports`).
     pub reports_link: &'a str,
+    /// Host name of the feed URL only, never the full URL (M-13, M-14;
+    /// §5.15.7: source URLs may contain sensitive query values).
+    pub feed_name: &'a str,
+    /// Error code of the failed feed poll (M-13; never a URL or body).
+    pub error_code: &'a str,
+    /// Feed source page link (M-13, M-14, `[web] feed_source`).
+    pub feed_source_link: &'a str,
+    /// Feed review queue link (M-15, `[web] feed_review`).
+    pub feed_review_link: &'a str,
 }
 
 /// A rendered mail: template id, recipient address, subject and body (the
