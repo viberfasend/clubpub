@@ -3735,6 +3735,118 @@ async fn ac24_event_lifecycle_via_api_federates_correctly() {
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }
 
+/// Bug 1 (§5.10.1 JSON Merge Patch, RFC 7396): `PATCH /api/v1/me/events/{uuid}`
+/// with `null` clears optional fields; an absent field stays unchanged.
+///
+/// Spec: §5.10.1, §5.10.5 EventInput
+#[tokio::test]
+async fn event_patch_null_clears_optional_fields() {
+    let app = common::app().await;
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    app.insert_account(
+        Some(club_id),
+        "vorstand@musterdorf.example",
+        "s3cure!Enough#2027",
+        false,
+    )
+    .await;
+    let login = app
+        .login("vorstand@musterdorf.example", "s3cure!Enough#2027")
+        .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let cookie = common::TestApp::session_cookie(&login).unwrap();
+
+    // Create an event with all optional fields set.
+    let create_body = serde_json::json!({
+        "name": "Sommerfest 2027",
+        "description": "Kaffee und Kuchen.",
+        "category": "sports",
+        "start_local": "2027-06-12T15:00",
+        "end_local": "2027-06-12T18:00",
+        "timezone": "Europe/Berlin",
+        "location_name": "Festplatz Musterdorf",
+        "address": {"street": "Hauptstr. 1", "postal_code": "66123", "locality": "Musterdorf"},
+        "location": {"lat": 49.23, "lon": 7.0}
+    });
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            "/api/v1/me/events",
+            &cookie,
+            create_body,
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let created = common::body_json(r).await;
+    let uuid = created["uuid"].as_str().unwrap().to_owned();
+    assert_eq!(created["end_local"].as_str(), Some("2027-06-12T18:00"));
+    assert_eq!(created["location"]["name"], "Festplatz Musterdorf");
+    assert_eq!(
+        created["location"]["coordinates_source"].as_str(),
+        Some("event")
+    );
+
+    // PATCH with null clears the optional fields (§5.10.1 RFC 7396).
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            &format!("/api/v1/me/events/{uuid}"),
+            &cookie,
+            serde_json::json!({
+                "end_local": null,
+                "location_name": null,
+                "address": null,
+                "location": null,
+                "category": null
+            }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = common::body_json(r).await;
+    assert!(body["end_local"].is_null(), "end_local cleared: {body}");
+    assert!(
+        body["location"]["name"].is_null(),
+        "location_name cleared: {body}"
+    );
+    // The event's own coordinates are cleared; the club fallback shows
+    // with `coordinates_source = "club"` (§5.11.6).
+    assert_eq!(
+        body["location"]["coordinates_source"].as_str(),
+        Some("club"),
+        "event coordinates cleared, club fallback: {body}"
+    );
+    assert_eq!(
+        body["location"]["address_source"].as_str(),
+        Some("club"),
+        "event address cleared, club fallback: {body}"
+    );
+
+    // Absent fields stay unchanged: name is not in the PATCH body.
+    assert_eq!(body["name"], "Sommerfest 2027");
+
+    // PATCH with a sub-field update on address.
+    let r = app
+        .authed_json(
+            axum::http::Method::PATCH,
+            &format!("/api/v1/me/events/{uuid}"),
+            &cookie,
+            serde_json::json!({
+                "address": {"street": "Neue Str. 5"}
+            }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = common::body_json(r).await;
+    // street was cleared above (address: null), now set to a new value.
+    assert_eq!(
+        body["location"]["address"]["street"].as_str(),
+        Some("Neue Str. 5"),
+        "address street updated: {body}"
+    );
+}
+
 /// AC-25: Scripts and handlers are removed from club, event, note and inbox
 /// content; limits enforced.
 ///
@@ -4211,6 +4323,115 @@ async fn ac27_deleted_club_sends_delete_group_and_reserves_slug() {
     for (n,) in &counts {
         assert_eq!(*n, 0, "purged");
     }
+}
+
+/// Bug 2 (§5.6, §5.11.5): after a club is deleted, the private key is kept
+/// until all `Delete{Group}` delivery jobs of that activity are finished,
+/// then it is removed.
+///
+/// Spec: §5.6 Delivery, §5.11.5 Moderation
+#[tokio::test]
+async fn deleted_club_private_key_removed_after_delete_group_jobs_finished() {
+    let app = common::app().await;
+    let club_id = app
+        .insert_club_real_keys("tv-musterdorf", "TV Musterdorf 1890 e.V.", "active")
+        .await;
+    // One follower so the Delete{Group} jobs are created.
+    sqlx::query(
+        "INSERT INTO follower (local_actor_id, remote_actor_id, inbox, follow_activity_id)
+         VALUES (?, 'https://mastodon.example/users/alice', 'https://mastodon.example/users/alice/inbox', 'https://mastodon.example/follows/1')",
+    )
+    .bind(club_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let data = app.federation.to_request_data();
+
+    // The club has a private key before deletion.
+    let actor_before = clubpub::db::actors::find_actor_by_slug(&app.state.db, "tv-musterdorf")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        actor_before.private_key_pem.is_some(),
+        "private key present before deletion"
+    );
+
+    clubpub::domain::moderation::delete_club(&data, "tv-musterdorf", None)
+        .await
+        .unwrap();
+
+    // After deletion the actor row stays with status `deleted` and the
+    // private key is still present (the Delete{Group} jobs are pending).
+    let actor_deleted = clubpub::db::actors::find_actor_by_slug(&app.state.db, "tv-musterdorf")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(actor_deleted.status, "deleted");
+    assert!(
+        actor_deleted.private_key_pem.is_some(),
+        "private key kept while Delete{{Group}} jobs are pending (§5.6)"
+    );
+
+    // The Delete{Group} jobs exist and are pending.
+    let jobs: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, activity_id, status FROM delivery_job WHERE actor_id = ? ORDER BY id",
+    )
+    .bind(club_id)
+    .fetch_all(&app.state.db)
+    .await
+    .unwrap();
+    assert!(!jobs.is_empty(), "Delete{{Group}} jobs created");
+    let activity_id = jobs[0].1.clone();
+    for (_, aid, status) in &jobs {
+        assert_eq!(aid, &activity_id, "all jobs share the same activity_id");
+        assert_eq!(status, "pending");
+    }
+
+    // While any job of the activity is still pending, the key is kept.
+    let first_job = clubpub::db::models::DeliveryJob {
+        id: jobs[0].0,
+        actor_id: club_id,
+        activity_id: Some(activity_id.clone()),
+        inbox_url: String::new(),
+        host: None,
+        payload: String::new(),
+        attempts: 0,
+        next_attempt_at: String::new(),
+        status: "pending".to_owned(),
+        last_error: None,
+        created_at: String::new(),
+    };
+    clubpub::delivery::worker::maybe_clear_private_key(&data, &first_job).await;
+    let actor_still = clubpub::db::actors::find_actor_by_slug(&app.state.db, "tv-musterdorf")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        actor_still.private_key_pem.is_some(),
+        "private key kept while jobs are pending"
+    );
+
+    // Mark all jobs of the activity as done (simulating finished deliveries).
+    for (job_id, _, _) in &jobs {
+        sqlx::query("UPDATE delivery_job SET status = 'done' WHERE id = ?")
+            .bind(job_id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+
+    // Now the hook removes the private key.
+    clubpub::delivery::worker::maybe_clear_private_key(&data, &first_job).await;
+    let actor_final = clubpub::db::actors::find_actor_by_slug(&app.state.db, "tv-musterdorf")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(actor_final.status, "deleted");
+    assert!(
+        actor_final.private_key_pem.is_none(),
+        "private key removed after all Delete{{Group}} jobs finished (§5.6)"
+    );
 }
 
 /// AC-28: a domain block rejects inbound (`403`), fails pending deliveries

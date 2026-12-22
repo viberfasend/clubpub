@@ -118,8 +118,8 @@ impl From<EventDraft> for EventInput {
             street: d.street,
             postal_code: d.postal_code,
             locality: d.locality,
-            lat: d.lat,
-            lon: d.lon,
+            lat: d.lat.map(Some),
+            lon: d.lon.map(Some),
             // PATCH only; see `Classification::source_status`.
             status: None,
         }

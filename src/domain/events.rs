@@ -33,7 +33,10 @@ pub const FEDERATE_AFTER_SECS: u64 = 60;
 /// fields are unchanged; `Some("")` clears a text field to NULL. `status` is
 /// PATCH-only (`scheduled` or `postponed`).
 ///
-/// Spec: §5.10.5 EventInput
+/// `lat`/`lon` use `Option<Option<f64>>` (JSON Merge Patch, §5.10.1):
+/// `None` = unchanged, `Some(None)` = clear to NULL, `Some(Some(x))` = set.
+///
+/// Spec: §5.10.1, §5.10.5 EventInput
 #[derive(Debug, Clone, Default)]
 pub struct EventInput {
     pub name: Option<String>,
@@ -50,8 +53,10 @@ pub struct EventInput {
     pub street: Option<String>,
     pub postal_code: Option<String>,
     pub locality: Option<String>,
-    pub lat: Option<f64>,
-    pub lon: Option<f64>,
+    /// `None` = unchanged, `Some(None)` = clear, `Some(Some(x))` = set.
+    pub lat: Option<Option<f64>>,
+    /// `None` = unchanged, `Some(None)` = clear, `Some(Some(x))` = set.
+    pub lon: Option<Option<f64>>,
     /// PATCH only: `scheduled` or `postponed`.
     pub status: Option<String>,
 }
@@ -403,7 +408,11 @@ fn validate_fields(config: &Config, input: &EventInput) -> DomainResult<()> {
             validate_postal_code(config, pc)?;
         }
     }
-    validate_coordinates(config, input.lat, input.lon)?;
+    // Validate coordinates only when they are being set (not unchanged).
+    // `Some(None)` (clear) is always valid.
+    if input.lat.is_some() || input.lon.is_some() {
+        validate_coordinates(config, input.lat.flatten(), input.lon.flatten())?;
+    }
     Ok(())
 }
 
@@ -432,7 +441,7 @@ struct NewEvent {
 /// Spec: §5.10.5 EventInput, §5.11.3 (start not in the past)
 fn prepare_create(config: &Config, input: &EventInput) -> DomainResult<NewEvent> {
     validate_fields(config, input)?;
-    let (lat, lon) = validate_coordinates(config, input.lat, input.lon)?;
+    let (lat, lon) = validate_coordinates(config, input.lat.flatten(), input.lon.flatten())?;
     let name = input
         .name
         .clone()
@@ -687,8 +696,16 @@ pub async fn update_event_tx(
             .map(|s| if s.is_empty() { None } else { Some(s) })
             .unwrap_or(event.locality.clone()),
     )
-    .bind(input.lat.or(event.lat))
-    .bind(input.lon.or(event.lon))
+    .bind(match input.lat {
+        None => event.lat,
+        Some(None) => None,
+        Some(Some(x)) => Some(x),
+    })
+    .bind(match input.lon {
+        None => event.lon,
+        Some(None) => None,
+        Some(Some(x)) => Some(x),
+    })
     .bind(sequence)
     .bind(&updated)
     .bind(&federate_after)

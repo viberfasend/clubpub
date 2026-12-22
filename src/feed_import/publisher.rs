@@ -187,8 +187,8 @@ fn update_input(draft: &EventDraft, status: Option<String>) -> EventInput {
         street: Some(draft.street.clone().unwrap_or_default()),
         postal_code: Some(draft.postal_code.clone().unwrap_or_default()),
         locality: Some(draft.locality.clone().unwrap_or_default()),
-        lat: draft.lat,
-        lon: draft.lon,
+        lat: Some(draft.lat),
+        lon: Some(draft.lon),
         status,
     }
 }

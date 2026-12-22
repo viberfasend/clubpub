@@ -419,10 +419,8 @@ pub async fn reject_club(
 /// to the club's and the relay's followers (as `delivery_job` rows, signed
 /// by the club), then events, notes, followers, inbox items, account and
 /// sessions are purged; the `actor` row stays `deleted` (slug reserved,
-/// `410`). Audit entry.
-///
-/// TODO(§5.11.5): the private key is removed only after those delivery jobs
-/// are finished – the delivery worker needs a hook for that.
+/// `410`). Audit entry. The private key is removed by the delivery worker
+/// once all `Delete{Group}` jobs of this activity are finished (§5.6).
 ///
 /// Spec: §5.11.5, §5.6, §5.4.5, §5.10.5
 pub async fn delete_club(

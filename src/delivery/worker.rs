@@ -327,6 +327,7 @@ async fn deliver_one(data: &FedData, job: &crate::db::models::DeliveryJob) {
         Ok((outcome, _)) => match outcome {
             DeliveryOutcome::Done => {
                 let _ = mark_job_done(&data.db, job.id).await;
+                maybe_clear_private_key(data, job).await;
             }
             DeliveryOutcome::Failed { purge_followers } => {
                 if purge_followers {
@@ -335,6 +336,7 @@ async fn deliver_one(data: &FedData, job: &crate::db::models::DeliveryJob) {
                     }
                 }
                 let _ = mark_job_failed(&data.db, job.id, "delivery rejected (4xx)").await;
+                maybe_clear_private_key(data, job).await;
             }
             DeliveryOutcome::Retry(retry_after) => {
                 schedule_retry(data, job, &now, retry_after, "delivery failed, retrying").await;
@@ -343,6 +345,42 @@ async fn deliver_one(data: &FedData, job: &crate::db::models::DeliveryJob) {
         Err(err) => {
             tracing::debug!(job = job.id, %err, "delivery error");
             schedule_retry(data, job, &now, None, &err.to_string()).await;
+        }
+    }
+}
+
+/// After a job is marked `done` or `failed`, checks whether all jobs of the
+/// same activity are finished. If so, and the signing actor is `deleted`,
+/// removes the private key (§5.6: "The key pair is kept until all jobs of
+/// this activity are finished, then the private key is removed"; §5.11.5).
+///
+/// Spec: §5.6 Delivery, §5.11.5 Moderation
+pub async fn maybe_clear_private_key(data: &FedData, job: &crate::db::models::DeliveryJob) {
+    let Some(activity_id) = &job.activity_id else {
+        return;
+    };
+    // Are there still pending jobs of this activity?
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM delivery_job WHERE activity_id = ? AND status = 'pending'",
+    )
+    .bind(activity_id)
+    .fetch_one(&data.db)
+    .await
+    .unwrap_or(0);
+    if pending > 0 {
+        return;
+    }
+    // All jobs of this activity are finished. If the actor is deleted,
+    // remove the private key (§5.6).
+    if let Ok(Some(actor)) = find_actor_by_id(&data.db, job.actor_id).await {
+        if actor.status == "deleted" && actor.private_key_pem.is_some() {
+            if let Err(err) = sqlx::query("UPDATE actor SET private_key_pem = NULL WHERE id = ?")
+                .bind(actor.id)
+                .execute(&data.db)
+                .await
+            {
+                tracing::warn!(%err, actor_id = actor.id, "could not clear private key");
+            }
         }
     }
 }
@@ -406,6 +444,7 @@ async fn schedule_retry(
     if attempt >= MAX_ATTEMPTS || age > chrono::Duration::from_std(MAX_JOB_AGE).unwrap_or_default()
     {
         let _ = mark_job_failed(&data.db, job.id, error).await;
+        maybe_clear_private_key(data, job).await;
         return;
     }
     let delay = match retry_after {

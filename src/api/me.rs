@@ -384,65 +384,140 @@ pub async fn patch_club(
     Ok(Json(club_own(&data, &updated).await?))
 }
 
-/// The `address` object of `EventInput` (§5.10.5).
+/// Known fields of `EventInput` (§5.10.5). Used to reject unknown fields
+/// with `400 unknown_field` (§5.10.1).
+const EVENT_INPUT_FIELDS: &[&str] = &[
+    "name",
+    "description",
+    "category",
+    "all_day",
+    "start_local",
+    "end_local",
+    "timezone",
+    "location_name",
+    "address",
+    "location",
+    "status",
+];
+
+/// Known sub-fields of the `address` object (§5.10.5).
+const EVENT_ADDRESS_FIELDS: &[&str] = &["street", "postal_code", "locality"];
+
+/// Known sub-fields of the `location` object (§5.10.5, §5.11.6).
+const EVENT_LOCATION_FIELDS: &[&str] = &["lat", "lon"];
+
+/// JSON Merge Patch: `null` clears a text field (`Some("")`, §5.10.1), a
+/// string sets it; anything else is a type error. `None` = absent = unchanged.
 ///
-/// Spec: §5.10.5
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EventAddressJson {
-    street: Option<String>,
-    postal_code: Option<String>,
-    locality: Option<String>,
+/// Spec: §5.10.1, §5.10.5
+fn event_text_field(value: Option<&serde_json::Value>) -> ApiResult<Option<String>> {
+    match value {
+        None => Ok(None),
+        Some(serde_json::Value::Null) => Ok(Some(String::new())),
+        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(ApiError::MalformedJson),
+    }
 }
 
-/// The `location` object of `EventInput` (§5.10.5).
+/// JSON Merge Patch for a float field: `null` clears (`Some(None)`), a
+/// number sets it (`Some(Some(x))`); anything else is a type error.
+/// `None` = absent = unchanged.
 ///
-/// Spec: §5.10.5, §5.11.6
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EventLocationJson {
-    lat: Option<f64>,
-    lon: Option<f64>,
+/// Spec: §5.10.1
+fn event_float_field(value: Option<&serde_json::Value>) -> ApiResult<Option<Option<f64>>> {
+    match value {
+        None => Ok(None),
+        Some(serde_json::Value::Null) => Ok(Some(None)),
+        Some(serde_json::Value::Number(n)) => n
+            .as_f64()
+            .map(|f| Some(Some(f)))
+            .ok_or(ApiError::MalformedJson),
+        Some(_) => Err(ApiError::MalformedJson),
+    }
 }
 
-/// `EventInput` JSON (§5.10.5); all fields optional on `PATCH`.
+/// Parses an `EventInput` JSON body (§5.10.5) with JSON Merge Patch
+/// semantics (RFC 7396, §5.10.1): absent field = unchanged, `null` = clear.
+/// Unknown fields answer `400 unknown_field`.
 ///
-/// Spec: §5.10.5
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EventInputJson {
-    name: Option<String>,
-    description: Option<String>,
-    category: Option<String>,
-    all_day: Option<bool>,
-    start_local: Option<String>,
-    end_local: Option<String>,
-    timezone: Option<String>,
-    location_name: Option<String>,
-    address: Option<EventAddressJson>,
-    location: Option<EventLocationJson>,
-    status: Option<String>,
-}
-
-impl EventInputJson {
-    fn into_domain(self) -> EventInput {
-        EventInput {
-            name: self.name,
-            description: self.description,
-            category: self.category,
-            all_day: self.all_day,
-            start_local: self.start_local,
-            end_local: self.end_local,
-            timezone: self.timezone,
-            location_name: self.location_name,
-            street: self.address.as_ref().and_then(|a| a.street.clone()),
-            postal_code: self.address.as_ref().and_then(|a| a.postal_code.clone()),
-            locality: self.address.as_ref().and_then(|a| a.locality.clone()),
-            lat: self.location.as_ref().and_then(|l| l.lat),
-            lon: self.location.as_ref().and_then(|l| l.lon),
-            status: self.status,
+/// Spec: §5.10.1, §5.10.5
+fn parse_event_input(value: &serde_json::Value) -> ApiResult<EventInput> {
+    let serde_json::Value::Object(map) = value else {
+        return Err(ApiError::MalformedJson);
+    };
+    for key in map.keys() {
+        if !EVENT_INPUT_FIELDS.contains(&key.as_str()) {
+            return Err(ApiError::UnknownField(key.clone()));
         }
     }
+    let get = |key: &str| map.get(key);
+
+    // `all_day` is a plain bool (not clearable via null, it's required).
+    let all_day = match get("all_day") {
+        None => None,
+        Some(serde_json::Value::Bool(b)) => Some(*b),
+        Some(_) => return Err(ApiError::MalformedJson),
+    };
+
+    // `address`: absent = unchanged, `null` = clear all three fields,
+    // object = merge patch on the sub-fields (§5.10.1 RFC 7396).
+    let (street, postal_code, locality) = match get("address") {
+        None => (None, None, None),
+        Some(serde_json::Value::Null) => (
+            Some(String::new()),
+            Some(String::new()),
+            Some(String::new()),
+        ),
+        Some(serde_json::Value::Object(addr_map)) => {
+            for key in addr_map.keys() {
+                if !EVENT_ADDRESS_FIELDS.contains(&key.as_str()) {
+                    return Err(ApiError::UnknownField(key.clone()));
+                }
+            }
+            (
+                event_text_field(addr_map.get("street"))?,
+                event_text_field(addr_map.get("postal_code"))?,
+                event_text_field(addr_map.get("locality"))?,
+            )
+        }
+        Some(_) => return Err(ApiError::MalformedJson),
+    };
+
+    // `location`: absent = unchanged, `null` = clear both coordinates,
+    // object = merge patch on the sub-fields (§5.10.1 RFC 7396).
+    let (lat, lon) = match get("location") {
+        None => (None, None),
+        Some(serde_json::Value::Null) => (Some(None), Some(None)),
+        Some(serde_json::Value::Object(loc_map)) => {
+            for key in loc_map.keys() {
+                if !EVENT_LOCATION_FIELDS.contains(&key.as_str()) {
+                    return Err(ApiError::UnknownField(key.clone()));
+                }
+            }
+            (
+                event_float_field(loc_map.get("lat"))?,
+                event_float_field(loc_map.get("lon"))?,
+            )
+        }
+        Some(_) => return Err(ApiError::MalformedJson),
+    };
+
+    Ok(EventInput {
+        name: event_text_field(get("name"))?,
+        description: event_text_field(get("description"))?,
+        category: event_text_field(get("category"))?,
+        all_day,
+        start_local: event_text_field(get("start_local"))?,
+        end_local: event_text_field(get("end_local"))?,
+        timezone: event_text_field(get("timezone"))?,
+        location_name: event_text_field(get("location_name"))?,
+        street,
+        postal_code,
+        locality,
+        lat,
+        lon,
+        status: event_text_field(get("status"))?,
+    })
 }
 
 /// Loads an own live event: other clubs' or unknown objects → `404`,
@@ -552,8 +627,9 @@ pub async fn create_me_event(
     req: Request<Body>,
 ) -> ApiResult<Response> {
     let club = own_club(&data, &session).await?;
-    let input: EventInputJson = parse_json(req).await?;
-    let event = create_event(&data, &club, &input.into_domain())
+    let value: serde_json::Value = parse_json(req).await?;
+    let input = parse_event_input(&value)?;
+    let event = create_event(&data, &club, &input)
         .await
         .map_err(|err| map_domain(err, &club))?;
     let body = event_own(&event, &club, &data)?;
@@ -603,8 +679,9 @@ pub async fn patch_me_event(
     req: Request<Body>,
 ) -> ApiResult<Json<EventOwn>> {
     let club = own_club(&data, &session).await?;
-    let input: EventInputJson = parse_json(req).await?;
-    let event = update_event(&data, &club, &uuid, &input.into_domain())
+    let value: serde_json::Value = parse_json(req).await?;
+    let input = parse_event_input(&value)?;
+    let event = update_event(&data, &club, &uuid, &input)
         .await
         .map_err(|err| map_domain(err, &club))?;
     Ok(Json(event_own(&event, &club, &data)?))
@@ -1418,4 +1495,42 @@ pub async fn export(session: Session, data: FedData) -> ApiResult<Json<serde_jso
         "feed_sources": feed_sources,
         "feed_items": feed_items,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_input_json_null_deserialization() {
+        let json = serde_json::json!({
+            "end_local": null,
+            "location_name": null,
+            "address": null,
+            "location": null,
+            "category": null
+        });
+        let domain = parse_event_input(&json).unwrap();
+        assert_eq!(
+            domain.end_local,
+            Some(String::new()),
+            "end_local should be Some(\"\")"
+        );
+        assert_eq!(
+            domain.location_name,
+            Some(String::new()),
+            "location_name should be Some(\"\")"
+        );
+        assert_eq!(
+            domain.street,
+            Some(String::new()),
+            "street should be Some(\"\")"
+        );
+        assert_eq!(domain.lat, Some(None), "lat should be Some(None)");
+        assert_eq!(
+            domain.category,
+            Some(String::new()),
+            "category should be Some(\"\")"
+        );
+    }
 }
