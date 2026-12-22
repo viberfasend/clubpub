@@ -4,8 +4,8 @@
 # the title is what lands on `main`; release-plz derives the next version and
 # the CHANGELOG.md section from those titles (release-plz.toml).
 #
-# The job name `pr title` is meant to be a required status check in the
-# `protect-main` ruleset: do not rename it without updating the ruleset.
+# Not a required status check: the ruleset requires only `CI passed` (ci.yml,
+# ADR 0025). Look at this check before merging.
 #
 # Safe for pull requests from forks: `pull_request` (not
 # `pull_request_target`), no checkout, no secrets, no token permissions. The

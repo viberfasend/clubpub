@@ -129,6 +129,8 @@ licence compatible with AGPL-3.0 ([ADR 0003](docs/adr/0003-license-agpl.md)).
   really need such a character, write it as an escape (`"\u{200b}"`). Use
   `--changed origin/main` to check only your changed files; the script's own
   tests run with `python3 -m unittest discover -s scripts/tests`.
+- **`CI passed`** is the one required check: it fails if any job of `ci.yml`
+  failed or was cancelled.
 - **Dependency review** fails a pull request that adds a dependency with a
   known vulnerability or a licence outside the list in `deny.toml`.
 - **CodeQL** does not analyse `tests/` and `examples/`: test fixtures such as
@@ -148,7 +150,7 @@ and every job has a timeout. Changes to `.github/workflows/` get extra review.
 
 **Runners.** Pull requests (from forks and from branches) run on free
 GitHub-hosted runners (`ubuntu-latest`). Pushes to `main` run the Rust jobs on
-faster [Blacksmith](https://www.blacksmith.sh/) runners, and release tags build
+faster [Blacksmith](https://www.blacksmith.sh/) runners, and releases build
 the binaries there; job names and steps are identical, so results are the
 same. Pull request jobs are never routed to Blacksmith.
 
@@ -215,8 +217,10 @@ PR titles since the last tag. While ClubPub is below 1.0, a breaking change
 (`!`) bumps `0.x.y` to `0.(x+1).0` and everything else bumps the patch
 version; from 1.0 on, `feat` bumps the minor and `!` the major version
 ([Cargo's SemVer rules](https://doc.rust-lang.org/cargo/reference/semver.html)).
-A maintainer merges the release PR when a release is due, and an admin
-pushes the tag `vX.Y.Z`, which builds the binaries and the container image. So you do
+A maintainer merges the release PR when a release is due, which builds the
+binaries and the container image; after an owner's approval they are
+published and tagged `vX.Y.Z`
+([ADR 0025](docs/adr/0025-merging-the-release-pr-releases.md)). So you do
 **not** change the version or `CHANGELOG.md` in your PR. If operators have to
 act on your change – a database migration, a new or changed configuration
 key, a breaking API change (spec §5.7.5) – say so in the PR description; the

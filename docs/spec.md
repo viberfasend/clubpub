@@ -103,6 +103,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-22 | §5.8 AC-39, §5.10.3, §5.15.5, §5.15.6 | A club can pause its own feed source: `POST /api/v1/me/feed-sources/{id}/pause` turns an `active` source `paused` (else `409 invalid_state`), drops its poll job and stops a poll in flight from writing drafts or publishing; `activate` resumes (#86). |
 | 2026-12-22 | §5.8, §5.10.1 | AC-17 pinned down: the OpenAPI document lists every routed `/api/v1` path and method. The public club, event and note routes were served but missing from it ([#85](https://github.com/viberfasend/clubpub/issues/85)); no change in route behaviour. |
 | 2026-12-22 | §5.11.7 | M-01 wording fits both triggers (registration and email change): „Falls Sie das nicht angefordert haben" instead of „Wenn Sie sich nicht registriert haben"; no full stop directly after `{link}` (mail clients may include it in the link) (#89). |
+| 2026-12-22 | §5.7.5 | Merging the release PR releases (ADR 0025): no hand-pushed tag. CI on `main` builds, the publishing job waits for an owner's approval in the environment `release` (branch `main` only) and creates the tag `vX.Y.Z` with the GitHub Release; creating `v*` tags is no longer restricted to admins. |
 | 2026-12-22 | §4, §4.1, §5.3, §5.4.4, §5.5.2, §5.6, §5.8 AC-40, §5.9.5, §5.10.3, §5.10.5, §5.10.6, §5.11.3, §5.13.2 | Replying to inbox items built (F-06, was Phase 2): `POST /api/v1/me/inbox/{id}/reply` publishes a public `Note` with `inReplyTo` and a `Mention` of the author, delivered to the club followers **and** the author. Private items cannot be answered (`409 reply_not_allowed`), because every ClubPub note is public. Replies are listed in `GET /me/notes` and the outbox, but not in the public announcement list or RSS. |
 
 ### 0.3 Open questions
@@ -1214,26 +1215,28 @@ Minimal systemd unit: `User=clubpub`, `ExecStart=/opt/clubpub/clubpub serve
   independent of the binary version. Every release has a `CHANGELOG.md` entry
   that names migrations, configuration changes and breaking API changes.
 - **Release artefacts:** static musl binaries for `x86_64` and `aarch64`, a
-  container image, and SHA-256 checksums; built by CI from a release tag
-  `vX.Y.Z`. The release notes are the tag's `CHANGELOG.md` section. The
+  container image, and SHA-256 checksums; built by CI from the release
+  commit on `main`, which gets the tag `vX.Y.Z` (ADR 0025). The release notes
+  are the version's `CHANGELOG.md` section. The
   image (`ghcr.io/viberfasend/clubpub`, `linux/amd64` and `linux/arm64`) is
   assembled from the same binaries, tagged `X.Y.Z`, `X.Y` and – for the
   highest release only – `latest` (the major alone from 1.0 on), carries the
   OCI version labels, an SBOM and build provenance; binaries and image have
   GitHub artifact attestations. Operators pull it instead of building
   (ADR 0021).
-- **Who can release:** only repository admins. Only they may create `v*`
-  tags (tag ruleset, no bot as bypass actor), and the publishing job runs in
-  the environment `release`, which accepts only `v*` tags and needs an
-  admin's approval (ADR 0021).
+- **Who can release:** the publishing job runs in the environment `release`,
+  which accepts only the branch `main` and needs an owner's approval. Only
+  admins have the Write role. Existing `v*` tags cannot be moved or deleted
+  except by admins; a tag triggers nothing (ADR 0025).
 - **Release process (ADR 0018):** commit titles on `main` are Conventional
   Commits (squash merge: the PR title is the commit). When a release is due,
   a maintainer starts the release automation (release-plz) by hand; it opens
   or updates a release PR with the next version and a generated
   `CHANGELOG.md` section (ADR 0023); maintainers complete that section
   (migrations, configuration, breaking API changes) in the release PR.
-  After merging it, an admin pushes the tag `vX.Y.Z` by hand; no bot can
-  create release tags (ADR 0021). Below 1.0, a breaking change bumps the minor
+  Merging it releases: CI builds the artefacts, and after the approval pushes
+  the image, creates the GitHub Release and with it the tag (ADR 0025). A
+  release that failed is retried from `main`. Below 1.0, a breaking change bumps the minor
   version and everything else the patch version (Cargo SemVer). The crate is
   not published to a cargo registry (`publish = false`).
 - **Upgrade:** stop the service, replace the binary, start it. Migrations are

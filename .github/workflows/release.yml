@@ -1,26 +1,30 @@
-# Release workflow (spec §5.7.5, ADR 0018, ADR 0021): triggered by tags `v*`.
+# Release workflow (spec §5.7.5, ADR 0025): merging the release PR releases.
 #
-# Who can start it: only repository admins can create `v*` tags (ruleset
-# `protect-release-tags`; the release App is its only other bypass actor),
-# and the publishing jobs run in the environment `release`, which accepts
-# only `v*` tags and waits for an admin's approval (docs/maintainers/
-# releasing.md, "One-time setup"). For a tag push GitHub runs the workflow
-# file of the tagged commit, so a branch cannot change what a release does.
+# Runs on every push to `main`; `plan` decides whether it is a release: the
+# version in Cargo.toml has no tag yet, and the commit is the release PR
+# ("chore: release vX.Y.Z (#NN)") or the run was started by hand to retry a
+# failed release. Otherwise every other job is skipped.
 #
-# 1. binaries – static musl binaries, built natively per architecture on
+# Who can release: the publishing job runs in the environment `release`,
+# which accepts only the branch `main` and waits for an owner's approval
+# (docs/maintainers/releasing.md, "One-time setup").
+#
+# 1. plan – GitHub-hosted, read-only (scripts/release.py).
+# 2. binaries – static musl binaries, built natively per architecture on
 #    Blacksmith (x86_64 and arm64 runners) in the same `rust:alpine` toolchain
 #    as `Dockerfile`; no `cross`, no QEMU. Checks that `clubpub --version`
-#    equals the tag. No secrets, read-only token.
-# 2. publish – GitHub Release with the tag's CHANGELOG.md section as notes,
-#    the binaries, SHA-256 checksums and build provenance attestations; then
-#    the multi-arch image (linux/amd64, linux/arm64) assembled from the
-#    same binaries with `Dockerfile.release` (COPY only, seconds, no QEMU),
-#    pushed to ghcr.io/viberfasend/clubpub as `X.Y.Z`, `X.Y` and `latest`
-#    (`latest` only for the highest version), with OCI labels, SBOM,
-#    provenance and an attestation.
+#    equals the version. No secrets, read-only token.
+# 3. publish – build provenance attestations; the multi-arch image
+#    (linux/amd64, linux/arm64) assembled from the same binaries with
+#    `Dockerfile.release` (COPY only, seconds, no QEMU), pushed to
+#    ghcr.io/viberfasend/clubpub as `X.Y.Z`, `X.Y` and `latest` (`latest`
+#    only for the highest version), with OCI labels, SBOM, provenance and an
+#    attestation; then the GitHub Release with the CHANGELOG.md section as
+#    notes, the binaries and SHA-256 checksums. Publishing the release creates
+#    the tag `vX.Y.Z` on the released commit.
 #
 # Hardening: credentials (contents/packages write, OIDC for attestations) only
-# in jobs on GitHub-hosted runners behind the `release` environment; the
+# in the job on a GitHub-hosted runner behind the `release` environment; the
 # Blacksmith job gets none. No build caches: a release must not restore a
 # cache that other workflows can write (cache poisoning); with native runners
 # and no QEMU the build is fast without one. Actions pinned to commit SHAs.
@@ -28,16 +32,12 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+  # Retry of a failed release (on `main`).
+  workflow_dispatch:
 
 permissions:
   contents: read
-
-# Never two releases at once, never cancel a running one.
-concurrency:
-  group: release
-  cancel-in-progress: false
 
 env:
   IMAGE: ghcr.io/viberfasend/clubpub
@@ -46,8 +46,30 @@ env:
   RUST_IMAGE: rust:1-alpine@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0
 
 jobs:
+  plan:
+    name: plan
+    if: >-
+      github.repository == 'viberfasend/clubpub' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Is this a release?
+        id: plan
+        run: python3 scripts/release.py plan
+
   binaries:
     name: musl binary ${{ matrix.arch }}
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:
@@ -77,15 +99,15 @@ jobs:
       - name: Check static linking, architecture and version
         env:
           ARCH: ${{ matrix.arch }}
-          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           sudo chown "$(id -u)" dist/clubpub
           file dist/clubpub | tee /dev/stderr | grep -q "static" \
             || { echo "::error::binary is not statically linked"; exit 1; }
           [ "$(uname -m)" = "$ARCH" ] || { echo "::error::runner is $(uname -m), expected $ARCH"; exit 1; }
           got="$(dist/clubpub --version)"
-          [ "$got" = "clubpub ${TAG#v}" ] \
-            || { echo "::error::'$got' does not match tag $TAG (Cargo.toml version?)"; exit 1; }
+          [ "$got" = "clubpub $VERSION" ] \
+            || { echo "::error::'$got' does not match version $VERSION (Cargo.toml)"; exit 1; }
           mv dist/clubpub "dist/clubpub-$ARCH"
           (cd dist && sha256sum "clubpub-$ARCH" > "clubpub-$ARCH.sha256")
           cat "dist/clubpub-$ARCH.sha256"
@@ -101,48 +123,54 @@ jobs:
   # reach a third-party runner.
   publish:
     name: GitHub Release and container image
-    needs: binaries
+    needs: [plan, binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: release
+    # Never two releases at once, never cancel a running one. On the job, not
+    # the workflow: ordinary pushes to `main` must not queue behind (and
+    # replace) a release that waits for approval.
+    concurrency:
+      group: release
+      cancel-in-progress: false
     permissions:
-      contents: write # create the GitHub Release
+      contents: write # create the GitHub Release and its tag
       packages: write # push to ghcr.io
       id-token: write # sign the provenance attestations (Sigstore)
       attestations: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: v${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Still not released
+        # Another run may have released while this one waited for approval.
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null; then
+            echo "::error::$TAG exists already; nothing to publish"
+            exit 1
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
           pattern: clubpub-*
           merge-multiple: true
-      - name: Verify checksums
+      - name: All packages are there and match their checksums
         working-directory: artifacts
         run: sha256sum -c clubpub-x86_64.sha256 clubpub-aarch64.sha256
-      - name: CHANGELOG section for this tag
-        # The section `## [X.Y.Z]` of tag vX.Y.Z becomes this release's notes
-        # (§5.7.5); the release PR writes it (release-plz.toml, ADR 0018).
-        env:
-          TAG: ${{ github.ref_name }}
+      - name: Release notes from CHANGELOG.md
+        # The section `## [X.Y.Z]` becomes this release's notes (§5.7.5); the
+        # release PR writes it (release-plz.toml, ADR 0018).
         run: |
-          awk -v want="## [${TAG#v}]" '
-            index($0, want) == 1 { found = 1; next }
-            found && /^## \[/ { exit }
-            found { print }
-          ' CHANGELOG.md > release-notes.md
-          if ! grep -q '[^[:space:]]' release-notes.md; then
-            echo "::error::CHANGELOG.md has no section '## [${TAG#v}]'"
-            exit 1
-          fi
+          python3 scripts/release.py notes > release-notes.md
           {
             echo
             echo "### Container image"
             echo
             echo '```sh'
-            echo "docker pull ${IMAGE}:${TAG#v}"
+            echo "docker pull ${IMAGE}:${VERSION}"
             echo '```'
           } >> release-notes.md
       - name: Attest the binaries
@@ -157,15 +185,9 @@ jobs:
           cp artifacts/clubpub-x86_64 image-context/clubpub-amd64
           cp artifacts/clubpub-aarch64 image-context/clubpub-arm64
       - name: Is this the highest release? (decides `latest`)
-        # Re-running an older release must not move `latest` back.
+        # Releasing an older version must not move `latest` back.
         id: latest
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          highest="$(git ls-remote --tags --refs "https://github.com/${GITHUB_REPOSITORY}.git" 'v*' \
-            | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)"
-          echo "highest release tag: $highest"
-          if [ "$highest" = "$TAG" ]; then echo "latest=true" >> "$GITHUB_OUTPUT"; else echo "latest=false" >> "$GITHUB_OUTPUT"; fi
+        run: python3 scripts/release.py latest
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -181,15 +203,16 @@ jobs:
             latest=${{ steps.latest.outputs.latest }}
           # X.Y.Z and X.Y; the major alone (`1`) only from 1.0 on, since below
           # 1.0 a minor bump may break (SemVer §4).
+          # The version is given explicitly: the run is on `main`, not on a tag.
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref_name, 'v0.') }}
+            type=semver,pattern={{version}},value=v${{ env.VERSION }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ env.VERSION }}
+            type=semver,pattern={{major}},value=v${{ env.VERSION }},enable=${{ !startsWith(env.VERSION, '0.') }}
           labels: |
             org.opencontainers.image.title=ClubPub
             org.opencontainers.image.description=ActivityPub server for clubs
             org.opencontainers.image.licenses=AGPL-3.0-only
-            org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ github.ref_name }}
+            org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}/releases/tag/v${{ env.VERSION }}
           annotations: |
             org.opencontainers.image.description=ActivityPub server for clubs
             org.opencontainers.image.licenses=AGPL-3.0-only
@@ -215,15 +238,26 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
       # Last, so the release appears only when the image it names exists.
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ github.ref_name }}
-          body_path: release-notes.md
-          fail_on_unmatched_files: true
-          files: |
-            artifacts/clubpub-x86_64
-            artifacts/clubpub-aarch64
-            artifacts/clubpub-x86_64.sha256
-            artifacts/clubpub-aarch64.sha256
-
+      # Assets go into a draft first, so a half-uploaded release is never
+      # public. Publishing the draft creates the tag on the released commit.
+      - name: GitHub Release and tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LATEST: ${{ steps.latest.outputs.latest }}
+        run: |
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.tag_name == env.TAG) | "\(.id) \(.draft)"')"
+          while read -r id draft; do
+            [ -n "$id" ] || continue
+            [ "$draft" = true ] \
+              || { echo "::error::release $TAG is published already"; exit 1; }
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+          done <<< "$releases"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
+            --target "$GITHUB_SHA" --title "$TAG" --notes-file release-notes.md \
+            artifacts/clubpub-x86_64 artifacts/clubpub-aarch64 \
+            artifacts/clubpub-x86_64.sha256 artifacts/clubpub-aarch64.sha256
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$LATEST"
+          tagged="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)"
+          [ "$tagged" = "$GITHUB_SHA" ] \
+            || { echo "::error::$TAG points to $tagged, not to the released commit $GITHUB_SHA"; exit 1; }

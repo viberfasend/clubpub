@@ -1,6 +1,7 @@
 # Releasing
 
-How a ClubPub release is made (spec §5.7.5, [ADR 0018](../adr/0018-release-automation-and-registry.md)).
+How a ClubPub release is made (spec §5.7.5, [ADR 0018](../adr/0018-release-automation-and-registry.md),
+[ADR 0025](../adr/0025-merging-the-release-pr-releases.md)).
 Contributors only need the PR title rules in
 [CONTRIBUTING.md](../../CONTRIBUTING.md#commit-messages-and-pr-titles).
 
@@ -17,25 +18,25 @@ release PR "chore: release vX.Y.Z" (+ CI started on it)
   v
 main
   |
-  |  admin: git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z
-  v
-release.yml: static musl binaries (native x86_64 + arm64)
+  |  release.yml starts by itself: static musl binaries (native x86_64 + arm64)
   |
-  |  admin approves the `release` environment in the run
+  |  owner approves the `release` environment in the run
   v
-image ghcr.io/viberfasend/clubpub:X.Y.Z (from the binaries) and GitHub Release
+image ghcr.io/viberfasend/clubpub:X.Y.Z (from the binaries),
+then the GitHub Release and the tag vX.Y.Z
 ```
 
-Only repository admins can release: only they may create `v*` tags, and the
-publishing job waits for an admin's approval. There is no release App and no
-release secret (ADR 0021).
+Merging the release PR releases; nobody pushes a tag. Publishing waits for an
+owner's approval, and there is no release App and no release secret (ADR 0021,
+ADR 0025).
 
 | Piece | File |
 |---|---|
 | PR title check (job `pr title`) | `.github/workflows/pr-title.yml` |
 | Release PR (job `release PR`) | `.github/workflows/release-plz.yml` |
 | Version and changelog rules | `release-plz.toml` |
-| Build and publish artefacts on `v*` tags | `.github/workflows/release.yml` |
+| Build and publish a release, create its tag | `.github/workflows/release.yml` |
+| Release decision and notes | `scripts/release.py` |
 | Release image (COPY of the release binaries) | `Dockerfile.release` |
 
 ## One-time setup (repository owner)
@@ -50,12 +51,11 @@ release secret (ADR 0021).
    gh api -X PUT repos/viberfasend/clubpub/actions/permissions/workflow \
      -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true
    ```
-2. **Create the environment `release`** (Settings → Environments → New, or
-   the API below) *before* the first tag – a workflow that names a missing
-   environment creates it without any protection:
-   - deployment branches and tags → *Selected branches and tags* → **tag**
-     `v*`;
-   - *Required reviewers*: the admin(s); leave *Prevent self-review* off
+2. **Set up the environment `release`** (Settings → Environments). A workflow
+   that names a missing environment creates it without any protection:
+   - deployment branches and tags → *Selected branches and tags* → the
+     **branch** `main`, and nothing else (remove the old `v*` tag entry);
+   - *Required reviewers*: the owner(s); leave *Prevent self-review* off
      while there is a single admin, or nobody can approve.
 
    ```sh
@@ -65,19 +65,18 @@ release secret (ADR 0021).
     "prevent_self_review":false,"reviewers":[{"type":"User","id":$ADMIN_ID}]}
    EOF
    gh api -X POST repos/viberfasend/clubpub/environments/release/deployment-branch-policies \
-     -f name='v*' -f type=tag
+     -f name=main -f type=branch
+   # delete the old tag policy: list the ids, then delete the one named v*
+   gh api repos/viberfasend/clubpub/environments/release/deployment-branch-policies
+   gh api -X DELETE repos/viberfasend/clubpub/environments/release/deployment-branch-policies/<id>
    ```
-3. **Keep the tag ruleset** `protect-release-tags` as it is: only the
-   repository role *Admin* may create, move or delete `v*` tags. Add no bot
-   or App to its bypass list.
-4. **Make `pr title` a required check** in the ruleset `protect-main`
-   (Rules → Require status checks to pass → Add checks → `pr title`, source
-   GitHub Actions), next to `rustfmt`, `clippy`, `test` and
-   `licences and advisories`. Do this after the check has run once on a PR,
-   so GitHub offers it. The release PR gets no `pr title` run on its own
-   (it is opened by `GITHUB_TOKEN`, whose events start no workflows); close
-   and reopen it once before merging – your reopen starts `pr title` and
-   CI.
+3. **Tag ruleset** `protect-release-tags` on `v*`: remove *Restrict
+   creations* (the release job creates the tag with `GITHUB_TOKEN`). Keep
+   *Restrict updates*, *Restrict deletions* and *Block force pushes*, with
+   only the repository role *Admin* as bypass actor.
+4. **Ruleset `protect-main`:** the required status check is `CI passed`
+   (source GitHub Actions), the last job of `ci.yml`, which needs all its
+   other jobs.
 5. Keep the repository setting *Pull requests → Allow squash merging →
    Default commit message: Pull request title* (it is set today; the PR
    title check relies on it).
@@ -119,31 +118,35 @@ release secret (ADR 0021).
    else → patch. If a breaking change was merged without `!`, change the
    version in `Cargo.toml` and the heading in the release PR by hand (or run
    `release-plz set-version clubpub@X.Y.0` locally and push).
-4. **Merge** the release PR (squash, title stays `chore: release vX.Y.Z`).
-   Nothing is released yet.
-5. **Tag** the merge commit as an admin and push the tag:
-
-   ```sh
-   git fetch origin
-   git log -1 --format=%s origin/main   # "chore: release vX.Y.Z (#NN)"
-   git tag -a vX.Y.Z -m "vX.Y.Z" origin/main   # -s instead of -a if you have a signing key
-   git push origin vX.Y.Z
-   ```
-
-   `release.yml` checks that `Cargo.toml` says `X.Y.Z` and that
-   `CHANGELOG.md` has a `## [X.Y.Z]` section; a wrong tag fails before
-   anything is published.
-   If the release PR was merged before its section was complete, complete it
-   in a `docs(changelog): …` PR and tag that merge commit instead (as for
-   0.2.0): no release PR may be merged in between.
-6. **Approve** the `release` environment in the `Release` run (Actions →
-   *Review deployments*). The image and the GitHub Release follow within a
-   few minutes.
-7. Run the manual interoperability protocol (§5.8.1) against the staging
+4. **Merge** the release PR (squash). Keep the title
+   `chore: release vX.Y.Z`: it is how `release.yml` recognises a release. If
+   you changed the version by hand, change the title to match.
+5. **Approve** the `release` environment in the `Release` run (Actions →
+   *Review deployments*). The image, the GitHub Release and the tag follow
+   within a few minutes. If the changelog section was merged incomplete,
+   reject instead, fix it in a `docs(changelog): …` PR and start the workflow
+   by hand (below).
+6. Run the manual interoperability protocol (§5.8.1) against the staging
    instance for the release.
 
 Not every merge needs a release. Commits of type `docs`, `test`, `build`, `ci` and `chore` do not
 appear in the changelog but still count for a patch release.
+
+## Retrying a failed release
+
+The tag is created last, so a release that failed has none, even if its image
+is already on GHCR.
+
+- **Same code** (runner problem, expired approval, network): *Re-run failed
+  jobs* on the run. It publishes the same commit; image tags are pushed again
+  and a leftover draft release is replaced.
+- **A fix is needed:** merge it, then
+  `gh workflow run release.yml --repo viberfasend/clubpub --ref main`. This
+  releases the current `main` as the version in `Cargo.toml`, so add what
+  changed to that version's `CHANGELOG.md` section in the fix PR. An image
+  pushed by the failed run is overwritten.
+
+`Release PR` refuses to run until the pending release is tagged.
 
 ## Using a release image
 
@@ -151,9 +154,17 @@ appear in the changelog but still count for a patch release.
 docker pull ghcr.io/viberfasend/clubpub:X.Y.Z      # exact version (recommended)
 docker pull ghcr.io/viberfasend/clubpub:X.Y        # newest patch of X.Y
 gh attestation verify oci://ghcr.io/viberfasend/clubpub:X.Y.Z \
-  --repo viberfasend/clubpub --source-ref refs/tags/vX.Y.Z
-gh attestation verify clubpub-x86_64 --repo viberfasend/clubpub
+  --repo viberfasend/clubpub --source-ref refs/heads/main \
+  --signer-workflow viberfasend/clubpub/.github/workflows/release.yml
+gh attestation verify clubpub-x86_64 --repo viberfasend/clubpub \
+  --source-ref refs/heads/main \
+  --signer-workflow viberfasend/clubpub/.github/workflows/release.yml
 ```
+
+Releases up to 0.4.0 were built from their tag: use
+`--source-ref refs/tags/vX.Y.Z` for them. To check that an attestation
+belongs to the release commit, add
+`--source-digest "$(git rev-parse 'vX.Y.Z^{commit}')"`.
 
 `deploy/compose.yml` takes the version from `CLUBPUB_VERSION` (default
 `latest`); pin it in `.env` next to the compose file and change it to
@@ -167,16 +178,20 @@ upgrade.
 - **The release PR has no checks:** the step "Run CI on the release
   branch" failed or was skipped; start CI by hand: `gh workflow run ci.yml
   --ref <release branch>`.
-- **Pushing the tag fails with a rule violation:** you are not an admin, or
-  the tag already exists (tags cannot be moved).
+- **Merging the release PR released nothing** (only `plan` ran): the squash
+  commit's title is not `chore: release vX.Y.Z (#NN)`, or the tag exists
+  already. Start `Release` by hand if the version is not tagged.
 - **`release.yml` fails at "Check static linking, architecture and
-  version":** `Cargo.toml`'s version differs from the tag. The release PR
-  sets both; for a hand-made tag, fix `Cargo.toml` first.
+  version":** the binary does not report the version in `Cargo.toml`.
 - **The run waits forever:** the `release` environment needs an approval
   (*Review deployments*).
-- **`release.yml` fails at "CHANGELOG section for this tag":** `CHANGELOG.md`
-  has no `## [X.Y.Z]` heading for the tag. Fix the changelog in a PR, delete
-  the tag (admin) and tag again.
+- **"Branch main is not allowed to deploy":** setup step 2 is missing.
+- **"Release notes from CHANGELOG.md" fails:** `CHANGELOG.md` has no
+  `## [X.Y.Z]` heading for the version. Fix it in a PR and start `Release` by
+  hand.
+- **The GitHub Release step fails on the tag:** setup step 3 is missing. If it
+  fails with 403 after a newer commit on `main` changed a workflow file, start
+  `Release` by hand instead of re-running the old run.
 
 ## Publishing the crate (not enabled)
 

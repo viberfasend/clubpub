@@ -1,4 +1,4 @@
-# Release PR (spec §5.7.5, ADR 0018, ADR 0021,
+# Release PR (spec §5.7.5, ADR 0018, ADR 0025,
 # docs/maintainers/releasing.md). Configuration: release-plz.toml.
 #
 # Started by hand only (Actions → "Release PR" → Run workflow on `main`, or
@@ -9,10 +9,9 @@
 # is started on the release branch. Merges to `main` do not touch an open
 # release PR: run the workflow again before merging it.
 #
-# Releasing stays with an admin: merge the release PR, then push the tag
-# `vX.Y.Z` by hand. Only admins may create `v*` tags (ruleset
-# `protect-release-tags`, no bypass for any bot), and the tag push starts
-# release.yml. This workflow never creates tags.
+# Merging the release PR releases: release.yml sees the merge commit on
+# `main` and, after an owner's approval, publishes and creates the tag
+# `vX.Y.Z` (ADR 0025). This workflow never creates tags.
 #
 # Token: GITHUB_TOKEN, no App and no secrets. Two consequences:
 # - The repository setting "Allow GitHub Actions to create and approve pull
@@ -66,6 +65,12 @@ jobs:
             echo "::notice title=release PR::No tag v* yet. Tag v0.1.0 by hand first (docs/maintainers/releasing.md)."
             echo "tagged=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: The last release is finished
+        # release-plz takes the last version from the tags. While a merged
+        # release is not tagged yet (waiting for approval, or failed), it
+        # would propose the next version on top of it.
+        if: steps.bootstrap.outputs.tagged == 'true'
+        run: python3 scripts/release.py pending
       - if: steps.bootstrap.outputs.tagged == 'true'
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:

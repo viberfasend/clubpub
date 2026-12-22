@@ -14,7 +14,7 @@ built, and every acceptance criterion has a test.
 | [`terms.example.md`](terms.example.md) | Template for an instance's terms of use (German). |
 | [`images/`](images/) | Screenshots of the reference web UI with the demo data, used in the README. |
 | [`maintainers/pr-review.md`](maintainers/pr-review.md) | Maintainer checklist for reviewing pull requests, including security checks for untrusted contributions. |
-| [`maintainers/releasing.md`](maintainers/releasing.md) | How releases are made: release PR, tag, approval, one-time setup of the release automation. |
+| [`maintainers/releasing.md`](maintainers/releasing.md) | How releases are made: release PR, approval, retry, one-time setup of the release automation. |
 
 ## Reading the spec
 

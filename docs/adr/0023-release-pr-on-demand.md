@@ -1,6 +1,6 @@
 # 0023 – Release PR on demand instead of on every push to `main`
 
-- Status: Accepted
+- Status: Accepted; "only an admin tags" is superseded by [ADR 0025](0025-merging-the-release-pr-releases.md)
 - Date: 2026-12-19
 - Spec: §5.7.5
 - Relates to: 0018 (release automation), 0021 (admin-only publishing)

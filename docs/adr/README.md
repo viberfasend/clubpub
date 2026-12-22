@@ -23,10 +23,11 @@ Every ADR refers to the affected sections of `docs/spec.md`.
 | [0015](0015-openapi-generated-from-code.md) | OpenAPI generated from code | Accepted |
 | [0016](0016-feeds-serialized-by-hand.md) | Feeds serialized by hand | Accepted |
 | [0017](0017-region-and-language-neutral-core.md) | Region- and language-neutral core | Accepted |
-| [0018](0018-release-automation-and-registry.md) | Conventional Commits, release automation with release-plz, no registry publishing yet | Accepted, partly superseded by 0021 |
+| [0018](0018-release-automation-and-registry.md) | Conventional Commits, release automation with release-plz, no registry publishing yet | Accepted, partly superseded by 0021 and 0025 |
 | [0019](0019-durable-mail-queue.md) | Durable mail queue and lettre for SMTP | Accepted |
 | [0020](0020-authentication-hardening.md) | Authentication hardening: enumeration-safe registration, bounded limiters, embedded password blocklist | Accepted |
-| [0021](0021-release-image-from-release-binaries.md) | Release image from the release binaries, admin-only publishing, no release App | Accepted |
+| [0021](0021-release-image-from-release-binaries.md) | Release image from the release binaries, admin-only publishing, no release App | Accepted, partly superseded by 0025 |
 | [0022](0022-inbound-feed-import.md) | Inbound RSS/Atom import with durable review and publication | Accepted |
-| [0023](0023-release-pr-on-demand.md) | Release PR on demand instead of on every push to `main` | Accepted |
+| [0023](0023-release-pr-on-demand.md) | Release PR on demand instead of on every push to `main` | Accepted, partly superseded by 0025 |
 | [0024](0024-jiff-for-date-time-handling.md) | Evaluate jiff instead of chrono/chrono-tz | Accepted (defer migration) |
+| [0025](0025-merging-the-release-pr-releases.md) | Merging the release PR releases; no hand-pushed tag | Accepted |
