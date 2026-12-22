@@ -64,13 +64,15 @@ git clone https://github.com/viberfasend/clubpub.git && cd clubpub
 cp config.example.toml config.toml
 # in config.toml: domain = "localhost", debug = true,
 # and [web] base_url = "http://localhost"
+cargo build
 cargo run --example demo_seed -- config.toml   # six demo clubs with events
 cargo run -- config.toml                       # listens on 127.0.0.1:8080
 ```
 
-Then look at the protocol side and the API:
+Check that the server is up, then look at the protocol side and the API:
 
 ```sh
+curl -s http://127.0.0.1:8080/healthz          # -> ok
 curl -s 'http://127.0.0.1:8080/.well-known/webfinger?resource=acct:tv-musterdorf@localhost'
 curl -s -H 'Accept: application/activity+json' http://127.0.0.1:8080/v/tv-musterdorf
 curl -s http://127.0.0.1:8080/api/v1/events
