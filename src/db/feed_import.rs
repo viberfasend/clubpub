@@ -387,6 +387,29 @@ pub async fn activate_source(
     Ok(res.rows_affected() == 1)
 }
 
+/// Pauses one `active` source of a club in one transaction: no next poll and
+/// no pending job, claimed or not, so a poll in flight loses its claim.
+/// `false` if the club has no such source or it is not `active`.
+///
+/// Spec: §5.15.5 (owner pauses a source), §5.15.6
+pub async fn pause_source(pool: &SqlitePool, actor_id: i64, id: &str) -> Result<bool, sqlx::Error> {
+    let mut tx = crate::db::begin_write(pool).await?;
+    let res = sqlx::query(
+        "UPDATE feed_source SET status = 'paused', next_poll_at = NULL,
+            updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ? AND actor_id = ? AND status = 'active'",
+    )
+    .bind(id)
+    .bind(actor_id)
+    .execute(&mut *tx)
+    .await?;
+    if res.rows_affected() == 1 {
+        delete_pending_job(&mut tx, id).await?;
+    }
+    tx.commit().await?;
+    Ok(res.rows_affected() == 1)
+}
+
 /// Renders a feed mail (M-13 to M-15) and queues it on the caller's
 /// transaction: `mail_job` with SMTP, `pending_mail` without (§5.11.7). The
 /// recipient is the club's account address; `{feed_name}` is the host name
@@ -478,7 +501,8 @@ pub async fn record_poll_success(
         "UPDATE feed_source SET
             etag = CASE WHEN ?1 THEN ?2 ELSE etag END,
             last_modified = CASE WHEN ?1 THEN ?3 ELSE last_modified END,
-            last_polled_at = ?4, last_success_at = ?4, next_poll_at = ?5,
+            last_polled_at = ?4, last_success_at = ?4,
+            next_poll_at = CASE WHEN status = 'active' THEN ?5 END,
             consecutive_failures = 0, last_error_code = NULL, last_error_at = NULL,
             failure_notified_at = NULL
          WHERE id = ?6 AND status != 'deleted'",
@@ -529,7 +553,8 @@ pub async fn record_poll_failure(
     let mut tx = crate::db::begin_write(&data.db).await?;
     let row = sqlx::query_as::<_, (i64, String, Option<String>)>(
         "UPDATE feed_source SET last_polled_at = ?1, last_error_at = ?1, last_error_code = ?2,
-            next_poll_at = ?3, consecutive_failures = consecutive_failures + 1,
+            next_poll_at = CASE WHEN status = 'active' THEN ?3 END,
+            consecutive_failures = consecutive_failures + 1,
             status = CASE WHEN ?4 AND status = 'active' THEN 'error' ELSE status END
          WHERE id = ?5 AND status != 'deleted'
          RETURNING consecutive_failures, status, failure_notified_at",

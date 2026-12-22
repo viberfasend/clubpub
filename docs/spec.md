@@ -100,6 +100,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-21 | §5.15.6 | Manual poll clarified while building the worker: it answers `202` with the source, pulls an unclaimed pending job forward or creates one without disturbing a claimed job, and is limited to once per source per minute (`429` with `Retry-After`). |
 | 2026-12-21 | §5.11.7, §5.13.2, §5.15.7 | Feed mails, retention and export pinned down while building them: `{feed_name}` is the host name of the feed URL only; M-13 fires when a source enters `error` or on its third consecutive failure, once per incident (`failure_notified_at`), M-14 on the first success after an M-13 (marker read and mail queued in the same transaction; owner reactivation clears the marker without a mail), M-15 as one digest per club per 7 days while pending items exist, checked after successful polls, never for suspended clubs; an origin mapping is removed only when its object tombstone is purged and the item was last seen more than 90 days ago, and a `deleted` source without items is removed; the export gains `feed_sources` and `feed_items` with the same JSON as §5.15.6, without cache validators. |
 | 2026-12-22 | §4, §4.1, §5.3, §5.10.3, §5.10.5, §5.11.1, §5.11.7, §5.13.2, §5.15 | Documentation brought in line with the code, no change in behaviour: the reference UI has registration, password reset, admin club and feed pages; `approve`/`reject` are built; `GET /admin/mail` and the report routes are the only admin routes not built; F-11 is implemented except AI (AC-37); accepted terms are stored in `account.terms_version` (the text named `declaration_version`); `postal_code` follows `postal_code_pattern`. |
+| 2026-12-22 | §5.8 AC-39, §5.10.3, §5.15.5, §5.15.6 | A club can pause its own feed source: `POST /api/v1/me/feed-sources/{id}/pause` turns an `active` source `paused` (else `409 invalid_state`), drops its poll job and stops a poll in flight from writing drafts or publishing; `activate` resumes (#86). |
 
 ### 0.3 Open questions
 
@@ -1348,6 +1349,9 @@ additionally checked against real Mastodon and Mobilizon (Q-08).
 - **AC-38** Suspension pauses without replay; source deletion preserves published
   objects and replay tombstones; club deletion purges feed data; retention/export
   match §5.13.2 and M-13 to M-15 are deduplicated per incident/7 days.
+- **AC-39** A club pauses its own `active` source: no job stays queued, a poll in
+  flight writes no draft and publishes nothing, published objects remain, and
+  `activate` resumes. Other states answer `409`, another club `404`.
 
 #### 5.8.1 Interoperability test protocol
 
@@ -1561,7 +1565,7 @@ one category; an event inherits it unless it sets its own. Output to Mobilizon u
 | `POST /api/v1/me/events/{uuid}/cancel` | Cancel |
 | `GET`, `POST /api/v1/me/notes`; `PATCH`, `DELETE /api/v1/me/notes/{uuid}` | Announcements; PATCH edits content and federates `Update{Note}` (with F-11) |
 | `GET`, `POST /api/v1/me/feed-sources`; `GET`, `PATCH`, `DELETE /api/v1/me/feed-sources/{id}` | F-11 source setup/configuration (§5.15.6) |
-| `POST /api/v1/me/feed-sources/{id}/preview`, `/activate`, `/poll` | F-11 preview, activation/baseline and manual poll (§5.15.6) |
+| `POST /api/v1/me/feed-sources/{id}/preview`, `/activate`, `/pause`, `/poll` | F-11 preview, activation/baseline, pause and manual poll (§5.15.6) |
 | `GET /api/v1/me/feed-items`; `GET`, `PATCH /api/v1/me/feed-items/{id}`; `POST /api/v1/me/feed-items/{id}/publish` | F-11 persistent review and publication (§5.15.6) |
 | `GET /api/v1/me/inbox` | Inbox items, `unread` filter |
 | `PATCH`, `DELETE /api/v1/me/inbox/{id}` | Mark read, delete |
@@ -2510,6 +2514,17 @@ variants rather than duplicating federation rules.
 - Suspending a club pauses its sources and creates no deliveries. Unsuspending
   does not replay a backlog: sources remain paused until the owner resumes and
   chooses how to handle current items.
+- The owner may pause an `active` source (§5.15.6). In one transaction the
+  source becomes `paused`, `next_poll_at` is cleared and its pending poll job is
+  deleted, claimed or not. A poll already in flight may finish its request, but
+  while the source is `paused` it writes no draft, publishes nothing and
+  schedules no further poll. Drafts, failure state and cache validators are
+  kept. Nothing resumes the source automatically; the owner resumes it with
+  `activate`, whose `existing` choice covers the drafts already stored. Entries
+  that appeared in the feed while it was paused are not stored yet: the first
+  poll treats them as new items under `publish_policy`, unless the owner runs
+  `preview` before `activate`, which stores them (up to
+  `max_preview_items`) so that `existing` covers them too.
 - Pausing/deleting a source never deletes already published events/notes. Source
   deletion removes pending payloads but retains minimal origin tombstones while
   published objects/tombstones exist, so re-adding a feed cannot replay them.
@@ -2532,6 +2547,7 @@ write; only an `active` club may preview, activate or publish.
 | `GET`, `PATCH`, `DELETE /api/v1/me/feed-sources/{id}` | Read, reconfigure or delete; configuration changes return the source to `pending` |
 | `POST /api/v1/me/feed-sources/{id}/preview` | `{limit?}` (1 to `[feeds] max_preview_items`, default 10; outside → `422`); fetch/upsert recent drafts without publishing or activating; at most one preview per source every 10 s (in memory), else `429` with `Retry-After`; a fetch/parse failure answers `422 validation_failed` with `fields.url` = the code and records the code on the source without changing its status |
 | `POST /api/v1/me/feed-sources/{id}/activate` | `{existing: "skip" \| "review" \| "publish_approved"}`; start durable polling; an `active` source → `409 invalid_state` |
+| `POST /api/v1/me/feed-sources/{id}/pause` | Stop polling (§5.15.5); only an `active` source, else `409 invalid_state` (also when already `paused`, and for `pending` and `error`, which are not polled anyway); no body; answers `200` with the `paused` source. Resume with `activate` |
 | `POST /api/v1/me/feed-sources/{id}/poll` | Manual poll, rate-limited to once per source per minute (in memory), else `429` with `Retry-After`; only an `active` source, else `409 invalid_state`. Pulls an existing unclaimed pending job forward to now or creates one – a claimed job is not disturbed – and answers `202` with the source |
 | `GET /api/v1/me/feed-items?source_id=&status=` | Paged drafts, newest source update first |
 | `GET`, `PATCH /api/v1/me/feed-items/{id}` | Read or review `{reviewed_kind, event?, note?, decision}`; decision = `pending`, `approved`, `ignored`. The owner's `event`/`note` replaces the draft and sets `classification_source = manual`; `approved` requires a complete valid draft, else `422` with the field codes (`incomplete_draft` when the draft is missing). An optional `content_hash` that no longer matches → `422` with `content_hash: stale_draft` |
