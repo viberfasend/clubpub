@@ -55,8 +55,12 @@ Facts that shape the decision:
      notes.
    - Versions follow Cargo's SemVer rules, also below 1.0: a breaking change
      (`!`) bumps `0.x` to `0.(x+1).0`, everything else the patch version.
-     For the library part, release-plz also runs `cargo-semver-checks`
-     against the last tag and raises the bump if it finds an API break.
+     The bump comes from these titles alone. Amended 2026-12-22:
+     `cargo-semver-checks` is off (`semver_check = false`). It compared the
+     `pub` items of the library target, which only the binary and the tests
+     use, and proposed a minor release for internal clean-ups. It never
+     covered the HTTP API, `config.toml` or federation, so a break there
+     needs the `!`. Turn it on again if the library is published.
    - It acts through a **GitHub App** (installation token), so its tag starts
      `release.yml` and its PR gets CI; the App is a bypass actor of
      `protect-release-tags`. Without the App configured the jobs are
@@ -85,7 +89,7 @@ Facts that shape the decision:
   runs it; no version inference from commits, no release PR.
 - **release-please** – the same release-PR flow with a `rust` strategy, but
   Node based and generic; release-plz is Rust-native (Cargo workspaces,
-  Cargo SemVer below 1.0, cargo-semver-checks) and common in Rust projects.
+  Cargo SemVer below 1.0) and common in Rust projects.
 - **semantic-release** (+ semantic-release-cargo) – releases directly on each
   merge without a reviewable release PR; Node toolchain.
 - **GitHub Packages** – supports npm, RubyGems, Maven, Gradle, NuGet and

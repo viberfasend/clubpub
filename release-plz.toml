@@ -16,6 +16,10 @@
 # (ADR 0018); it needs `git_only = false`, `publish = true` here and
 # `publish = false` removed from Cargo.toml.
 git_only = true
+# No cargo-semver-checks: the library target only serves the binary and the
+# tests and is not published, so changes to its `pub` items are no API break
+# (ADR 0018). Mark a real break (HTTP API, config, federation) with `!`.
+semver_check = false
 git_tag_name = "v{{ version }}"
 # release.yml creates the GitHub Release with the binaries; the admin
 # creates the tag (`release-plz release` is not run).
