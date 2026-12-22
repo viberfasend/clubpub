@@ -11,7 +11,7 @@ readme = "README.md"
 publish = false
 
 [dependencies]
-activitypub_federation = { version = "0.6", default-features = false, features = ["axum"] }
+activitypub_federation = { version = "0.7.0-beta.14", default-features = false, features = ["axum"] }
 ammonia = "4"         # HTML sanitizer, safety net after our own escaping (§5.11.4, ADR 0012; MIT OR Apache-2.0)
 anyhow = "1.0.105"
 async-trait = "0.1"   # implementing the federation library's async traits
@@ -27,10 +27,10 @@ reqwest-middleware = "0.3"  # ClientWithMiddleware for the federation library's 
 quick-xml = { version = "0.41", features = ["encoding"] }  # bounded safety pre-scan and namespace resolution for inbound feeds (§5.15.2): DOCTYPE/depth checks before the parser crates run; same locked version as rss/atom_syndication, MIT
 rss = "2.1.2"         # inbound RSS 2.0 parser (§5.15.2, ADR 0022) and test parser for our feeds, MIT/Apache-2.0
 atom_syndication = "0.12.10"  # inbound Atom 1.0 parser (§5.15.2, ADR 0022), MIT/Apache-2.0
-rsa = "0.9"           # HTTP Signatures RSASSA-PKCS1-v1_5 SHA-256 (draft-cavage) [Conv], same version as activitypub_federation
+rsa = "0.10"          # HTTP Signatures RSASSA-PKCS1-v1_5 SHA-256 (draft-cavage) [Conv], same version as activitypub_federation
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-sha2 = "0.10"         # SHA-256 for HTTP Signatures [Conv], same version as rsa
+sha2 = "0.11"         # SHA-256 for HTTP Signatures [Conv], same version as rsa
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "chrono"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["full"] }
@@ -59,7 +59,7 @@ strip = true
 
 # RSA key generation and signing are very slow unoptimised; tests generate
 # many key pairs. Optimise only these crates in dev/test builds.
-[profile.dev.package.num-bigint-dig]
+[profile.dev.package.crypto-bigint]
 opt-level = 3
 
 [profile.dev.package.rsa]
