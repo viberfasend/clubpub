@@ -29,3 +29,4 @@ Every ADR refers to the affected sections of `docs/spec.md`.
 | [0021](0021-release-image-from-release-binaries.md) | Release image from the release binaries, admin-only publishing, no release App | Accepted |
 | [0022](0022-inbound-feed-import.md) | Inbound RSS/Atom import with durable review and publication | Accepted |
 | [0023](0023-release-pr-on-demand.md) | Release PR on demand instead of on every push to `main` | Accepted |
+| [0024](0024-jiff-for-date-time-handling.md) | Evaluate jiff instead of chrono/chrono-tz | Accepted (defer migration) |
