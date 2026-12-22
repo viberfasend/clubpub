@@ -119,6 +119,15 @@ max_response_bytes = 1048576  # 64 KiB to 1 MiB
 max_items_per_poll = 100
 ```
 
+The feed mails link to the web UI: set `[web] feed_source` and `feed_review`
+to its routes. For the reference web UI:
+
+```toml
+[web]
+feed_source = "/verwaltung/feeds/{id}"
+feed_review = "/verwaltung/feeds/eintraege"
+```
+
 Restart the backend after the change. What clubs can do then (via the API,
 §5.15.6 – the reference web UI consumes these routes):
 
@@ -130,7 +139,7 @@ Restart the backend after the change. What clubs can do then (via the API,
   (at most once per source per minute).
 
 Where errors show: a failing source gets `status = "error"` with
-`last_error_code` (visible in `GET /api/v1/me/feed-sources/{id}`), the club
+`last_error.code` (visible in `GET /api/v1/me/feed-sources/{id}`), the club
 receives the mails M-13/M-14 (problem / reachable again) and M-15 (review
 digest) at its account address – with `[smtp]` by mail, without it as
 `pending_mail` rows for the admin. Feed URLs, response bodies and feed text

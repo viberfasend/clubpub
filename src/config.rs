@@ -586,6 +586,8 @@ impl Config {
             &self.web.forgot_password,
             &self.web.admin_club,
             &self.web.admin_reports,
+            &self.web.feed_source,
+            &self.web.feed_review,
         ] {
             // First path segment of the template, without query string.
             if let Some(segment) = template
@@ -1003,7 +1005,7 @@ mod tests {
             assert!(slugs.iter().any(|s| s == fixed), "{fixed} reserved");
         }
         // English defaults contribute their first segments.
-        for seg in ["clubs", "events", "notes", "verify-email", "login"] {
+        for seg in ["clubs", "events", "notes", "verify-email", "login", "club"] {
             assert!(slugs.iter().any(|s| s == seg), "{seg} reserved");
         }
         // German pilot templates contribute theirs.
@@ -1013,6 +1015,13 @@ mod tests {
         let slugs = config.reserved_slugs();
         assert!(slugs.iter().any(|s| s == "verein"));
         assert!(slugs.iter().any(|s| s == "termin"));
+        // The feed page templates contribute theirs too (§5.3: every template).
+        let text = format!(
+            "{MINIMAL}[web]\nfeed_source = \"/quellen/{{id}}\"\nfeed_review = \"/eintraege\"\n"
+        );
+        let slugs = Config::parse(&text).unwrap().reserved_slugs();
+        assert!(slugs.iter().any(|s| s == "quellen"));
+        assert!(slugs.iter().any(|s| s == "eintraege"));
     }
 
     /// Spec: §5.7.2, §5.14 – path templates with `{slug}`, `{uuid}`,

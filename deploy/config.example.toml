@@ -34,11 +34,15 @@ login = "/login"
 forgot_password = "/forgot-password"
 admin_club = "/admin/clubs/{id}"
 admin_reports = "/admin/reports"
+feed_source = "/club/feeds/{id}"
+feed_review = "/club/feed-items"
 # --- German pilot UI example (commented) ---
 # base_url = ""                      # must equal https://{domain} exactly
 # club = "/verein/{slug}"
 # event = "/termin/{uuid}"
 # note = "/mitteilung/{uuid}"
+# feed_source = "/verwaltung/feeds/{id}"
+# feed_review = "/verwaltung/feeds/eintraege"
 
 [legal]                            # required (terms_path) unless debug = true (§5.13)
 operator_name = "Musterverein e.V."
