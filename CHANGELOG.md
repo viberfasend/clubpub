@@ -10,6 +10,17 @@ do not add entries under Unreleased in feature PRs.
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/viberfasend/clubpub/compare/v0.2.0...v0.3.0) - 2026-12-22
+
+### Added
+
+- *(feeds)* Add feed import foundation and announcement editing (§5.15, §5.11.3) ([#77](https://github.com/viberfasend/clubpub/pull/77))
+- *(feeds)* Add SSRF-safe conditional feed fetcher (§5.15.4, §5.15.7) ([#78](https://github.com/viberfasend/clubpub/pull/78))
+- *(feeds)* Add draft import and transactional publisher (§5.15.3, §5.15.5) ([#79](https://github.com/viberfasend/clubpub/pull/79))
+- *(api)* Add feed source and review endpoints (§5.15.6) ([#80](https://github.com/viberfasend/clubpub/pull/80))
+- *(feeds)* Add durable poll worker and club lifecycle (§5.15.4, §5.15.5) ([#81](https://github.com/viberfasend/clubpub/pull/81))
+- *(feeds)* Add feed mails, retention and export (§5.11.7, §5.13.2) ([#82](https://github.com/viberfasend/clubpub/pull/82))
+
 ## [0.2.0](https://github.com/viberfasend/clubpub/compare/v0.1.0...v0.2.0) - 2026-12-19
 
 ### Added
