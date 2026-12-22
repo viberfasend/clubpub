@@ -266,6 +266,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-36 | `ac36_feed_fetch_and_parser_security_limits` | enabled (slice D) |
 | AC-37 | `ac37_ai_feed_classification_is_optional_and_fail_closed` | ignored (F-11 + Q-12) |
 | AC-38 | `ac38_feed_lifecycle_retention_export_and_notifications` | enabled (slice E) |
+| AC-39 | `ac39_club_pauses_and_resumes_a_feed_source` | enabled (#86) |
 
 ## F-11 Inbound feed import (§5.15, ADR 0022, #68)
 
@@ -294,6 +295,8 @@ Built except the AI part; the reference UI only consumes §5.15.6.
   backoff, per-host limits, identity/content hashes and transactional
   `FeedPublisher`; refactor existing event/note domain functions into
   transactional variants – §5.15.4–§5.15.5 → AC-33/34 (enabled)
+- [x] Pause endpoint (`POST /api/v1/me/feed-sources/{id}/pause`, #86) –
+  §5.15.5, §5.15.6 → AC-39
 - [x] Manual poll endpoint (`POST /api/v1/me/feed-sources/{id}/poll`: `202`,
   job pull-forward without disturbing a claimed job, once per source per
   minute) and club lifecycle: suspending pauses the club's sources and drops

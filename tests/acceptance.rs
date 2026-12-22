@@ -7478,3 +7478,177 @@ async fn feed_robustness_truncated_and_byte_flipped_feeds() {
         );
     }
 }
+
+/// AC-39: A club pauses its own feed source and resumes it with `activate`.
+///
+/// Spec: §5.8 AC-39, §5.15.5, §5.15.6
+#[tokio::test]
+async fn ac39_club_pauses_and_resumes_a_feed_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::debug_config(dir.path());
+    config.feeds.enabled = true;
+    config.feeds.max_sources_per_club = 10;
+    let app = common::app_with_config(config).await;
+    let (base, feed, _server) = start_mutable_feed_server().await;
+    let url = format!("{base}/feed");
+    let data = app.federation.to_request_data();
+    let (club_id, cookie) = ac32_login(&app, "tv-musterdorf", "a@musterdorf.example").await;
+    let (_, cookie_b) = ac32_login(&app, "club-b", "b@musterdorf.example").await;
+    let db = &app.state.db;
+    let mapping = ac32_mapping().to_string();
+    feed.set(|s| {
+        s.body = ac32_feed_xml("ac39", 0);
+        s.etag = Some("\"v1\"".to_owned());
+        s.honor_validators = true;
+    });
+    let src = feed_source_due(&app, club_id, &url, "automatic", &mapping).await;
+    clubpub::feed_import::process_due_polls(&data)
+        .await
+        .unwrap();
+    assert_eq!(count_rows(db, "event").await, 1);
+    let drafts = count_rows(db, "feed_item").await;
+
+    let pause = format!("/api/v1/me/feed-sources/{}/pause", src.id);
+    let activate = format!("/api/v1/me/feed-sources/{}/activate", src.id);
+    let post = |path: String, cookie: String| {
+        let app = &app;
+        async move {
+            app.authed_json(
+                axum::http::Method::POST,
+                &path,
+                &cookie,
+                serde_json::json!({}),
+            )
+            .await
+        }
+    };
+    let load = || async {
+        clubpub::db::feed_import::get_source(db, club_id, &src.id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let pending_jobs = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM feed_poll_job WHERE source_id = ? AND status = 'pending'",
+        )
+        .bind(&src.id)
+        .fetch_one(db)
+        .await
+        .unwrap()
+    };
+
+    // --- isolation and CSRF
+    let r = post(pause.clone(), cookie_b.clone()).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "another club → 404");
+    let r = app
+        .request(Request::post(&pause).body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN, "CSRF rules apply");
+    assert_eq!(load().await.status, "active");
+
+    // --- pause while the worker is fetching a changed feed: the job is
+    // claimed, and the poll writes and publishes nothing
+    feed.set(|s| {
+        s.body = ac32_feed_xml("ac39-new", 1);
+        s.etag = Some("\"v2\"".to_owned());
+        s.delay = std::time::Duration::from_millis(500);
+    });
+    pull_feed_job(&app, &src.id).await;
+    let (requests, _, _) = feed.snapshot();
+    let (polled, response) = tokio::join!(clubpub::feed_import::process_due_polls(&data), async {
+        while feed.snapshot().0 == requests {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        post(pause.clone(), cookie.clone()).await
+    });
+    assert_eq!(polled.unwrap(), 1, "the job was in flight");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = common::body_json(response).await;
+    assert_eq!(body["status"], "paused");
+    assert_eq!(count_rows(db, "event").await, 1, "nothing published");
+    assert_eq!(count_rows(db, "note").await, 0, "nothing published");
+    assert_eq!(count_rows(db, "feed_item").await, drafts, "no new draft");
+    assert_eq!(pending_jobs().await, 0);
+    assert!(load().await.next_poll_at.is_none());
+
+    // --- only an active source can be paused or polled manually
+    let r = post(pause.clone(), cookie.clone()).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT, "already paused");
+    let r = post(
+        format!("/api/v1/me/feed-sources/{}/poll", src.id),
+        cookie.clone(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    for status in ["pending", "error"] {
+        sqlx::query("UPDATE feed_source SET status = ? WHERE id = ?")
+            .bind(status)
+            .bind(&src.id)
+            .execute(db)
+            .await
+            .unwrap();
+        let r = post(pause.clone(), cookie.clone()).await;
+        assert_eq!(r.status(), StatusCode::CONFLICT, "{status}");
+        assert_eq!(load().await.status, status);
+    }
+    sqlx::query("UPDATE feed_source SET status = 'paused' WHERE id = ?")
+        .bind(&src.id)
+        .execute(db)
+        .await
+        .unwrap();
+
+    // --- a paused source is not fetched
+    let (requests, _, _) = feed.snapshot();
+    feed.set(|s| s.delay = std::time::Duration::ZERO);
+    clubpub::feed_import::process_due_polls(&data)
+        .await
+        .unwrap();
+    assert_eq!(feed.snapshot().0, requests);
+
+    // --- resume with activate; polling and publishing work again
+    let r = app
+        .authed_json(
+            axum::http::Method::POST,
+            &activate,
+            &cookie,
+            serde_json::json!({"existing": "review"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(pending_jobs().await, 1);
+    run_feed_due(&app, &data, &src.id).await;
+    assert_eq!(count_rows(db, "event").await, 2);
+
+    // --- pause while a conditional request answers 304: recording the
+    // success must not schedule a next poll
+    feed.set(|s| s.delay = std::time::Duration::from_millis(500));
+    pull_feed_job(&app, &src.id).await;
+    let (requests, not_modified, _) = feed.snapshot();
+    let (polled, response) = tokio::join!(clubpub::feed_import::process_due_polls(&data), async {
+        while feed.snapshot().0 == requests {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        post(pause.clone(), cookie.clone()).await
+    });
+    assert_eq!(polled.unwrap(), 1);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(feed.snapshot().1, not_modified + 1, "the poll got a 304");
+    assert!(load().await.next_poll_at.is_none());
+    assert_eq!(pending_jobs().await, 0);
+    assert_eq!(count_rows(db, "event").await, 2, "published objects remain");
+
+    // --- documented in OpenAPI
+    let r = app.get("/api/v1/openapi.json").await;
+    let doc = common::body_json(r).await;
+    assert!(doc["paths"]["/api/v1/me/feed-sources/{id}/pause"]["post"].is_object());
+
+    // --- a suspended club cannot write
+    sqlx::query("UPDATE actor SET status = 'suspended' WHERE id = ?")
+        .bind(club_id)
+        .execute(db)
+        .await
+        .unwrap();
+    let r = post(pause.clone(), cookie.clone()).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+}

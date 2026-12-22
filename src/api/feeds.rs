@@ -892,6 +892,45 @@ pub async fn activate_feed_source(
     Ok(Json(source_json(&data, &source).await?))
 }
 
+/// `POST /api/v1/me/feed-sources/{id}/pause` – stops polling an `active`
+/// source until the owner activates it again. Any other source state →
+/// `409 invalid_state`. Answers `200` with the source.
+///
+/// Spec: §5.15.6, §5.15.5
+#[utoipa::path(
+    post,
+    path = "/api/v1/me/feed-sources/{id}/pause",
+    params(("id" = String, Path)),
+    responses((status = 200, body = FeedSourceJson), (status = 401, description = "unauthenticated", body = serde_json::Value), (status = 403, description = "club_suspended", body = serde_json::Value), (status = 404, description = "not_found", body = serde_json::Value), (status = 409, description = "invalid_state", body = serde_json::Value))
+)]
+pub async fn pause_feed_source(
+    session: Session,
+    data: FedData,
+    Path(id): Path<String>,
+) -> ApiResult<Json<FeedSourceJson>> {
+    feeds_enabled(&data)?;
+    let club = own_club(&data, &session).await?;
+    require_write_club(&club)?;
+    let source = own_source(&data, &club, &id).await?;
+    let paused = feed_import::pause_source(&data.db, club.id, &source.id)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    if !paused {
+        return Err(ApiError::InvalidState);
+    }
+    crate::db::audit::log(
+        &data.db,
+        Some(session.account.id),
+        "feed source pause",
+        Some(&source.id),
+        "api",
+    )
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let source = own_source(&data, &club, &id).await?;
+    Ok(Json(source_json(&data, &source).await?))
+}
+
 /// Minimum interval between two manual polls of one source (§5.15.6).
 ///
 /// Spec: §5.15.6
