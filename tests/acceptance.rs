@@ -15,6 +15,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
+use std::collections::BTreeSet;
 
 const ACTIVITY_JSON: &str = "application/activity+json";
 
@@ -2491,60 +2492,109 @@ async fn ac16_likes_and_announces_are_counted_once() {
     );
 }
 
+/// Every `/api/v1` path registered in the router, as an OpenAPI path template.
+/// axum offers no route listing, so the paths are read from the router's
+/// `Debug` output: a route cannot be added without showing up there. If a
+/// future axum changes that output, this finds nothing and AC-17 fails.
+fn routed_api_paths(router: &axum::Router) -> BTreeSet<String> {
+    format!("{router:?}")
+        .split('"')
+        .filter(|part| part.starts_with("/api/v1/"))
+        .map(|path| {
+            path.split('/')
+                .map(|segment| match segment.strip_prefix(':') {
+                    Some(name) => format!("{{{name}}}"),
+                    None => segment.to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .collect()
+}
+
+/// Collects the targets of all `$ref`s in `value`.
+fn collect_refs<'a>(value: &'a serde_json::Value, refs: &mut BTreeSet<&'a str>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, value) in map {
+                match value.as_str() {
+                    Some(target) if key == "$ref" => {
+                        refs.insert(target);
+                    }
+                    _ => collect_refs(value, refs),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|v| collect_refs(v, refs)),
+        _ => {}
+    }
+}
+
 /// AC-17: /api/v1/openapi.json is valid OpenAPI 3.1 and lists exactly the
-/// implemented routes: every documented path answers (not 404) and an
-/// undocumented /api/v1 path answers 404. The document is generated from the
-/// same utoipa-axum registry as the router (ADR 0015).
+/// implemented routes: the documented (method, path) pairs equal the routed
+/// ones, which are derived from the router itself, not from a list here.
 ///
 /// Spec: §5.8 AC-17, §5.10.1
 #[tokio::test]
 async fn ac17_openapi_document_lists_implemented_routes() {
-    // With [legal] terms configured, so GET /api/v1/terms is not a 404.
+    // With feeds enabled, so no route is omitted from the document (§5.15.6).
     let dir = tempfile::tempdir().unwrap();
     let mut config = common::base_config(dir.path());
-    config.legal = Some(clubpub::config::LegalConfig {
-        operator_name: "Musterverein e.V.".to_owned(),
-        operator_address: "Musterstr. 1".to_owned(),
-        operator_email: "admin@vereine.example".to_owned(),
-        operator_representative: String::new(),
-        terms_path: Some("terms.md".into()),
-        declaration_path: None,
-    });
-    std::fs::write(dir.path().join("terms.md"), "# Nutzungsregeln\n").unwrap();
+    config.feeds.enabled = true;
     let app = common::app_with_config(config).await;
     let response = app.get("/api/v1/openapi.json").await;
     assert_eq!(response.status(), StatusCode::OK);
     let doc = common::body_json(response).await;
     assert_eq!(doc["openapi"], "3.1.0", "OpenAPI 3.1 (§5.10.1)");
-    let paths = doc["paths"].as_object().expect("paths object");
-    assert!(!paths.is_empty(), "the document lists the routes");
-    for (path, item) in paths {
-        assert!(path.starts_with("/api/v1/"), "{path}");
+
+    let mut documented = BTreeSet::new();
+    for (path, item) in doc["paths"].as_object().expect("paths object") {
         for method in ["get", "post", "put", "patch", "delete"] {
             if item.get(method).is_some() {
-                let response = app
-                    .request(
-                        Request::builder()
-                            .method(
-                                axum::http::Method::from_bytes(method.to_uppercase().as_bytes())
-                                    .unwrap(),
-                            )
-                            .uri(path)
-                            .body(Body::empty())
-                            .unwrap(),
-                    )
-                    .await;
-                assert_ne!(
-                    response.status(),
-                    StatusCode::NOT_FOUND,
-                    "{method} {path} is documented but not routed"
-                );
+                documented.insert(format!("{} {path}", method.to_uppercase()));
             }
         }
     }
-    // An undocumented /api/v1 path is not routed.
-    let response = app.get("/api/v1/definitely-not-routed").await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // A routed path answers 405 for every method it does not serve. The
+    // headers pass the CSRF check (§5.10.2), which runs before that.
+    let paths = routed_api_paths(&app.router);
+    assert!(
+        paths.contains("/api/v1/openapi.json"),
+        "route introspection works: {paths:?}"
+    );
+    let mut routed = BTreeSet::new();
+    for path in &paths {
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap();
+            if app.request(request).await.status() != StatusCode::METHOD_NOT_ALLOWED {
+                routed.insert(format!("{method} {path}"));
+            }
+        }
+    }
+    let undocumented: Vec<_> = routed.difference(&documented).collect();
+    assert!(
+        undocumented.is_empty(),
+        "routed but not documented: {undocumented:#?}"
+    );
+    let unrouted: Vec<_> = documented.difference(&routed).collect();
+    assert!(
+        unrouted.is_empty(),
+        "documented but not routed: {unrouted:#?}"
+    );
+
+    let mut refs = BTreeSet::new();
+    collect_refs(&doc, &mut refs);
+    for target in refs {
+        let pointer = target.strip_prefix('#').expect("local $ref");
+        assert!(doc.pointer(pointer).is_some(), "dangling $ref {target}");
+    }
 }
 
 /// AC-18: A browser request (no AS2 `Accept`) to `/v/{slug}` gets

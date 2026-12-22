@@ -24,9 +24,10 @@ use axum::body::Body;
 use axum::extract::DefaultBodyLimit;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -39,14 +40,13 @@ use crate::federation::FedData;
 /// Spec: §5.12
 pub const MAX_API_BODY: usize = 64 * 1024;
 
-/// The OpenAPI document of the API; paths are registered with
-/// `utoipa_axum::routes!` in [`api_router`].
+/// Base of the OpenAPI document: info and schemas. The paths are added only by
+/// `utoipa_axum::routes!` in [`api_router`]; do not list them here.
 ///
 /// Spec: §5.10.1, ADR 0015
 #[derive(OpenApi)]
 #[openapi(
     info(title = "ClubPub", version = env!("CARGO_PKG_VERSION"), description = "ActivityPub platform for clubs (spec §5.10)"),
-    paths(public::instance, public::categories, legal::terms, auth::login, auth::logout, auth::me, auth::register, auth::password_forgot, auth::password_reset, auth::verify_email, admin::stats, admin::clubs, admin::club_detail, admin::approve_club, admin::reject_club, admin::suspend_club, admin::unsuspend_club, admin::delete_club, admin::domain_blocks, admin::create_domain_block, admin::delete_domain_block, admin::hosts, admin::audit_log, me::me_club, me::patch_club, me::me_events, me::create_me_event, me::me_event_detail, me::patch_me_event, me::delete_me_event, me::cancel_me_event, me::me_notes, me::create_me_note, me::patch_me_note, me::delete_me_note, me::me_inbox, me::patch_me_inbox_item, me::delete_me_inbox_item, me::change_password, me::change_email, me::export, feeds::list_feed_sources, feeds::create_feed_source, feeds::get_feed_source, feeds::patch_feed_source, feeds::delete_feed_source, feeds::preview_feed_source, feeds::activate_feed_source, feeds::pause_feed_source, feeds::poll_feed_source, feeds::list_feed_items, feeds::get_feed_item, feeds::patch_feed_item, feeds::publish_feed_item, openapi_json),
     components(schemas(public::InstancePublic, public::FeedsPublic, legal::LegalPublic, public::CategoryPublic, public::ClubPublic, public::EventPublic, public::NotePublic, public::ClubRef, public::Address, public::Location, public::EventLocation, me::ClubOwn, me::EventOwn, me::NoteOwn, me::NoteInput, me::InboxItemJson, me::InboxAuthor, me::InReplyTo, me::InboxItemPatch, me::PasswordChange, me::EmailChange, auth::Me, auth::MeClub, auth::LoginInput, auth::PasswordForgotInput, auth::PasswordResetInput, auth::VerifyEmailInput, admin::AdminStats, admin::AdminClub, admin::DomainBlockView, admin::HostHealthView, admin::AuditEntry, feeds::FeedSourceJson, feeds::FeedItemJson, feeds::FieldIssueJson, feeds::LastErrorJson, Page::<serde_json::Value>))
 )]
 pub struct ApiDoc;
@@ -60,7 +60,7 @@ pub fn api_router() -> Router {
     // One `routes!` call per handler: utoipa-axum 0.1 folds a multi-handler
     // `routes!` into a single MethodRouter, which panics on two same-method
     // handlers (axum "overlapping method route").
-    let (router, _api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
+    let (router, mut api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes![public::instance])
         .routes(routes![legal::terms])
         .routes(routes![public::categories])
@@ -124,13 +124,42 @@ pub fn api_router() -> Router {
         .routes(routes![feeds::publish_feed_item])
         .routes(routes![openapi_json])
         .split_for_parts();
+    tag_operations(&mut api);
     router
+        // The document served by [`openapi_json`].
+        .layer(Extension(Arc::new(api)))
         .layer(DefaultBodyLimit::max(MAX_API_BODY))
         // §5.10.2: CSRF check on state-changing requests (AC-22).
         .layer(axum::middleware::from_fn(csrf_check))
         // §5.10.2: session-dependent responses are not cached (applied to
         // all of /api/v1; the public lists simply stay uncached too).
         .layer(axum::middleware::from_fn(no_store))
+}
+
+/// Tags every operation with its API area, derived from the path, so that
+/// client generators can group them.
+fn tag_operations(api: &mut utoipa::openapi::OpenApi) {
+    for (path, item) in &mut api.paths.paths {
+        let tag = match path.strip_prefix("/api/v1/").unwrap_or(path) {
+            "openapi.json" => continue,
+            "terms" => "legal",
+            p if p.starts_with("auth/") => "auth",
+            p if p.starts_with("admin/") => "admin",
+            p if p.starts_with("me/feed-") => "feeds",
+            p if p.starts_with("me/") => "me",
+            _ => "public",
+        };
+        let operations = [
+            &mut item.get,
+            &mut item.post,
+            &mut item.put,
+            &mut item.patch,
+            &mut item.delete,
+        ];
+        for operation in operations.into_iter().flatten() {
+            operation.tags = Some(vec![tag.to_owned()]);
+        }
+    }
 }
 
 /// CSRF protection for state-changing `/api/v1` requests (§5.10.2): every
@@ -191,8 +220,11 @@ pub async fn csrf_check(
     path = "/api/v1/openapi.json",
     responses((status = 200, description = "OpenAPI 3.1 document", body = serde_json::Value))
 )]
-pub async fn openapi_json(data: FedData) -> Json<utoipa::openapi::OpenApi> {
-    let mut doc = ApiDoc::openapi();
+pub async fn openapi_json(
+    data: FedData,
+    Extension(doc): Extension<Arc<utoipa::openapi::OpenApi>>,
+) -> Json<utoipa::openapi::OpenApi> {
+    let mut doc = utoipa::openapi::OpenApi::clone(&doc);
     if !data.config.feeds.enabled {
         doc.paths.paths.retain(|path, _| {
             !path.starts_with("/api/v1/me/feed-sources")
