@@ -9,10 +9,6 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// Application error.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// Defined by the spec but not built yet.
-    /// Holds the spec section, e.g. `"§5.5 Incoming activities"`.
-    #[error("not implemented yet (spec {0})")]
-    NotImplemented(&'static str),
     #[error("not found")]
     NotFound,
     #[error("bad request: {0}")]
@@ -43,7 +39,6 @@ impl Error {
     /// HTTP status for this error.
     pub fn status(&self) -> StatusCode {
         match self {
-            Error::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
             Error::NotFound => StatusCode::NOT_FOUND,
             Error::BadRequest(_) => StatusCode::BAD_REQUEST,
             Error::Unauthorized => StatusCode::UNAUTHORIZED,
@@ -60,7 +55,7 @@ impl Error {
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = self.status();
-        if status.is_server_error() && status != StatusCode::NOT_IMPLEMENTED {
+        if status.is_server_error() {
             tracing::error!(error = %self, "internal error");
             return (status, "internal error").into_response();
         }

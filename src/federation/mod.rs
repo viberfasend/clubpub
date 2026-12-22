@@ -81,7 +81,7 @@ pub async fn config(state: AppState) -> anyhow::Result<FederationConfig<AppState
         .await?
         .ok_or_else(|| anyhow::anyhow!("relay actor missing (ensure_relay must run first)"))?;
     let relay = local_actor::LocalActor::new(relay)?;
-    let verifier = verifier::ClubUrlVerifier::new(db, debug);
+    let verifier = verifier::ClubUrlVerifier::new(db);
     let client = fetch_client(debug)?;
     let config = FederationConfig::builder()
         .domain(domain)

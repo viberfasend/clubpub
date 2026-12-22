@@ -393,7 +393,7 @@ pub async fn insert_job<'e>(
 
 /// Stores a mail as a `pending_mail` row (§5.11.1, §5.11.7): without
 /// `[smtp]` or after failed sends; the admin passes the link on
-/// (`GET /api/v1/admin/mail`, §5.10.3).
+/// (`GET /api/v1/admin/mail`, §5.10.3, is not built yet).
 ///
 /// Spec: §5.11.1, §5.11.7, §5.3 `pending_mail`
 pub async fn insert_pending<'e>(

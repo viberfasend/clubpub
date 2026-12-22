@@ -1,6 +1,6 @@
 //! Acceptance criteria from spec §5.8 – one test per criterion.
 //!
-//! All tests are `#[ignore]` until the feature is built (CLAUDE.md: spec
+//! A test stays `#[ignore]` until its feature is built (CLAUDE.md: spec
 //! first, then test, then code). Show open criteria with:
 //!
 //! ```text
@@ -9,8 +9,7 @@
 //!
 //! Where a criterion requires a foreign server (Mastodon, Mobilizon), the test
 //! replaces it with a local fake server that accepts inbox requests or sends
-//! signed activities. Those parts are marked `todo!` and are written together
-//! with the feature.
+//! signed activities.
 
 mod common;
 

@@ -35,7 +35,6 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["full"] }
 toml = "1.2.3"
-tower = { version = "0.5", default-features = false, features = ["util"] }
 tower-http = { version = "0.6", features = ["trace", "set-header"] }  # response headers §5.12
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
@@ -51,6 +50,7 @@ lettre = { version = "0.11.26", default-features = false, features = ["smtp-tran
 http-body-util = "0.1.5"
 icalendar = "0.17.17"   # test-only iCal parser, MIT/Apache-2.0 (ADR 0003, ADR 0016)
 tempfile = "3.27.0"
+tower = { version = "0.5", default-features = false, features = ["util"] }  # `ServiceExt::oneshot` in tests/common
 
 [profile.release]
 lto = "thin"

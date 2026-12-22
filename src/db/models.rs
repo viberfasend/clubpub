@@ -194,15 +194,6 @@ pub struct RemoteActor {
     pub last_used_at: String,
 }
 
-/// Received activity id for duplicate detection.
-///
-/// Spec: §5.3 `received_activity`, §5.5.4 step 7 (kept 7 days, §5.13)
-#[derive(Debug, Clone, FromRow)]
-pub struct ReceivedActivity {
-    pub activity_id: String,
-    pub received_at: String,
-}
-
 /// Entry in the persistent inbound queue.
 ///
 /// Spec: §5.3 `inbox_queue`, §5.5.4 step 8, ADR 0010 (kept 7 days, §5.13)
@@ -271,9 +262,9 @@ pub struct MailJob {
     pub created_at: String,
 }
 
-/// A mail without SMTP or after failed sends (§5.11.1, §5.11.7), shown to
-/// the admin (`GET /api/v1/admin/mail`, §5.10.3) and purged after 7 days
-/// (§5.13.2).
+/// A mail without SMTP or after failed sends (§5.11.1, §5.11.7), kept for
+/// the admin and purged after 7 days (§5.13.2). The endpoint
+/// `GET /api/v1/admin/mail` (§5.10.3) is not built yet.
 ///
 /// Spec: §5.3 `pending_mail`
 #[derive(Debug, Clone, FromRow)]

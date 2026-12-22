@@ -1,5 +1,5 @@
-//! Scaffold tests: health endpoint, WebFinger errors, headless-backend paths
-//! and endpoints not built yet.
+//! Router tests: health endpoint, WebFinger errors, headless-backend paths,
+//! object and feed routes.
 
 mod common;
 
@@ -92,26 +92,21 @@ async fn html_and_static_paths_return_404() {
     }
 }
 
-/// Endpoints from spec §5.2 that are not built yet answer 501 instead of 404,
-/// so it stays visible that they are planned.
+/// Object, outbox and feed routes of an active club (§5.2 status table, §5.9).
+/// Non-active clubs are covered in `tests/federation.rs`.
 #[tokio::test]
-async fn stubs_return_501() {
+async fn object_and_feed_routes_answer_per_status_table() {
     let app = common::app().await;
-    // An active club exists; all feed/map routes are implemented now (§5.9).
-    // For non-active clubs the §5.2 status table answers 404 first
-    // (tests/federation.rs).
     app.insert_club("tv-musterdorf", "TV Musterdorf", "active")
         .await;
 
-    // /e/{uuid}, /n/{uuid} and /v/{slug}/outbox are implemented now: unknown
-    // uuid → 404 (§5.2 status table); the outbox of the active club → 200.
+    // Unknown uuid → 404; the outbox of the active club → 200.
     let response = app.get("/e/00000000-0000-0000-0000-000000000000").await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let response = app.get("/n/00000000-0000-0000-0000-000000000000").await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let response = app.get("/v/tv-musterdorf/outbox").await;
     assert_eq!(response.status(), StatusCode::OK);
-    // Map and all feeds (§5.9) are implemented now: 200 for everyone.
     for uri in [
         "/map.geojson",
         "/events.ics",

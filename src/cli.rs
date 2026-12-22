@@ -1,6 +1,6 @@
 //! Command-line subcommands (§5.7.1): `serve` (default), `healthcheck`,
-//! `backup`, `admin create`, `club create|set-password|suspend|unsuspend|
-//! delete`, `domain-block add|remove|list`, `mail test`. Passwords are read
+//! `backup`, `admin create|reset-password`, `club create|set-password|
+//! suspend|unsuspend|delete`, `domain-block add|remove|list`, `mail test`. Passwords are read
 //! without echo (`rpassword`). Data-changing commands run against the same
 //! SQLite file as a running server (WAL); effects that need delivery are
 //! written as `delivery_job` rows and sent by the running server.
