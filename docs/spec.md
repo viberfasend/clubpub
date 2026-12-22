@@ -101,6 +101,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-21 | §5.11.7, §5.13.2, §5.15.7 | Feed mails, retention and export pinned down while building them: `{feed_name}` is the host name of the feed URL only; M-13 fires when a source enters `error` or on its third consecutive failure, once per incident (`failure_notified_at`), M-14 on the first success after an M-13 (marker read and mail queued in the same transaction; owner reactivation clears the marker without a mail), M-15 as one digest per club per 7 days while pending items exist, checked after successful polls, never for suspended clubs; an origin mapping is removed only when its object tombstone is purged and the item was last seen more than 90 days ago, and a `deleted` source without items is removed; the export gains `feed_sources` and `feed_items` with the same JSON as §5.15.6, without cache validators. |
 | 2026-12-22 | §4, §4.1, §5.3, §5.10.3, §5.10.5, §5.11.1, §5.11.7, §5.13.2, §5.15 | Documentation brought in line with the code, no change in behaviour: the reference UI has registration, password reset, admin club and feed pages; `approve`/`reject` are built; `GET /admin/mail` and the report routes are the only admin routes not built; F-11 is implemented except AI (AC-37); accepted terms are stored in `account.terms_version` (the text named `declaration_version`); `postal_code` follows `postal_code_pattern`. |
 | 2026-12-22 | §5.8 AC-39, §5.10.3, §5.15.5, §5.15.6 | A club can pause its own feed source: `POST /api/v1/me/feed-sources/{id}/pause` turns an `active` source `paused` (else `409 invalid_state`), drops its poll job and stops a poll in flight from writing drafts or publishing; `activate` resumes (#86). |
+| 2026-12-22 | §5.8, §5.10.1 | AC-17 pinned down: the OpenAPI document lists every routed `/api/v1` path and method. The public club, event and note routes were served but missing from it ([#85](https://github.com/viberfasend/clubpub/issues/85)); no change in route behaviour. |
 
 ### 0.3 Open questions
 
@@ -1275,7 +1276,8 @@ additionally checked against real Mastodon and Mobilizon (Q-08).
 **API, accounts, moderation**
 
 - **AC-17** `GET /api/v1/openapi.json` is valid OpenAPI 3.1 and lists exactly
-  the implemented `/api/v1` routes.
+  the implemented `/api/v1` routes: every routed path and method is documented
+  and every documented one is routed (§5.10.1).
 - **AC-18** A browser request (no AS2 `Accept`) to `/v/{slug}`, `/e/{uuid}` or
   `/n/{uuid}` gets `303` to the configured web UI URL.
 - **AC-19** Registration creates a `pending` club that is invisible to
@@ -1491,7 +1493,10 @@ one category; an event inherits it unless it sets its own. Output to Mobilizon u
 #### 5.10.1 Principles
 
 - JSON over HTTPS under `/api/v1`, described by an OpenAPI 3.1 document
-  generated from the code, served at `/api/v1/openapi.json` (ADR 0009).
+  generated from the code, served at `/api/v1/openapi.json` (ADR 0009). It
+  lists every routed `/api/v1` endpoint (path and method), public ones
+  included, and nothing else; the only exception are the feed routes while
+  feeds are disabled (§5.15.6).
 - Request and response bodies are `application/json; charset=utf-8`; field
   names `snake_case`; timestamps RFC 3339; event times as in §5.10.5.
 - `POST` creates, `PUT` replaces a single value (password, email), `PATCH`
