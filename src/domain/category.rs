@@ -134,76 +134,92 @@ impl Category {
 mod tests {
     use super::*;
 
-    /// Spec: §5.9.6, §5.14 – the table has a slug, a `de` and an `en`
-    /// label and a Mobilizon id per row.
+    /// Spec: §5.9.6, §5.14 – the table has a slug, a `de`, an `en` and a
+    /// `fr` label and a Mobilizon id per row.
     #[test]
     fn table_matches_spec_5_9_6() {
         use crate::locale::Locale;
         let rows = [
-            ("sports", "Sport", "Sports", "SPORTS"),
-            ("music", "Musik", "Music", "MUSIC"),
+            ("sports", "Sport", "Sports", "Sport", "SPORTS"),
+            ("music", "Musik", "Music", "Musique", "MUSIC"),
             (
                 "culture",
                 "Kultur & Theater",
                 "Culture & theatre",
+                "Culture & théâtre",
                 "PERFORMING_VISUAL_ARTS",
             ),
             (
                 "fire_rescue",
                 "Feuerwehr & Rettung",
                 "Fire & rescue",
+                "Pompiers & secours",
                 "COMMUNITY",
             ),
             (
                 "social",
                 "Soziales & Gesundheit",
                 "Social & health",
+                "Social & santé",
                 "CAUSES",
             ),
             (
                 "nature",
                 "Natur & Umwelt",
                 "Nature & environment",
+                "Nature & environnement",
                 "OUTDOORS_ADVENTURE",
             ),
             (
                 "heritage",
                 "Heimat & Brauchtum",
                 "Heritage & traditions",
+                "Patrimoine & traditions",
                 "LANGUAGE_CULTURE",
             ),
             (
                 "church",
                 "Kirche & Religion",
                 "Church & faith",
+                "Église & foi",
                 "SPIRITUALITY_RELIGION_BELIEFS",
             ),
             (
                 "youth_family",
                 "Jugend & Familie",
                 "Youth & family",
+                "Jeunesse & famille",
                 "FAMILY_EDUCATION",
             ),
             (
                 "education",
                 "Bildung & Wissenschaft",
                 "Education & science",
+                "Éducation & science",
                 "LEARNING",
             ),
-            ("hobby", "Hobby & Freizeit", "Hobbies & leisure", "GAMES"),
+            (
+                "hobby",
+                "Hobby & Freizeit",
+                "Hobbies & leisure",
+                "Loisirs & passions",
+                "GAMES",
+            ),
             (
                 "politics",
                 "Politik & Bürgerinitiativen",
                 "Politics & civic action",
+                "Politique & action civique",
                 "MOVEMENTS_POLITICS",
             ),
-            ("other", "Sonstiges", "Other", "MEETING"),
+            ("other", "Sonstiges", "Other", "Autre", "MEETING"),
         ];
         assert_eq!(Category::ALL.len(), rows.len());
-        for (cat, (slug, de, en, mz)) in Category::ALL.iter().zip(rows) {
+        for (cat, (slug, de, en, fr, mz)) in Category::ALL.iter().zip(rows) {
             assert_eq!(cat.slug(), slug);
             assert_eq!(cat.label(Locale::De), de);
             assert_eq!(cat.label(Locale::En), en);
+            assert_eq!(cat.label(Locale::Fr), fr);
             assert_eq!(cat.mobilizon_id(), mz);
             assert_eq!(Category::from_slug(slug), Some(*cat));
         }

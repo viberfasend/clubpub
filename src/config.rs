@@ -961,7 +961,7 @@ mod tests {
         for (field, bad) in [
             ("country", "\"de\""),                // not alpha-2 upper
             ("country", "\"DEU\""),               // 3 letters
-            ("language", "\"fr\""),               // unknown locale
+            ("language", "\"it\""),               // unknown locale
             ("timezone", "\"Mars/Olympus\""),     // not IANA
             ("postal_code_pattern", "\"([0-9\""), // invalid regex
         ] {

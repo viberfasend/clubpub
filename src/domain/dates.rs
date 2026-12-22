@@ -554,7 +554,9 @@ mod tests {
         // 2027-06-12 in Europe/Berlin.
         assert_eq!(Locale::De.rss_title_date(12, 6, 2027), "12.06.2027");
         assert_eq!(Locale::En.rss_title_date(12, 6, 2027), "12 Jun 2027");
+        assert_eq!(Locale::Fr.rss_title_date(12, 6, 2027), "12 juin 2027");
         assert!(Locale::De.declaration().contains("Verein"));
         assert!(Locale::En.declaration().contains("club"));
+        assert!(Locale::Fr.declaration().contains("club"));
     }
 }
