@@ -10,6 +10,9 @@
 use sha2::{Digest, Sha256};
 use sqlx::{SqliteConnection, SqliteExecutor, SqlitePool};
 
+use crate::federation::FedData;
+use crate::mail::MailId;
+
 /// A `feed_source` row.
 ///
 /// Spec: §5.3 `feed_source`
@@ -177,6 +180,8 @@ pub struct ItemReview<'a> {
 pub struct Purged {
     pub items: u64,
     pub jobs: u64,
+    pub mappings: u64,
+    pub sources: u64,
 }
 
 /// SHA-256 (hex) of the full feed URL; the only URL-derived value that may
@@ -382,21 +387,82 @@ pub async fn activate_source(
     Ok(res.rows_affected() == 1)
 }
 
+/// Renders a feed mail (M-13 to M-15) and queues it on the caller's
+/// transaction: `mail_job` with SMTP, `pending_mail` without (§5.11.7). The
+/// recipient is the club's account address; `{feed_name}` is the host name
+/// of the feed URL only, never the full URL (§5.15.7).
+///
+/// Spec: §5.11.7 (M-13 to M-15), §5.15.7
+#[allow(clippy::too_many_arguments)]
+async fn queue_feed_mail(
+    data: &FedData,
+    conn: &mut SqliteConnection,
+    actor_id: i64,
+    kind: MailId,
+    feed_name: &str,
+    error_code: &str,
+    count: usize,
+    source_link: &str,
+) -> Result<(), sqlx::Error> {
+    let address = sqlx::query_scalar::<_, String>("SELECT email FROM account WHERE actor_id = ?")
+        .bind(actor_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some(address) = address else {
+        return Ok(()); // no address, no mail
+    };
+    let review_link = data.config.web_feed_review_url();
+    let p = crate::mail::MailParams {
+        feed_name,
+        error_code,
+        count,
+        feed_source_link: source_link,
+        feed_review_link: &review_link,
+        ..crate::mail::params_of(data, |_| ())
+    };
+    let mail = crate::mail::render(data.config.locale(), kind, &address, &p);
+    if crate::mail::smtp_enabled(data) {
+        crate::mail::insert_job(&mut *conn, &mail).await?;
+    } else {
+        crate::mail::insert_pending(&mut *conn, &mail).await?;
+    }
+    Ok(())
+}
+
+/// The host name of a feed URL (the `{feed_name}` of M-13/M-14; never the
+/// full URL, §5.15.7).
+fn feed_host(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_owned()))
+        .unwrap_or_default()
+}
+
 /// Records a successful poll and clears the failure streak. `validators` is
 /// `Some((etag, last_modified))` after a `200` and `None` after a `304`; a
 /// `304` also moves `last_seen_at` of the items of the last fetched window,
 /// so retention never purges items the feed still carries. Pass the same
-/// `now` to [`upsert_item`] and to this function.
+/// `now` to [`upsert_item`] and to this function. When an M-13 marker was
+/// set, the M-14 mail is queued in the same transaction that clears it
+/// (§5.11.7).
 ///
-/// Spec: §5.15.4 (conditional GET), §5.15.7 (retention)
+/// Spec: §5.15.4 (conditional GET), §5.15.7 (retention), §5.11.7 (M-14)
 pub async fn record_poll_success(
-    pool: &SqlitePool,
+    data: &FedData,
     source_id: &str,
     now: &str,
     next_poll_at: &str,
     validators: Option<(Option<&str>, Option<&str>)>,
 ) -> Result<(), sqlx::Error> {
-    let mut tx = crate::db::begin_write(pool).await?;
+    let mut tx = crate::db::begin_write(&data.db).await?;
+    // M-14: read the marker before the update below clears it.
+    let notified = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT failure_notified_at FROM feed_source WHERE id = ? AND status != 'deleted'",
+    )
+    .bind(source_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
     if validators.is_none() {
         sqlx::query(
             "UPDATE feed_item SET last_seen_at = ?1 WHERE source_id = ?2 AND last_seen_at >=
@@ -425,35 +491,140 @@ pub async fn record_poll_success(
     .bind(source_id)
     .execute(&mut *tx)
     .await?;
+    if notified.is_some() {
+        if let Some(source) = get_source_by_id(&mut *tx, source_id).await? {
+            let link = data.config.web_feed_source_url(&source.id);
+            queue_feed_mail(
+                data,
+                &mut tx,
+                source.actor_id,
+                MailId::M14,
+                &feed_host(&source.url),
+                "",
+                0,
+                &link,
+            )
+            .await?;
+        }
+    }
     tx.commit().await
 }
 
 /// Records a failed poll and returns the length of the failure streak (`None`
 /// for a missing or deleted source). With `to_error` an `active` source
-/// becomes `error`.
+/// becomes `error`. M-13 fires when the source enters `error` or on the
+/// third consecutive failure, whichever comes first, at most once per
+/// incident: the mail and the `failure_notified_at` marker are written in
+/// one transaction (§5.11.7).
 ///
-/// Spec: §5.15.4 (retries, source `error`)
+/// Spec: §5.15.4 (retries, source `error`), §5.11.7 (M-13)
 pub async fn record_poll_failure(
-    pool: &SqlitePool,
+    data: &FedData,
     source_id: &str,
     now: &str,
     error_code: &str,
     next_poll_at: Option<&str>,
     to_error: bool,
 ) -> Result<Option<i64>, sqlx::Error> {
-    sqlx::query_scalar::<_, i64>(
+    let mut tx = crate::db::begin_write(&data.db).await?;
+    let row = sqlx::query_as::<_, (i64, String, Option<String>)>(
         "UPDATE feed_source SET last_polled_at = ?1, last_error_at = ?1, last_error_code = ?2,
             next_poll_at = ?3, consecutive_failures = consecutive_failures + 1,
             status = CASE WHEN ?4 AND status = 'active' THEN 'error' ELSE status END
-         WHERE id = ?5 AND status != 'deleted' RETURNING consecutive_failures",
+         WHERE id = ?5 AND status != 'deleted'
+         RETURNING consecutive_failures, status, failure_notified_at",
     )
     .bind(now)
     .bind(error_code)
     .bind(next_poll_at)
     .bind(to_error)
     .bind(source_id)
-    .fetch_optional(pool)
-    .await
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((streak, status, notified)) = row else {
+        tx.rollback().await?;
+        return Ok(None);
+    };
+    if notified.is_none() && ((to_error && status == "error") || streak >= 3) {
+        if let Some(source) = get_source_by_id(&mut *tx, source_id).await? {
+            let link = data.config.web_feed_source_url(&source.id);
+            queue_feed_mail(
+                data,
+                &mut tx,
+                source.actor_id,
+                MailId::M13,
+                &feed_host(&source.url),
+                error_code,
+                0,
+                &link,
+            )
+            .await?;
+            sqlx::query("UPDATE feed_source SET failure_notified_at = ? WHERE id = ?")
+                .bind(now)
+                .bind(source_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(Some(streak))
+}
+
+/// M-15: one digest per club per 7 days while pending items exist, also
+/// with several sources (§5.11.7). Checked after successful polls; never
+/// sent for suspended clubs. The mail and the `review_notified_at` markers
+/// (all sources of the club) commit in one transaction. Returns whether a
+/// mail was queued.
+///
+/// Spec: §5.11.7 (M-15), §5.15.7
+pub async fn queue_review_digest(
+    data: &FedData,
+    actor_id: i64,
+    now: &str,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = crate::db::begin_write(&data.db).await?;
+    let active = sqlx::query_scalar::<_, String>("SELECT status FROM actor WHERE id = ?")
+        .bind(actor_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .as_deref()
+        == Some("active");
+    let pending = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM feed_item WHERE actor_id = ? AND status = 'pending'",
+    )
+    .bind(actor_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let recent = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT MAX(review_notified_at) FROM feed_source WHERE actor_id = ?1
+         AND review_notified_at > strftime('%Y-%m-%dT%H:%M:%SZ', ?2, '-7 days')",
+    )
+    .bind(actor_id)
+    .bind(now)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !active || pending == 0 || recent.is_some() {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    queue_feed_mail(
+        data,
+        &mut tx,
+        actor_id,
+        MailId::M15,
+        "",
+        "",
+        pending as usize,
+        "",
+    )
+    .await?;
+    sqlx::query("UPDATE feed_source SET review_notified_at = ? WHERE actor_id = ?")
+        .bind(now)
+        .bind(actor_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Records an error code on the source without changing its status or
@@ -1132,14 +1303,29 @@ pub async fn mark_poll_failed(
 }
 
 /// Retention: items without a published object 90 days after `last_seen_at`,
-/// done jobs after 24 h, failed jobs after 7 days. Origin tombstones stay.
+/// done jobs after 24 h, failed jobs after 7 days. Origin mappings are
+/// removed only when their object tombstone was purged (90 days, §5.13.2)
+/// **and** the item was last seen more than 90 days ago – while the feed
+/// still lists the item the mapping is kept, so the feed cannot bring back
+/// an object that was deleted in ClubPub. A `deleted` source without items
+/// is removed.
 ///
-/// Spec: §5.15.7 (retention)
+/// Spec: §5.15.7 (retention), §5.13.2
 pub async fn purge_expired(pool: &SqlitePool, now: &str) -> Result<Purged, sqlx::Error> {
     let mut tx = crate::db::begin_write(pool).await?;
     let items = sqlx::query(
         "DELETE FROM feed_item WHERE object_uuid IS NULL
             AND last_seen_at < strftime('%Y-%m-%dT%H:%M:%SZ', ?, '-90 days')",
+    )
+    .bind(now)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    let mappings = sqlx::query(
+        "DELETE FROM feed_item WHERE object_uuid IS NOT NULL
+            AND last_seen_at < strftime('%Y-%m-%dT%H:%M:%SZ', ?1, '-90 days')
+            AND NOT EXISTS (SELECT 1 FROM event e WHERE e.uuid = feed_item.object_uuid)
+            AND NOT EXISTS (SELECT 1 FROM note n WHERE n.uuid = feed_item.object_uuid)",
     )
     .bind(now)
     .execute(&mut *tx)
@@ -1155,8 +1341,20 @@ pub async fn purge_expired(pool: &SqlitePool, now: &str) -> Result<Purged, sqlx:
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    let sources = sqlx::query(
+        "DELETE FROM feed_source WHERE status = 'deleted'
+            AND NOT EXISTS (SELECT 1 FROM feed_item i WHERE i.source_id = feed_source.id)",
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
     tx.commit().await?;
-    Ok(Purged { items, jobs })
+    Ok(Purged {
+        items,
+        jobs,
+        mappings,
+        sources,
+    })
 }
 
 async fn delete_pending_job(
@@ -1266,6 +1464,33 @@ mod tests {
 
     async fn item(pool: &SqlitePool, actor: i64, id: &str) -> FeedItem {
         get_item(pool, actor, id).await.unwrap().unwrap()
+    }
+
+    /// A FedData for the poll functions that queue mails (M-13 to M-15 need
+    /// the instance config and the mail transport flag, §5.11.7).
+    async fn data(pool: &SqlitePool) -> FedData {
+        let config = crate::config::Config {
+            domain: "vereine.example".to_owned(),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            data_dir: std::path::PathBuf::from("test"),
+            admin_email: "admin@vereine.example".to_owned(),
+            debug: true,
+            instance: crate::config::InstanceConfig::default(),
+            web: crate::config::WebConfig::default(),
+            smtp: None,
+            limits: Default::default(),
+            backup: Default::default(),
+            legal: None,
+            feeds: Default::default(),
+        };
+        crate::db::actors::ensure_relay(pool, &config)
+            .await
+            .unwrap();
+        let state = crate::state::AppState::new(config, pool.clone());
+        crate::federation::config(state)
+            .await
+            .unwrap()
+            .to_request_data()
     }
 
     #[tokio::test]
@@ -1620,16 +1845,17 @@ mod tests {
             .await
             .unwrap());
 
-        let failed = record_poll_failure(&pool, &src, T0, "http_404", None, false).await;
+        let data = data(&pool).await;
+        let failed = record_poll_failure(&data, &src, T0, "http_404", None, false).await;
         assert_eq!(failed.unwrap(), Some(1));
-        let failed = record_poll_failure(&pool, &src, T0, "http_404", None, true).await;
+        let failed = record_poll_failure(&data, &src, T0, "http_404", None, true).await;
         assert_eq!(failed.unwrap(), Some(2));
         let s = get_source(&pool, a, &src).await.unwrap().unwrap();
         assert_eq!(s.status, "error");
-        record_poll_success(&pool, &src, T1, T2, Some((Some("e"), None)))
+        record_poll_success(&data, &src, T1, T2, Some((Some("e"), None)))
             .await
             .unwrap();
-        record_poll_success(&pool, &src, T2, T2, None)
+        record_poll_success(&data, &src, T2, T2, None)
             .await
             .unwrap();
         let s = get_source(&pool, a, &src).await.unwrap().unwrap();
@@ -1672,12 +1898,38 @@ mod tests {
         let gone = created(put(&pool, a, &src, draft("id:gone", "h"), T0).await);
         let published = created(put(&pool, a, &src, draft("id:pub", "h"), T0).await);
         assert!(publish(&pool, a, &published, "h", "u1").await);
+        // The object of `published` still exists, so its origin mapping stays.
+        sqlx::query("INSERT INTO event (uuid, actor_id, name, start_time) VALUES ('u1', ?, 'x', '2026-02-01T10:00:00Z')")
+            .bind(a)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // An origin mapping whose object is gone and that was not seen for
+        // 90 days is removed (§5.15.7).
+        let orphan_old = created(put(&pool, a, &src, draft("id:orphan", "h"), T0).await);
+        assert!(publish(&pool, a, &orphan_old, "h", "u2").await);
+        // … but while the feed still lists the item the mapping is kept, so
+        // a deleted object is not brought back.
+        let orphan_recent = created(put(&pool, a, &src, draft("id:recent", "h"), T0).await);
+        assert!(publish(&pool, a, &orphan_recent, "h", "u3").await);
         let present = created(put(&pool, a, &src, draft("id:here", "h"), T1).await);
-        record_poll_success(&pool, &src, T1, T2, Some((None, None)))
+        record_poll_success(&data(&pool).await, &src, T1, T2, Some((None, None)))
             .await
             .unwrap();
         // Only 304 answers for months: the last window stays alive.
-        record_poll_success(&pool, &src, "2026-06-01T00:00:00Z", T2, None)
+        record_poll_success(&data(&pool).await, &src, "2026-06-01T00:00:00Z", T2, None)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE feed_item SET last_seen_at = '2026-05-30T00:00:00Z' WHERE id = ?")
+            .bind(&orphan_recent)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // A deleted source without items is removed (§5.15.7).
+        let deleted_src = source(&pool, a).await;
+        sqlx::query("UPDATE feed_source SET status = 'deleted' WHERE id = ?")
+            .bind(&deleted_src)
+            .execute(&pool)
             .await
             .unwrap();
 
@@ -1697,9 +1949,23 @@ mod tests {
             .unwrap();
         }
         let purged = purge_expired(&pool, "2026-06-01T00:00:00Z").await.unwrap();
-        assert_eq!(purged, Purged { items: 1, jobs: 2 });
+        assert_eq!(
+            purged,
+            Purged {
+                items: 1,
+                jobs: 2,
+                mappings: 1,
+                sources: 1
+            }
+        );
         assert!(get_item(&pool, a, &gone).await.unwrap().is_none());
         assert!(get_item(&pool, a, &published).await.unwrap().is_some());
         assert!(get_item(&pool, a, &present).await.unwrap().is_some());
+        assert!(get_item(&pool, a, &orphan_old).await.unwrap().is_none());
+        assert!(get_item(&pool, a, &orphan_recent).await.unwrap().is_some());
+        assert!(get_source_by_id(&pool, &deleted_src)
+            .await
+            .unwrap()
+            .is_none());
     }
 }
