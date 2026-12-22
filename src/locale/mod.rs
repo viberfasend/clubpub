@@ -10,6 +10,7 @@
 
 pub mod de;
 pub mod en;
+pub mod fr;
 
 /// A bundled locale, selected by `[instance] language` (default `en`).
 /// An unknown value is a configuration error (§5.14).
@@ -22,17 +23,20 @@ pub enum Locale {
     En,
     /// German (Saarland pilot).
     De,
+    /// French.
+    Fr,
 }
 
 impl Locale {
-    /// BCP 47 tag of the locale: `en` or `de` (used for `contentMap` keys,
-    /// `inLanguage`, RSS `language`, the iCal `PRODID`).
+    /// BCP 47 tag of the locale: `en`, `de` or `fr` (used for `contentMap`
+    /// keys, `inLanguage`, RSS `language`, the iCal `PRODID`).
     ///
     /// Spec: §5.14, §5.4.3, §5.9.4, §5.9.5
     pub fn tag(self) -> &'static str {
         match self {
             Locale::En => "en",
             Locale::De => "de",
+            Locale::Fr => "fr",
         }
     }
 
@@ -44,6 +48,7 @@ impl Locale {
         match tag {
             "en" => Some(Locale::En),
             "de" => Some(Locale::De),
+            "fr" => Some(Locale::Fr),
             _ => None,
         }
     }
@@ -51,7 +56,7 @@ impl Locale {
     /// All bundled locales.
     ///
     /// Spec: §5.14
-    pub const ALL: [Locale; 2] = [Locale::En, Locale::De];
+    pub const ALL: [Locale; 3] = [Locale::En, Locale::De, Locale::Fr];
 
     /// Weekday abbreviation (`num_days_from_monday`: 0 = Monday).
     ///
@@ -60,11 +65,13 @@ impl Locale {
         let table = match self {
             Locale::En => en::WEEKDAYS,
             Locale::De => de::WEEKDAYS,
+            Locale::Fr => fr::WEEKDAYS,
         };
         table[(num_days_from_monday as usize) % 7]
     }
 
-    /// Full local date: `Sa, 12.06.2027` (de) / `Sat, 12 Jun 2027` (en).
+    /// Full local date: `Sa, 12.06.2027` (de) / `Sat, 12 Jun 2027` (en) /
+    /// `sam. 12 juin 2027` (fr).
     ///
     /// Spec: §5.4.3 date/place line
     pub fn fmt_date(self, weekday: u32, day: u32, month: u32, year: i32) -> String {
@@ -83,11 +90,18 @@ impl Locale {
                 month,
                 year
             ),
+            Locale::Fr => format!(
+                "{} {} {} {}",
+                self.weekday_abbr(weekday),
+                day,
+                fr::MONTHS[((month as usize).saturating_sub(1)) % 12],
+                year
+            ),
         }
     }
 
     /// Local date without year, first date of a range: `Sa, 12.06.` (de) /
-    /// `Sat, 12 Jun` (en).
+    /// `Sat, 12 Jun` (en) / `sam. 12 juin` (fr).
     ///
     /// Spec: §5.4.3 date/place line (several days)
     pub fn fmt_date_short(self, weekday: u32, day: u32, month: u32) -> String {
@@ -99,6 +113,12 @@ impl Locale {
                 en::MONTHS[((month as usize).saturating_sub(1)) % 12]
             ),
             Locale::De => format!("{}, {:02}.{:02}.", self.weekday_abbr(weekday), day, month),
+            Locale::Fr => format!(
+                "{} {} {}",
+                self.weekday_abbr(weekday),
+                day,
+                fr::MONTHS[((month as usize).saturating_sub(1)) % 12]
+            ),
         }
     }
 
@@ -116,6 +136,7 @@ impl Locale {
         match self {
             Locale::En => en::TIME_SUFFIX,
             Locale::De => de::TIME_SUFFIX,
+            Locale::Fr => fr::TIME_SUFFIX,
         }
     }
 
@@ -126,6 +147,7 @@ impl Locale {
         match self {
             Locale::En => en::ALL_DAY,
             Locale::De => de::ALL_DAY,
+            Locale::Fr => fr::ALL_DAY,
         }
     }
 
@@ -136,6 +158,7 @@ impl Locale {
         match self {
             Locale::En => en::CANCELLED,
             Locale::De => de::CANCELLED,
+            Locale::Fr => fr::CANCELLED,
         }
     }
 
@@ -146,21 +169,24 @@ impl Locale {
         match self {
             Locale::En => en::POSTPONED,
             Locale::De => de::POSTPONED,
+            Locale::Fr => fr::POSTPONED,
         }
     }
 
-    /// "was: " / "bisher: " before the previous start of a postponed event.
+    /// "was: " / "bisher: " / "initialement: " before the previous start of
+    /// a postponed event.
     ///
     /// Spec: §5.4.3 status prefixes
     pub fn postponed_was(self) -> &'static str {
         match self {
             Locale::En => en::POSTPONED_WAS,
             Locale::De => de::POSTPONED_WAS,
+            Locale::Fr => fr::POSTPONED_WAS,
         }
     }
 
     /// Date part of an RSS item title: `12.06.2027` (de) / `12 Jun 2027`
-    /// (en), then ` – ` and the name (§5.9.5).
+    /// (en) / `12 juin 2027` (fr), then ` – ` and the name (§5.9.5).
     ///
     /// Spec: §5.9.5
     pub fn rss_title_date(self, day: u32, month: u32, year: i32) -> String {
@@ -172,6 +198,12 @@ impl Locale {
                 year
             ),
             Locale::De => format!("{:02}.{:02}.{}", day, month, year),
+            Locale::Fr => format!(
+                "{} {} {}",
+                day,
+                fr::MONTHS[((month as usize).saturating_sub(1)) % 12],
+                year
+            ),
         }
     }
 
@@ -182,6 +214,7 @@ impl Locale {
         match self {
             Locale::En => en::category_label(category),
             Locale::De => de::category_label(category),
+            Locale::Fr => fr::category_label(category),
         }
     }
 
@@ -193,6 +226,7 @@ impl Locale {
         match self {
             Locale::En => en::DECLARATION,
             Locale::De => de::DECLARATION,
+            Locale::Fr => fr::DECLARATION,
         }
     }
 
@@ -210,6 +244,7 @@ impl Locale {
         match self {
             Locale::En => en::mail(id, p),
             Locale::De => de::mail(id, p),
+            Locale::Fr => fr::mail(id, p),
         }
     }
 
@@ -239,6 +274,7 @@ impl Locale {
         match self {
             Locale::En => en::mail_flag(code),
             Locale::De => de::mail_flag(code),
+            Locale::Fr => fr::mail_flag(code),
         }
     }
 }
@@ -254,7 +290,7 @@ impl<'de> serde::Deserialize<'de> for Locale {
         let tag = String::deserialize(deserializer)?;
         Locale::from_tag(&tag).ok_or_else(|| {
             serde::de::Error::custom(format!(
-                "unknown [instance] language {tag:?}: bundled locales are en, de (§5.14)"
+                "unknown [instance] language {tag:?}: bundled locales are en, de, fr (§5.14)"
             ))
         })
     }
@@ -269,7 +305,7 @@ mod tests {
         for locale in Locale::ALL {
             assert_eq!(Locale::from_tag(locale.tag()), Some(locale));
         }
-        assert_eq!(Locale::from_tag("fr"), None);
+        assert_eq!(Locale::from_tag("it"), None);
         assert_eq!(Locale::default(), Locale::En);
     }
 }
