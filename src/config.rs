@@ -204,6 +204,10 @@ pub struct WebConfig {
     pub admin_club: String,
     /// Admin reports page.
     pub admin_reports: String,
+    /// F-11 feed source health/setup page template (`{id}` = source id).
+    pub feed_source: String,
+    /// F-11 review queue page.
+    pub feed_review: String,
 }
 
 /// Neutral default `[web]` paths (English, §5.14): an instance points them
@@ -223,6 +227,8 @@ impl Default for WebConfig {
             forgot_password: "/forgot-password".to_owned(),
             admin_club: "/admin/clubs/{id}".to_owned(),
             admin_reports: "/admin/reports".to_owned(),
+            feed_source: "/club/feeds/{id}".to_owned(),
+            feed_review: "/club/feed-items".to_owned(),
         }
     }
 }
@@ -729,6 +735,21 @@ impl Config {
     /// Spec: §5.7.2 Configuration (`[web]`), §5.10.3
     pub fn web_admin_reports_url(&self) -> String {
         self.web_path(&self.web.admin_reports)
+    }
+
+    /// Web UI URL of an F-11 feed source page (`feed_source` template with
+    /// `{id}` = source id). The link contains no feed URL (§5.15.7).
+    ///
+    /// Spec: §5.7.2 Configuration (`[web]`), §5.11.7 (M-13, M-14)
+    pub fn web_feed_source_url(&self, id: &str) -> String {
+        self.web_url(&self.web.feed_source, "id", id)
+    }
+
+    /// Web UI URL of the F-11 review queue (`feed_review` template).
+    ///
+    /// Spec: §5.7.2 Configuration (`[web]`), §5.11.7 (M-15)
+    pub fn web_feed_review_url(&self) -> String {
+        self.web_path(&self.web.feed_review)
     }
 
     /// Fills `{key}` in a `[web]` path template and prepends the web UI base

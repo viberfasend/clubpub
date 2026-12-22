@@ -85,6 +85,8 @@ pub fn pilot_web_config() -> clubpub::config::WebConfig {
         forgot_password: "/passwort-vergessen".to_owned(),
         admin_club: "/admin/vereine/{id}".to_owned(),
         admin_reports: "/admin/meldungen".to_owned(),
+        feed_source: "/club/feeds/{id}".to_owned(),
+        feed_review: "/club/feed-items".to_owned(),
     }
 }
 
