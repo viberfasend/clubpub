@@ -302,6 +302,10 @@ mod mail_tests {
             count: 2,
             list: "tv-musterdorf, Sommerfest",
             reports_link: "https://vereine.example/admin/meldungen",
+            feed_name: "tv.example",
+            error_code: "feed_fetch_failed",
+            feed_source_link: "https://vereine.example/club/feeds/abc",
+            feed_review_link: "https://vereine.example/club/feed-items",
         }
     }
 
@@ -390,6 +394,34 @@ mod mail_tests {
             body.contains("https://vereine.example/passwort-zuruecksetzen?token=xyz"),
             "M-12 en reset link"
         );
+        // M-13 to M-15 are the spec texts; {feed_name} is the host name only.
+        assert_eq!(
+            de(MailId::M13).0,
+            "Vereine im Saarland: Problem mit einem Feed"
+        );
+        assert_eq!(
+            de(MailId::M13).1,
+            "Der Feed tv.example konnte nicht verarbeitet werden (feed_fetch_failed). Die \
+             automatische Verarbeitung ist vorerst unterbrochen. Prüfen Sie die Quelle: \
+             https://vereine.example/club/feeds/abc\n\n– Vereine im Saarland\nhttps://vereine.example"
+        );
+        assert_eq!(
+            de(MailId::M14).0,
+            "Vereine im Saarland: Feed wieder erreichbar"
+        );
+        assert!(de(MailId::M14).1.starts_with(
+            "Der Feed tv.example ist wieder erreichbar. Die automatische Verarbeitung wird \
+             fortgesetzt. Prüfen Sie die Eintragsliste: https://vereine.example/club/feeds/abc"
+        ));
+        assert_eq!(
+            de(MailId::M15).0,
+            "Vereine im Saarland: 2 Feed-Einträge zur Prüfung"
+        );
+        assert!(de(MailId::M15).1.starts_with(
+            "2 importierte Einträge warten auf Ihre Prüfung: \
+             https://vereine.example/club/feed-items. Diese Einträge werden bis zur Freigabe \
+             nicht veröffentlicht."
+        ));
     }
 
     /// Spec: §5.11.7, §5.14 – `{date}` is formatted by the locale in the

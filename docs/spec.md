@@ -98,6 +98,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-21 | §5.15.4, §5.15.5 | Automatic publication pinned down while building the import/publisher: it runs only from a poll in the same transaction as the upsert (created item or update of a published item), so items pending at activation never publish by themselves; kind changes are refused with `invalid_state`, deleted objects set the item `ignored`/`object_deleted`, and disappeared event fields are cleared on update. |
 | 2026-12-21 | §5.15.6, §5.10.3 | Feed API clarified while building it: with `[feeds] enabled = false` all feed routes answer `404 not_found` and the OpenAPI document omits them; `GET /api/v1/instance` reports `feeds: {enabled, max_sources_per_club}` without the `ai` part until §5.15.8; preview limit range and 10 s rate limit, activate `409` on an active source, and the `content_hash` stale check on item review. |
 | 2026-12-21 | §5.15.6 | Manual poll clarified while building the worker: it answers `202` with the source, pulls an unclaimed pending job forward or creates one without disturbing a claimed job, and is limited to once per source per minute (`429` with `Retry-After`). |
+| 2026-12-21 | §5.11.7, §5.13.2, §5.15.7 | Feed mails, retention and export pinned down while building them: `{feed_name}` is the host name of the feed URL only; M-13 fires when a source enters `error` or on its third consecutive failure, once per incident (`failure_notified_at`), M-14 on the first success after an M-13 (marker read and mail queued in the same transaction; owner reactivation clears the marker without a mail), M-15 as one digest per club per 7 days while pending items exist, checked after successful polls, never for suspended clubs; an origin mapping is removed only when its object tombstone is purged and the item was last seen more than 90 days ago, and a `deleted` source without items is removed; the export gains `feed_sources` and `feed_items` with the same JSON as §5.15.6, without cache validators. |
 
 ### 0.3 Open questions
 
@@ -2078,6 +2079,18 @@ Bodies (each ends with the signature `– {instance}\n{web.base_url}`):
   {feed_review_link}. Diese Einträge werden bis zur Freigabe nicht
   veröffentlicht.“
 
+`{feed_name}` is the host name of the feed URL only, never the full URL
+(source URLs may contain sensitive query values, §5.15.7). M-13 fires when
+the source enters `error` or on its third consecutive failed poll, whichever
+comes first, at most once per incident: the mail and the
+`failure_notified_at` marker are written in one transaction. M-14 fires on
+the first successful poll after an M-13 – the success recording reads the
+marker and queues the mail in the same transaction that clears it;
+reactivating the source by the owner clears the marker without a mail. M-15
+is one digest per club per 7 days while pending items exist (also with
+several sources): it is checked after successful polls, never sent for
+suspended clubs, and sets `review_notified_at` on all sources of the club.
+
 No mail goes out for a reset request to an unknown address, and the API
 answer is the same either way (§5.11.2).
 
@@ -2185,7 +2198,9 @@ Germany, where the pilot runs.
   document with the account (email, dates, declaration), the club profile, all
   events and notes including past ones (plain-text source and generated HTML),
   the follower count, the inbox items, and F-11 source configuration, review
-  drafts, AI notice acceptances and origin mappings (§5.15.7). Follower URIs,
+  drafts, AI notice acceptances and origin mappings (§5.15.7) as the keys
+`feed_sources` and `feed_items` – the same JSON as §5.15.6, without cache
+validators. Follower URIs,
   raw feed documents and raw AI payloads are not exported (third-party data or
   not retained); deleted objects are not included.
 - **Terms of use** (pilot: „Nutzungsregeln“): text file at `[legal]
@@ -2592,7 +2607,12 @@ Raw feed documents and raw AI payloads are not retained. Source configuration is
 kept while the club exists. Unpublished item payloads are kept 90 days after
 `last_seen_at`, then purged. Published normalized drafts and origin mappings live
 as long as the object/tombstone so updates remain possible; source deletion
-reduces them to the minimal origin tombstone. Done poll jobs are purged after
+reduces them to the minimal origin tombstone. An origin mapping is removed
+only when its object tombstone has been purged (90 days, §5.13.2) **and**
+the item was last seen more than 90 days ago; while the feed still lists
+the item (`last_seen_at` within 90 days) the mapping is kept, so the feed
+cannot bring back an object that was deleted in ClubPub. A `deleted` source
+without items is removed. Done poll jobs are purged after
 24 h and failed jobs after 7 days. Source/item configuration, reviews, AI notice
 acceptance and origin links are included in `GET /api/v1/me/export`; third-party
 provider raw payloads are not. Retention details are added to §5.13.2.

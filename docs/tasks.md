@@ -246,7 +246,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 | AC-35 | `ac35_feed_classification_fails_closed_to_review` | enabled (slice C) |
 | AC-36 | `ac36_feed_fetch_and_parser_security_limits` | enabled (slice D) |
 | AC-37 | `ac37_ai_feed_classification_is_optional_and_fail_closed` | ignored (F-11 + Q-12) |
-| AC-38 | `ac38_feed_lifecycle_retention_export_and_notifications` | ignored (F-11 in progress) |
+| AC-38 | `ac38_feed_lifecycle_retention_export_and_notifications` | enabled (slice E) |
 
 ## F-11 Inbound feed import (§5.15, ADR 0022, #68)
 
@@ -289,10 +289,16 @@ is a separate repository and must only consume §5.15.6.
   (`feed_import::publisher`): stored drafts, the automatic-publication gate in
   the upsert transaction, kind-change/deleted-object rules, clearing updates;
   tests in `tests/feed_import.rs` – §5.15.3–§5.15.5 → AC-33/34/35
-- [ ] Add explicit update/kind/delete rules and
+- [x] Add explicit update/kind/delete rules and
   replay-resistant source/club lifecycle – §5.10, §5.11.3, §5.15.5 → AC-34/38
-- [ ] Add feed security/fuzz tests, retention/export, audit entries and M-13 to
-  M-15 in both locales – §5.7, §5.11.7, §5.12–§5.13 → AC-36/38
+  (enabled)
+- [x] Add feed security/robustness tests (truncated and byte-flipped feeds),
+  retention (`purge_expired` from the daily run, origin-mapping rule),
+  export (`feed_sources`/`feed_items`) and M-13 to M-15 in both locales –
+  §5.7, §5.11.7, §5.12–§5.13 → AC-36/38 (enabled)
+- [x] `[web] feed_source`/`feed_review` link templates (defaults
+  `/club/feeds/{id}`, `/club/feed-items`), operator docs (`docs/install.md`
+  §6b) and the README feature row – §5.7.2, §5.15.7
 - [ ] After Q-12 legal/provider approval only: implement the internal AI
   provider port, versioned notice/opt-in, minimization, schema validation, cost
   controls and fail-closed suggestions – §5.15.8 → AC-37

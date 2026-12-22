@@ -195,6 +195,30 @@ pub fn mail(id: MailId, p: &MailParams<'_>) -> (String, String) {
                 p.instance, p.reset_link
             ),
         ),
+        MailId::M13 => (
+            format!("{}: Problem with a feed", p.instance),
+            format!(
+                "The feed {} could not be processed ({}). Automatic processing is suspended for \
+                 now. Check the source: {}",
+                p.feed_name, p.error_code, p.feed_source_link
+            ),
+        ),
+        MailId::M14 => (
+            format!("{}: Feed reachable again", p.instance),
+            format!(
+                "The feed {} is reachable again. Automatic processing resumes. Check the entry \
+                 list: {}",
+                p.feed_name, p.feed_source_link
+            ),
+        ),
+        MailId::M15 => (
+            format!("{}: {} feed entries awaiting review", p.instance, p.count),
+            format!(
+                "{} imported entries are waiting for your review: {}. These entries are not \
+                 published until approved.",
+                p.count, p.feed_review_link
+            ),
+        ),
     };
     (subject, sign(p, &body))
 }

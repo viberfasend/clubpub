@@ -50,6 +50,8 @@ login = "/login"
 forgot_password = "/forgot-password"
 admin_club = "/admin/clubs/{id}"
 admin_reports = "/admin/reports"
+feed_source = "/club/feeds/{id}"
+feed_review = "/club/feed-items"
 
 # Optional [limits] section; the values shown are the defaults (spec §5.7.2).
 # trusted_proxies are the IP addresses of the reverse proxy (Caddy); only from

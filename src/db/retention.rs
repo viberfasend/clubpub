@@ -86,6 +86,12 @@ pub async fn cleanup(pool: &SqlitePool) -> anyhow::Result<()> {
     .bind(days_ago(30))
     .execute(pool)
     .await?;
+    // F-11 retention (§5.15.7): unpublished drafts 90 days after
+    // last_seen_at, done poll jobs 24 h, failed jobs 7 days, origin mappings
+    // whose object tombstone was purged above (and not seen for 90 days),
+    // deleted sources without items. Runs after the tombstone purge so the
+    // mappings of just-removed objects are collected in the same pass.
+    crate::db::feed_import::purge_expired(pool, &now).await?;
     Ok(())
 }
 

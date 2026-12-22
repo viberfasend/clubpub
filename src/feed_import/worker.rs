@@ -250,7 +250,7 @@ async fn poll_one(data: &FedData, job: &FeedPollJob, source: &FeedSource) {
             // Validators are stored only after all items are processed.
             let next = next_poll_at(source, feed.interval_hint_minutes(), now);
             if let Err(err) = record_poll_success(
-                &data.db,
+                data,
                 &source.id,
                 &now_s,
                 &next,
@@ -260,13 +260,15 @@ async fn poll_one(data: &FedData, job: &FeedPollJob, source: &FeedSource) {
             {
                 tracing::warn!(source = %source.id, %err, "could not record poll success");
             }
+            review_digest(data, source.actor_id, &now_s).await;
             finish_job(data, job, &claim, &source.id, &next, &now_s).await;
         }
         Ok(FetchOutcome::NotModified) => {
             let next = next_poll_at(source, None, now);
-            if let Err(err) = record_poll_success(&data.db, &source.id, &now_s, &next, None).await {
+            if let Err(err) = record_poll_success(data, &source.id, &now_s, &next, None).await {
                 tracing::warn!(source = %source.id, %err, "could not record poll success");
             }
+            review_digest(data, source.actor_id, &now_s).await;
             finish_job(data, job, &claim, &source.id, &next, &now_s).await;
         }
         Err(err) => {
@@ -290,7 +292,7 @@ async fn poll_one(data: &FedData, job: &FeedPollJob, source: &FeedSource) {
                     if ok {
                         // If the claim was lost, change nothing more.
                         let _ = record_poll_failure(
-                            &data.db,
+                            data,
                             &source.id,
                             &now_s,
                             err.code,
@@ -322,13 +324,24 @@ async fn fail_permanent(
         .await
         .unwrap_or(false);
     if ok {
-        let _ = record_poll_failure(&data.db, &source.id, now_s, code, None, true).await;
+        let _ = record_poll_failure(data, &source.id, now_s, code, None, true).await;
         tracing::warn!(
             source = %source.id,
             url_hash = %source.url_hash,
             error = code,
             "feed poll failed permanently, source set to error"
         );
+    }
+}
+
+/// Checks the M-15 review digest after a successful poll: one mail per
+/// club per 7 days while pending items exist, never for suspended clubs
+/// (§5.11.7). Errors are logged without URLs or addresses.
+///
+/// Spec: §5.11.7 (M-15)
+async fn review_digest(data: &FedData, actor_id: i64, now_s: &str) {
+    if let Err(err) = feed_import::queue_review_digest(data, actor_id, now_s).await {
+        tracing::warn!(%err, "could not queue the feed review digest");
     }
 }
 

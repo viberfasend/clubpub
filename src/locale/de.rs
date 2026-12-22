@@ -192,6 +192,30 @@ pub fn mail(id: MailId, p: &MailParams<'_>) -> (String, String) {
                 p.instance, p.reset_link
             ),
         ),
+        MailId::M13 => (
+            format!("{}: Problem mit einem Feed", p.instance),
+            format!(
+                "Der Feed {} konnte nicht verarbeitet werden ({}). Die automatische Verarbeitung \
+                 ist vorerst unterbrochen. Prüfen Sie die Quelle: {}",
+                p.feed_name, p.error_code, p.feed_source_link
+            ),
+        ),
+        MailId::M14 => (
+            format!("{}: Feed wieder erreichbar", p.instance),
+            format!(
+                "Der Feed {} ist wieder erreichbar. Die automatische Verarbeitung wird \
+                 fortgesetzt. Prüfen Sie die Eintragsliste: {}",
+                p.feed_name, p.feed_source_link
+            ),
+        ),
+        MailId::M15 => (
+            format!("{}: {} Feed-Einträge zur Prüfung", p.instance, p.count),
+            format!(
+                "{} importierte Einträge warten auf Ihre Prüfung: {}. Diese Einträge werden bis \
+                 zur Freigabe nicht veröffentlicht.",
+                p.count, p.feed_review_link
+            ),
+        ),
     };
     (subject, sign(p, &body))
 }
