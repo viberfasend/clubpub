@@ -1,0 +1,115 @@
+{
+  "groups": [
+    {
+      "tag": "public",
+      "name": "Public",
+      "access": "No login needed.",
+      "operations": {
+        "GET /api/v1/instance": "Name, region, settings and operator data of this server",
+        "GET /api/v1/categories": "List of club categories",
+        "GET /api/v1/clubs": "List and search clubs",
+        "GET /api/v1/clubs/{slug}": "One club's profile",
+        "GET /api/v1/clubs/{slug}/events": "Upcoming events of one club",
+        "GET /api/v1/clubs/{slug}/notes": "Announcements of one club",
+        "GET /api/v1/events": "List, filter and search events",
+        "GET /api/v1/events/{uuid}": "One event",
+        "GET /api/v1/notes/{uuid}": "One announcement"
+      }
+    },
+    {
+      "tag": "legal",
+      "name": "Legal",
+      "access": "No login needed.",
+      "operations": {
+        "GET /api/v1/terms": "The operator's terms of use, with their version"
+      }
+    },
+    {
+      "tag": "auth",
+      "name": "Accounts and login",
+      "access": "Open to everyone; most of these start, end or repair a login.",
+      "operations": {
+        "POST /api/v1/auth/register": "Register a club; an admin approves it",
+        "POST /api/v1/auth/verify-email": "Confirm an email address with the mailed token",
+        "POST /api/v1/auth/login": "Log in and receive the session cookie",
+        "POST /api/v1/auth/logout": "Log out",
+        "GET /api/v1/auth/me": "Who is logged in",
+        "POST /api/v1/auth/password/forgot": "Request a password reset mail",
+        "POST /api/v1/auth/password/reset": "Set a new password with the mailed token"
+      }
+    },
+    {
+      "tag": "me",
+      "name": "Your own club",
+      "access": "Needs a club login.",
+      "operations": {
+        "GET /api/v1/me/club": "Read your club profile",
+        "PATCH /api/v1/me/club": "Change your club profile",
+        "GET /api/v1/me/events": "List your events, past ones included",
+        "POST /api/v1/me/events": "Create an event",
+        "GET /api/v1/me/events/{uuid}": "Read one of your events",
+        "PATCH /api/v1/me/events/{uuid}": "Change or postpone an event",
+        "DELETE /api/v1/me/events/{uuid}": "Delete an event",
+        "POST /api/v1/me/events/{uuid}/cancel": "Cancel an event",
+        "GET /api/v1/me/notes": "List your announcements",
+        "POST /api/v1/me/notes": "Publish an announcement",
+        "PATCH /api/v1/me/notes/{uuid}": "Edit an announcement",
+        "DELETE /api/v1/me/notes/{uuid}": "Delete an announcement",
+        "GET /api/v1/me/inbox": "List replies and mentions from the Fediverse",
+        "PATCH /api/v1/me/inbox/{id}": "Mark an inbox item read or unread",
+        "DELETE /api/v1/me/inbox/{id}": "Delete an inbox item",
+        "PUT /api/v1/me/password": "Change your password",
+        "PUT /api/v1/me/email": "Change your login email",
+        "GET /api/v1/me/export": "Download all data of your club"
+      }
+    },
+    {
+      "tag": "feeds",
+      "name": "Import from your club's RSS or Atom feed",
+      "access": "Needs a club login. Off by default: the operator turns it on with [feeds] enabled = true, otherwise these routes answer 404.",
+      "operations": {
+        "GET /api/v1/me/feed-sources": "List your feed sources",
+        "POST /api/v1/me/feed-sources": "Add a feed source",
+        "GET /api/v1/me/feed-sources/{id}": "Read a feed source",
+        "PATCH /api/v1/me/feed-sources/{id}": "Reconfigure a feed source",
+        "DELETE /api/v1/me/feed-sources/{id}": "Remove a feed source; published items stay",
+        "POST /api/v1/me/feed-sources/{id}/preview": "Fetch the feed and store drafts, without publishing",
+        "POST /api/v1/me/feed-sources/{id}/activate": "Start regular polling",
+        "POST /api/v1/me/feed-sources/{id}/pause": "Pause polling",
+        "POST /api/v1/me/feed-sources/{id}/poll": "Poll the feed now",
+        "GET /api/v1/me/feed-items": "List imported drafts",
+        "GET /api/v1/me/feed-items/{id}": "Read a draft",
+        "PATCH /api/v1/me/feed-items/{id}": "Correct, approve or ignore a draft",
+        "POST /api/v1/me/feed-items/{id}/publish": "Publish an approved draft"
+      }
+    },
+    {
+      "tag": "admin",
+      "name": "Administration",
+      "access": "Needs an admin login.",
+      "operations": {
+        "GET /api/v1/admin/stats": "Counts: pending clubs, open reports, failing servers",
+        "GET /api/v1/admin/clubs": "List clubs by status",
+        "GET /api/v1/admin/clubs/{id}": "Read one club with its registration data",
+        "POST /api/v1/admin/clubs/{id}/approve": "Approve a registration",
+        "POST /api/v1/admin/clubs/{id}/reject": "Reject a registration",
+        "POST /api/v1/admin/clubs/{id}/suspend": "Suspend a club",
+        "POST /api/v1/admin/clubs/{id}/unsuspend": "Lift a suspension",
+        "DELETE /api/v1/admin/clubs/{id}": "Delete a club for good",
+        "GET /api/v1/admin/domain-blocks": "List blocked servers",
+        "POST /api/v1/admin/domain-blocks": "Block a server",
+        "DELETE /api/v1/admin/domain-blocks/{domain}": "Unblock a server",
+        "GET /api/v1/admin/hosts": "Delivery health of remote servers",
+        "GET /api/v1/admin/audit-log": "Log of moderation and admin actions"
+      }
+    },
+    {
+      "tag": "meta",
+      "name": "About the API",
+      "access": "No login needed.",
+      "operations": {
+        "GET /api/v1/openapi.json": "The OpenAPI document of this server"
+      }
+    }
+  ]
+}

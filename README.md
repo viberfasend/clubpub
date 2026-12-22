@@ -118,6 +118,7 @@ acceptance criterion has a test in [`tests/acceptance.rs`](tests/acceptance.rs).
 
 | Document | What it is |
 |---|---|
+| [Project page](https://viberfasend.github.io/clubpub/) | What ClubPub does and does not do, with the full [API reference](https://viberfasend.github.io/clubpub/api/) |
 | [`docs/spec.md`](docs/spec.md) | The specification – single source of truth for all behaviour |
 | [`docs/adr/`](docs/adr/) | Architecture decisions and why they were made |
 | [`docs/tasks.md`](docs/tasks.md) | What is done and what is next |

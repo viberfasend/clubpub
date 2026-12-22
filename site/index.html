@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>ClubPub – a backend that connects local clubs to the Fediverse</title>
+  <meta name="description" content="ClubPub is an open source backend: it takes a club's events through a JSON API and publishes them to the Fediverse, calendars, RSS and maps. What it does, what it does not do, and the full API.">
+  <link rel="canonical" href="https://viberfasend.github.io/clubpub/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://viberfasend.github.io/clubpub/">
+  <meta property="og:title" content="ClubPub – a backend that connects local clubs to the Fediverse">
+  <meta property="og:description" content="Open source backend with a JSON API, no user interface. What it does, what it does not do, and the full API reference.">
+  <meta property="og:image" content="https://viberfasend.github.io/clubpub/social-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="ClubPub, a backend for clubs in the Fediverse: JSON API in; ActivityPub, iCal, RSS and GeoJSON out. No user interface.">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28">ClubPub <span>backend</span></a>
+      <nav aria-label="Main">
+        <a href="#scope">What it does</a>
+        <a href="#flow">Example</a>
+        <a href="#api">API</a>
+        <a href="#run">Run it</a>
+        <a href="https://github.com/viberfasend/clubpub">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="wrap">
+      <div class="text">
+        <h1>A backend that connects local clubs to the Fediverse</h1>
+        <p class="lead">ClubPub is a server program for clubs and associations. It takes a club's events and announcements through a JSON API and publishes them to followers in the Fediverse, and as calendar, RSS and map data.</p>
+        <div class="note">
+          <p><strong>It has no website or app of its own.</strong> You connect your own. This page is for people who want to integrate ClubPub, or who want to know what it can and cannot do.</p>
+        </div>
+        <p class="buttons">
+          <a class="button primary" href="api/">API reference</a>
+          <a class="button" href="https://github.com/viberfasend/clubpub">Source code</a>
+          <a class="button" href="https://github.com/viberfasend/clubpub-web">Example client</a>
+        </p>
+        <dl class="status">
+          <dt>Status</dt>
+          <dd>In development towards a pilot with a few real clubs. Not ready for production. The test run against live Mastodon and Mobilizon servers is <a href="https://github.com/viberfasend/clubpub/issues/17">still to come</a>.</dd>
+          <dt>This page</dt>
+          <dd>Describes the <code>main</code> branch at <a href="https://github.com/viberfasend/clubpub/commit/{{COMMIT}}">{{COMMIT_SHORT}}</a> (package version {{VERSION}}). That can be ahead of the <a href="https://github.com/viberfasend/clubpub/releases/latest">latest release</a>.</dd>
+        </dl>
+      </div>
+    </section>
+
+    <section class="wrap" id="fit">
+      <h2>How it fits together</h2>
+      <figure class="diagram">
+        <svg class="wide" viewBox="0 0 1000 330" role="img" aria-labelledby="d1t d1d">
+          <title id="d1t">ClubPub sits between your website or app and the outside world</title>
+          <desc id="d1d">Your website or app talks to ClubPub through the JSON API. ClubPub exchanges ActivityPub messages with Mastodon and other Fediverse servers and with Mobilizon, and offers iCal, RSS and GeoJSON for calendars, feed readers and maps.</desc>
+          <rect class="box yours" x="2" y="105" width="230" height="120" rx="8"/>
+          <text x="22" y="145">Your website or app</text>
+          <text class="small" x="22" y="172">You build this.</text>
+          <text class="small" x="22" y="194">Clubs and visitors use it.</text>
+          <path class="wire" d="M244 165h122"/><path class="head" d="m378 165-14-7v14zM232 165l14-7v14z"/>
+          <text class="small" x="268" y="150">JSON API</text>
+          <rect class="core" x="380" y="80" width="230" height="170" rx="8"/>
+          <text class="on" x="400" y="125">ClubPub</text>
+          <text class="small on" x="400" y="154">Stores clubs and events,</text>
+          <text class="small on" x="400" y="176">signs and delivers posts,</text>
+          <text class="small on" x="400" y="198">collects replies.</text>
+          <text class="small on" x="400" y="226">No screens.</text>
+          <path class="wire" d="M622 125C680 125 690 50 736 50M622 165h114M612 205C680 205 690 280 736 280"/>
+          <path class="head" d="m750 50-14-7v14zM750 165l-14-7v14zM750 280l-14-7v14zM610 125l14-7v14zM610 165l14-7v14z"/>
+          <rect class="box" x="752" y="5" width="246" height="90" rx="8"/>
+          <text x="772" y="42">Mastodon</text>
+          <text class="small" x="772" y="68">ActivityPub: posts and replies</text>
+          <rect class="box" x="752" y="120" width="246" height="90" rx="8"/>
+          <text x="772" y="157">Mobilizon</text>
+          <text class="small" x="772" y="183">ActivityPub: event listings</text>
+          <rect class="box" x="752" y="235" width="246" height="90" rx="8"/>
+          <text x="772" y="272">Calendars, readers, maps</text>
+          <text class="small" x="772" y="298">iCal, RSS, GeoJSON (read only)</text>
+        </svg>
+        <svg class="tall" viewBox="0 0 340 560" role="img" aria-labelledby="d2t d2d">
+          <title id="d2t">ClubPub sits between your website or app and the outside world</title>
+          <desc id="d2d">Your website or app talks to ClubPub through the JSON API. ClubPub exchanges ActivityPub messages with Mastodon and other Fediverse servers and with Mobilizon, and offers iCal, RSS and GeoJSON for calendars, feed readers and maps.</desc>
+          <rect class="box yours" x="2" y="2" width="336" height="80" rx="8"/>
+          <text x="20" y="36">Your website or app</text>
+          <text class="small" x="20" y="60">You build this. Clubs and visitors use it.</text>
+          <path class="wire" d="M170 96v34"/><path class="head" d="m170 142-7-14h14zM170 84l-7 14h14z"/>
+          <text class="small" x="186" y="118">JSON API</text>
+          <rect class="core" x="2" y="144" width="336" height="110" rx="8"/>
+          <text class="on" x="20" y="180">ClubPub</text>
+          <text class="small on" x="20" y="206">Stores, signs, delivers, collects replies.</text>
+          <text class="small on" x="20" y="230">No screens.</text>
+          <path class="wire" d="M170 256v26"/><path class="head" d="m170 296-7-14h14z"/>
+          <rect class="box" x="2" y="298" width="336" height="78" rx="8"/>
+          <text x="20" y="330">Mastodon</text>
+          <text class="small" x="20" y="355">ActivityPub: posts and replies</text>
+          <rect class="box" x="2" y="388" width="336" height="78" rx="8"/>
+          <text x="20" y="420">Mobilizon</text>
+          <text class="small" x="20" y="445">ActivityPub: event listings</text>
+          <rect class="box" x="2" y="478" width="336" height="78" rx="8"/>
+          <text x="20" y="510">Calendars, readers, maps</text>
+          <text class="small" x="20" y="535">iCal, RSS, GeoJSON (read only)</text>
+        </svg>
+      </figure>
+      <h3>The words, briefly</h3>
+      <dl class="gloss">
+        <div><dt>Fediverse</dt><dd>Independent social servers whose users can follow each other across servers. Mastodon is the best known software for it.</dd></div>
+        <div><dt>ActivityPub</dt><dd>The open W3C standard these servers use to talk to each other. ClubPub speaks it, so a club can be followed like any other account.</dd></div>
+        <div><dt>Mobilizon</dt><dd>Fediverse software for finding events and groups.</dd></div>
+      </dl>
+    </section>
+
+    <section class="wrap" id="scope">
+      <h2>What it does, and what it does not</h2>
+      <div class="columns">
+        <div class="yes">
+          <h3>What it does today</h3>
+          <ul>
+            <li><strong>Clubs people can follow.</strong> Each club gets an address such as <code>@sv-example@clubs.example</code>. Follow requests are accepted automatically.</li>
+            <li><strong>Events:</strong> create, change, postpone, cancel and delete. Each change is sent to the followers.</li>
+            <li><strong>Announcements</strong> of up to 500 characters: publish, edit, delete.</li>
+            <li><strong>A relay account</strong> that Mobilizon servers can follow to list the events of all clubs.</li>
+            <li><strong>Reactions:</strong> replies and mentions land in an inbox per club; likes and boosts are counted.</li>
+            <li><strong>Open feeds:</strong> iCal and RSS per club and for the whole server, and GeoJSON for a map.</li>
+            <li><strong>Accounts:</strong> club login, optional self-registration with approval by an admin, password reset by email, data export.</li>
+            <li><strong>Moderation:</strong> approve, suspend and delete clubs, block other servers, audit log.</li>
+            <li><strong>Import</strong> from a club's existing RSS or Atom feed, with review. Off by default.</li>
+            <li><strong>Any region:</strong> region, time zone and legal texts are configuration. Text the server writes itself comes in English or German.</li>
+          </ul>
+        </div>
+        <div>
+          <div class="later">
+            <h3>Not yet</h3>
+            <ul>
+              <li>Reporting content. There is no report route, and reports arriving from other servers are discarded (<a href="https://github.com/viberfasend/clubpub/issues/29">#29</a>).</li>
+              <li>An admin view of emails that could not be sent (<a href="https://github.com/viberfasend/clubpub/issues/30">#30</a>).</li>
+              <li>A club deleting itself through the API. An admin can delete it.</li>
+              <li>Browser clients on another domain, and access tokens. For now: one domain and a login cookie (<a href="https://github.com/viberfasend/clubpub/issues/34">#34</a>).</li>
+              <li>Answering replies as the club, event images, and sign-up for events (<a href="https://github.com/viberfasend/clubpub/issues/33">#33</a>).</li>
+              <li>Several logins per club, and email reminders (<a href="https://github.com/viberfasend/clubpub/issues/35">#35</a>).</li>
+            </ul>
+          </div>
+          <div class="no">
+            <h3>Not its job</h3>
+            <ul>
+              <li><strong>Showing pages.</strong> ClubPub serves no HTML. It redirects browsers to your site.</li>
+              <li><strong>A social network for people.</strong> Only clubs have accounts, with one login each. There is no timeline, and clubs do not re-share other people's posts.</li>
+              <li><strong>Looking up addresses.</strong> Your client sends the coordinates if you want a pin on the map.</li>
+              <li><strong>Scraping websites.</strong> The import reads RSS 2.0 and Atom feeds only.</li>
+              <li><strong>Recurring events.</strong> The specification leaves them out.</li>
+              <li><strong>Running the club.</strong> Member lists, fees, ticket sales and chat are not in the specification.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <h3>What you build and run</h3>
+      <ul class="plain text">
+        <li>The website or app: public pages for clubs, events and announcements, and forms for login and editing. ClubPub links to the page addresses you configure.</li>
+        <li>A reverse proxy with TLS that puts your site and ClubPub on the same domain.</li>
+        <li>A mail server connection, if clubs should be able to reset passwords or register themselves.</li>
+        <li>The operator's duties: terms of use, legal notices, moderation, backups.</li>
+      </ul>
+    </section>
+
+    <section class="wrap" id="flow">
+      <h2>One example, start to finish</h2>
+      <p class="text">A club publishes an event. We ran these calls against a local server built from this repository; the domain and names are placeholders, and the answers are shortened.</p>
+      <ol class="steps">
+        <li>
+          <h3>Log in</h3>
+          <p class="text">The answer sets a session cookie. Every request that changes something needs the JSON content type and your site's <code>Origin</code>. This protects logged-in users from forged requests.</p>
+<pre tabindex="0" role="region" aria-label="Login request"><code>curl -c cookies.txt https://clubs.example/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -H 'Origin: https://clubs.example' \
+  -d '{"email": "board@club.example", "password": "…"}'</code></pre>
+        </li>
+        <li>
+          <h3>Create the event</h3>
+<pre tabindex="0" role="region" aria-label="Request that creates an event"><code>curl -b cookies.txt https://clubs.example/api/v1/me/events \
+  -H 'Content-Type: application/json' \
+  -H 'Origin: https://clubs.example' \
+  -d '{
+    "name": "Summer fair",
+    "description": "Coffee, cake and football for children.",
+    "start_local": "2027-06-12T14:00",
+    "end_local": "2027-06-12T18:00",
+    "timezone": "Europe/Berlin",
+    "location_name": "Club house",
+    "address": {
+      "street": "Main Street 1",
+      "postal_code": "66123",
+      "locality": "Exampletown"
+    }
+  }'</code></pre>
+          <p>ClubPub answers <code>201 Created</code>:</p>
+<pre tabindex="0" role="region" aria-label="Answer with the created event"><code>{
+  "uuid": "5bb68cf0-dfd3-4c39-8e89-b14b8b20d01e",
+  "ap_id": "https://clubs.example/e/5bb68cf0-dfd3-4c39-8e89-b14b8b20d01e",
+  "url": "https://clubs.example/events/5bb68cf0-dfd3-4c39-8e89-b14b8b20d01e",
+  "name": "Summer fair",
+  "start": "2027-06-12T12:00:00Z",
+  "end": "2027-06-12T16:00:00Z",
+  "status": "scheduled",
+  "sequence": 0
+}</code></pre>
+          <p class="text"><code>ap_id</code> is the address other servers use. <code>url</code> is the page on your site.</p>
+        </li>
+        <li>
+          <h3>What followers' servers receive</h3>
+          <p class="text">ClubPub signs this message and sends it to the server of every follower. If a server is down, it tries again later.</p>
+<pre tabindex="0" role="region" aria-label="ActivityPub message sent to followers"><code>{
+  "type": "Create",
+  "id": "https://clubs.example/e/5bb68cf0-…#create",
+  "actor": "https://clubs.example/v/sv-example",
+  "to": ["https://www.w3.org/ns/activitystreams#Public"],
+  "cc": ["https://clubs.example/v/sv-example/followers"],
+  "object": {
+    "type": "Event",
+    "name": "Summer fair",
+    "summary": "&lt;p&gt;📅 Sat, 12 Jun 2027, 14:00–18:00&lt;br&gt;📍 Club house, Main Street 1, 66123 Exampletown&lt;/p&gt;",
+    "startTime": "2027-06-12T14:00:00+02:00",
+    "endTime": "2027-06-12T18:00:00+02:00",
+    "url": "https://clubs.example/events/5bb68cf0-…"
+  }
+}</code></pre>
+          <p class="text">Mastodon builds a post from the name, the summary and the link, according to its source code. That is why date and place are in the summary. Mobilizon servers that follow the relay account get a pointer to the event.</p>
+        </li>
+        <li>
+          <h3>Where else it appears</h3>
+          <ul class="plain text">
+            <li><code>/v/sv-example.ics</code> and <code>/events.ics</code> for calendar programs</li>
+            <li><code>/v/sv-example.rss</code> and <code>/events.rss</code> for feed readers</li>
+            <li><code>/map.geojson</code>, once the event or its club has coordinates</li>
+            <li><code>GET /api/v1/events</code> for your own site</li>
+          </ul>
+          <p class="text">Later edits go out as updates. Edits made within 60 seconds are sent as one.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section class="wrap" id="api">
+      <h2>The whole API at a glance</h2>
+      <div class="text">
+        <p>All {{OPERATION_COUNT}} operations of the JSON API, listed from the OpenAPI document that is generated from the code. The <a href="api/">API reference</a> has parameters, fields and answers for each one. It also covers the ActivityPub, calendar, RSS and map addresses, which are not part of the JSON API.</p>
+        <p><a href="api/openapi.json">Download openapi.json</a> (OpenAPI 3.1)</p>
+      </div>
+      <div class="overview">
+{{OVERVIEW}}
+      </div>
+    </section>
+
+    <section class="wrap" id="example-client">
+      <h2>An example client, not part of the backend</h2>
+      <p class="text"><a href="https://github.com/viberfasend/clubpub-web">clubpub-web</a> is a separate project: a website built on this API, with a German user interface. You can use it, change it or ignore it. The pictures show invented demo data.</p>
+      <div class="shots">
+        <figure class="shot">
+          <p class="label">Example UI (separate project, in German)</p>
+          <a href="images/ui-start.jpg"><img src="images/ui-start.jpg" width="1600" height="975" loading="lazy" alt="Start page of the example website: a map of the Saarland with six demo clubs, counters, and a search form for events"></a>
+          <figcaption>Start page with search. Data from <code>GET /api/v1/clubs</code> and <code>GET /api/v1/events</code>.</figcaption>
+        </figure>
+        <figure class="shot">
+          <p class="label">Example UI (separate project, in German)</p>
+          <a href="images/ui-event.jpg"><img src="images/ui-event.jpg" width="1600" height="1050" loading="lazy" alt="Event page of the example website: an open day of a demo sports club with date, place and a form to open the event on a Fediverse server"></a>
+          <figcaption>Event page. Data from <code>GET /api/v1/events/{uuid}</code>.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="wrap" id="run">
+      <h2>Run it</h2>
+      <div class="text">
+        <p>ClubPub is one program with one configuration file and one SQLite database file. To try it on your computer you need a Rust toolchain:</p>
+      </div>
+<pre tabindex="0" role="region" aria-label="Commands to run ClubPub locally"><code>git clone https://github.com/viberfasend/clubpub.git &amp;&amp; cd clubpub
+cp config.example.toml config.toml
+# in config.toml: domain = "localhost", debug = true,
+# and [web] base_url = "http://localhost"
+cargo run --example demo_seed -- config.toml   # six demo clubs with events
+cargo run -- config.toml                       # listens on 127.0.0.1:8080
+curl -s http://127.0.0.1:8080/api/v1/events</code></pre>
+      <p class="text">For a public server there are container images and binaries for x86-64 and ARM64 Linux. The <a href="https://github.com/viberfasend/clubpub/blob/main/docs/install.md">install guide</a> walks through it. Following a club from another server needs a public domain with TLS.</p>
+    </section>
+
+    <section class="wrap" id="limits">
+      <h2>How mature it is</h2>
+      <ul class="plain text">
+        <li>The core features have automated tests, including tests against simulated remote servers. The planned run against real Mastodon and Mobilizon servers has <a href="https://github.com/viberfasend/clubpub/issues/17">not happened yet</a>.</li>
+        <li>No load test has been done.</li>
+        <li>Before version 1.0, updates can contain breaking changes. The release notes name them.</li>
+        <li>What was sent to other servers cannot be recalled. ClubPub sends a deletion request; the other server has to act on it.</li>
+        <li><a href="https://github.com/viberfasend/clubpub/issues/45">Known differences</a> between specification and code are tracked in the open.</li>
+      </ul>
+    </section>
+
+    <section class="wrap" id="more">
+      <h2>Licence and documentation</h2>
+      <p class="text">ClubPub is free software under the <a href="https://github.com/viberfasend/clubpub/blob/main/LICENSE">AGPL-3.0-only</a>. If you change it and let others use your version over a network, you have to offer them its source code.</p>
+      <ul class="plain">
+        <li><a href="https://github.com/viberfasend/clubpub/blob/main/docs/spec.md">Specification</a>: the exact behaviour</li>
+        <li><a href="https://github.com/viberfasend/clubpub/tree/main/docs/adr">Architecture decisions</a></li>
+        <li><a href="https://github.com/viberfasend/clubpub/blob/main/docs/tasks.md">What is done and what is next</a></li>
+        <li><a href="https://github.com/viberfasend/clubpub/blob/main/CONTRIBUTING.md">Contributing</a> and <a href="https://github.com/viberfasend/clubpub/blob/main/SUPPORT.md">questions</a></li>
+        <li><a href="https://github.com/viberfasend/clubpub/blob/main/SECURITY.md">Reporting a security problem</a></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap">
+      <p>This page loads nothing from third parties, sets no cookies and does not track you. It is hosted by GitHub Pages.</p>
+    </div>
+  </footer>
+</body>
+</html>

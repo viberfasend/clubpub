@@ -18,6 +18,7 @@ the knowledge that is not obvious from the code and is easy to get wrong.
 | Install guide for operators | `docs/install.md`, `deploy/` |
 | How a release is made | `docs/maintainers/releasing.md` |
 | What reviewers check, security-sensitive code | `docs/maintainers/pr-review.md` |
+| Project page (GitHub Pages) and how to build it | `site/README.md` |
 | Reference web UI (separate repository) | https://github.com/viberfasend/clubpub-web |
 
 The backend is headless (ADR 0009): it serves no HTML. The web UI is an Astro
