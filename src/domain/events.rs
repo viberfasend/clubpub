@@ -927,6 +927,50 @@ pub async fn process_due_federation(data: &FedData) -> DomainResult<usize> {
     Ok(sent)
 }
 
+/// All events of a club, newest first (`start_time` desc, `uuid` asc).
+///
+/// Spec: §5.10.3 `GET /me/events`
+pub async fn list_events_by_actor(data: &FedData, actor_id: i64) -> DomainResult<Vec<Event>> {
+    sqlx::query_as::<_, Event>(
+        "SELECT * FROM event WHERE actor_id = ? ORDER BY start_time DESC, uuid ASC",
+    )
+    .bind(actor_id)
+    .fetch_all(&data.db)
+    .await
+    .map_err(DomainError::internal)
+}
+
+/// The live (not deleted) events of a club, newest first (§5.13 export).
+///
+/// Spec: §5.10.3 `GET /me/export`, §5.13
+pub async fn list_live_events_by_actor(data: &FedData, actor_id: i64) -> DomainResult<Vec<Event>> {
+    sqlx::query_as::<_, Event>(
+        "SELECT * FROM event WHERE actor_id = ? AND deleted IS NULL ORDER BY start_time DESC",
+    )
+    .bind(actor_id)
+    .fetch_all(&data.db)
+    .await
+    .map_err(DomainError::internal)
+}
+
+/// The name of a live event of the club, for `inReplyTo` of an inbox item
+/// (§5.10.5); `None` when the event is unknown, deleted or belongs to
+/// another club.
+///
+/// Spec: §5.10.5 Inbox item (`inReplyTo`)
+pub async fn event_name_if_live(
+    data: &FedData,
+    uuid: &str,
+    actor_id: i64,
+) -> DomainResult<Option<String>> {
+    sqlx::query_scalar("SELECT name FROM event WHERE uuid = ? AND actor_id = ? AND deleted IS NULL")
+        .bind(uuid)
+        .bind(actor_id)
+        .fetch_optional(&data.db)
+        .await
+        .map_err(DomainError::internal)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

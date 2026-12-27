@@ -262,12 +262,9 @@ pub fn club_public(
 ///
 /// Spec: §5.9.2, §5.10.3
 async fn list_active_clubs(data: &FedData) -> ApiResult<Vec<Actor>> {
-    sqlx::query_as::<_, Actor>(
-        "SELECT * FROM actor WHERE kind = 'group' AND status = 'active' ORDER BY slug ASC",
-    )
-    .fetch_all(&data.db)
-    .await
-    .map_err(|_| ApiError::Internal)
+    crate::domain::club::list_active(data)
+        .await
+        .map_err(|_| ApiError::Internal)
 }
 
 /// `GET /api/v1/clubs?category=&place=&q=&page=&per_page=` – active clubs

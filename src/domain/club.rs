@@ -21,6 +21,20 @@ use chrono::Utc;
 /// Spec: §5.11.1 (fields: club name max 100), §5.10.5 `ClubPatch`
 pub const MAX_CLUB_NAME: usize = 100;
 
+/// Whether a slug is taken by any actor, across every status (§5.3: pending
+/// and active are obvious; a rejected slug is reserved until 30 days after
+/// rejection, a deleted one never reused), within the caller's transaction.
+///
+/// Spec: §5.3, §5.11.1 step 1
+pub async fn slug_taken_tx(conn: &mut sqlx::SqliteConnection, slug: &str) -> DomainResult<bool> {
+    let found: Option<i64> = sqlx::query_scalar("SELECT id FROM actor WHERE slug = ?")
+        .bind(slug)
+        .fetch_optional(conn)
+        .await
+        .map_err(DomainError::internal)?;
+    Ok(found.is_some())
+}
+
 /// `PATCH /api/v1/me/club` payload, all fields optional (JSON Merge Patch,
 /// §5.10.5). `Some("")` clears a text field to NULL. `slug` is immutable and
 /// not part of the patch (`400 unknown_field` at the API layer).
@@ -348,6 +362,19 @@ pub async fn update_club_profile(
             .map_err(DomainError::internal)?;
     }
     Ok(updated)
+}
+
+/// The active clubs ordered by `slug` (§5.9.2: only active clubs are
+/// visible in public lists).
+///
+/// Spec: §5.9.2, §5.10.3
+pub async fn list_active(data: &FedData) -> DomainResult<Vec<Actor>> {
+    sqlx::query_as::<_, Actor>(
+        "SELECT * FROM actor WHERE kind = 'group' AND status = 'active' ORDER BY slug ASC",
+    )
+    .fetch_all(&data.db)
+    .await
+    .map_err(DomainError::internal)
 }
 
 #[cfg(test)]

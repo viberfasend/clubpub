@@ -22,7 +22,6 @@ use crate::api::{parse_json, parse_paging, ApiError, ApiResult, Page};
 use crate::db::accounts::find_account_by_id;
 use crate::db::audit;
 use crate::db::blocks::{self, DomainBlockRow};
-use crate::db::hosts::HostHealth;
 use crate::db::models::{Account, Actor, PendingMail};
 use crate::domain::error::DomainError;
 use crate::domain::moderation::{self, ModerationActor};
@@ -95,11 +94,9 @@ fn parse_id(id: &str) -> ApiResult<i64> {
 ///
 /// Spec: §5.10.3
 async fn club_by_id(data: &FedData, id: i64) -> ApiResult<Actor> {
-    sqlx::query_as::<_, Actor>("SELECT * FROM actor WHERE id = ? AND kind = 'group'")
-        .bind(id)
-        .fetch_optional(&data.db)
+    crate::domain::admin::club_by_id(data, id)
         .await
-        .map_err(|_| ApiError::Internal)?
+        .map_err(map_domain)?
         .ok_or(ApiError::NotFound)
 }
 
@@ -126,18 +123,9 @@ pub struct AdminStats {
     responses((status = 200, body = AdminStats), (status = 401, description = "unauthenticated", body = serde_json::Value), (status = 403, description = "club session", body = serde_json::Value))
 )]
 pub async fn stats(_admin: AdminSession, data: FedData) -> ApiResult<Json<AdminStats>> {
-    let pending_clubs = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM actor WHERE kind = 'group' AND status = 'pending'",
-    )
-    .fetch_one(&data.db)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    let failing_hosts = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM host_health WHERE consecutive_failures > 0",
-    )
-    .fetch_one(&data.db)
-    .await
-    .map_err(|_| ApiError::Internal)?;
+    let (pending_clubs, failing_hosts) = crate::domain::admin::stats_counts(&data)
+        .await
+        .map_err(map_domain)?;
     Ok(Json(AdminStats {
         pending_clubs,
         open_reports: 0, // the report table follows with the report form (#29)
@@ -246,12 +234,9 @@ async fn admin_club(data: &FedData, club: &Actor) -> ApiResult<AdminClub> {
         approved_at,
         created_at,
     } = club_own(data, club).await?;
-    let account: Option<Account> =
-        sqlx::query_as::<_, Account>("SELECT * FROM account WHERE actor_id = ?")
-            .bind(club.id)
-            .fetch_optional(&data.db)
-            .await
-            .map_err(|_| ApiError::Internal)?;
+    let account: Option<Account> = crate::domain::admin::account_by_actor_id(data, club.id)
+        .await
+        .map_err(map_domain)?;
     let (email, email_verified_at, declaration, declaration_version, terms_version, declared_at) =
         match &account {
             Some(account) => (
@@ -335,45 +320,14 @@ pub async fn clubs(
             return Err(ApiError::invalid_parameter("status", "invalid_choice"));
         }
     }
-    let (total, rows): (i64, Vec<Actor>) = match &status {
-        Some(status) => {
-            let total = sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM actor WHERE kind = 'group' AND status = ?",
-            )
-            .bind(status)
-            .fetch_one(&data.db)
-            .await
-            .map_err(|_| ApiError::Internal)?;
-            let rows = sqlx::query_as::<_, Actor>(
-                "SELECT * FROM actor WHERE kind = 'group' AND status = ?
-                 ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
-            )
-            .bind(status)
-            .bind(per_page as i64)
-            .bind(((page - 1) * per_page) as i64)
-            .fetch_all(&data.db)
-            .await
-            .map_err(|_| ApiError::Internal)?;
-            (total, rows)
-        }
-        None => {
-            let total =
-                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM actor WHERE kind = 'group'")
-                    .fetch_one(&data.db)
-                    .await
-                    .map_err(|_| ApiError::Internal)?;
-            let rows = sqlx::query_as::<_, Actor>(
-                "SELECT * FROM actor WHERE kind = 'group'
-                 ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
-            )
-            .bind(per_page as i64)
-            .bind(((page - 1) * per_page) as i64)
-            .fetch_all(&data.db)
-            .await
-            .map_err(|_| ApiError::Internal)?;
-            (total, rows)
-        }
-    };
+    let (total, rows) = crate::domain::admin::list_clubs(
+        &data,
+        status.as_deref(),
+        per_page as i64,
+        ((page - 1) * per_page) as i64,
+    )
+    .await
+    .map_err(map_domain)?;
     let mut items = Vec::with_capacity(rows.len());
     for club in &rows {
         items.push(admin_club(&data, club).await?);
@@ -772,24 +726,16 @@ pub async fn hosts(
     Query(uri_query): Query<Vec<(String, String)>>,
 ) -> ApiResult<Json<Page<HostHealthView>>> {
     let (page, per_page) = parse_paging(query_string(&uri_query).as_deref())?;
-    let rows: Vec<HostHealth> = sqlx::query_as("SELECT * FROM host_health ORDER BY domain")
-        .fetch_all(&data.db)
+    let rows = crate::domain::admin::list_hosts(&data)
         .await
-        .map_err(|_| ApiError::Internal)?;
+        .map_err(map_domain)?;
     let total = rows.len() as u64;
     let mut items = Vec::new();
-    for host in rows
+    for (host, pending_jobs) in rows
         .into_iter()
         .skip(((page - 1) * per_page) as usize)
         .take(per_page as usize)
     {
-        let pending_jobs = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM delivery_job WHERE host = ? AND status = 'pending'",
-        )
-        .bind(&host.domain)
-        .fetch_one(&data.db)
-        .await
-        .map_err(|_| ApiError::Internal)?;
         items.push(HostHealthView {
             domain: host.domain,
             consecutive_failures: host.consecutive_failures,

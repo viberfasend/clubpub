@@ -884,14 +884,9 @@ pub async fn verify_email(data: FedData, req: Request<Body>) -> ApiResult<Status
         let mut tx = crate::db::begin_write(&data.db)
             .await
             .map_err(|_| ApiError::Internal)?;
-        sqlx::query(
-            "UPDATE account SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?",
-        )
-        .bind(&now)
-        .bind(account.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::Internal)?;
+        crate::domain::accounts::mark_email_verified_tx(&mut tx, account.id, &now)
+            .await
+            .map_err(|_| ApiError::Internal)?;
         if let Some(actor_id) = account.actor_id {
             let club = find_actor_by_id(&data.db, actor_id)
                 .await
@@ -936,10 +931,7 @@ pub async fn verify_email(data: FedData, req: Request<Body>) -> ApiResult<Status
     let mut tx = crate::db::begin_write(&data.db)
         .await
         .map_err(|_| ApiError::Internal)?;
-    sqlx::query("UPDATE account SET email = ? WHERE id = ?")
-        .bind(&new_email)
-        .bind(account.id)
-        .execute(&mut *tx)
+    crate::domain::accounts::set_email_tx(&mut tx, account.id, &new_email)
         .await
         .map_err(|_| ApiError::Internal)?;
     let date = data
@@ -1323,36 +1315,26 @@ pub async fn register(
     // Slug unique across every status (§5.3): pending and active are
     // obvious; a rejected slug is reserved until 30 days after rejection,
     // a deleted one never reused.
-    let slug_taken: Option<i64> = sqlx::query_scalar("SELECT id FROM actor WHERE slug = ?")
-        .bind(&slug)
-        .fetch_optional(&mut *tx)
+    if crate::domain::club::slug_taken_tx(&mut tx, &slug)
         .await
-        .map_err(|_| ApiError::Internal)?;
-    if slug_taken.is_some() {
+        .map_err(|_| ApiError::Internal)?
+    {
         return Err(ApiError::validation("slug", "slug_taken"));
     }
     // §5.11.1 step 2: at most 50 verified pending clubs.
-    let pending_verified = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM actor
-         JOIN account ON account.actor_id = actor.id
-         WHERE actor.kind = 'group' AND actor.status = 'pending'
-           AND account.email_verified_at IS NOT NULL",
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| ApiError::Internal)?;
+    let pending_verified = crate::domain::accounts::count_pending_verified_tx(&mut tx)
+        .await
+        .map_err(|_| ApiError::Internal)?;
     if pending_verified >= PENDING_LIMIT {
         return Err(ApiError::PendingLimitReached);
     }
     // Already registered email (§5.10.5): nothing stored, M-12 to that
     // address (§5.11.7, at most one per 24 h), the same `201`. Checked last,
     // after every other outcome is decided, so no other answer depends on it.
-    let email_known: Option<i64> = sqlx::query_scalar("SELECT id FROM account WHERE email = ?")
-        .bind(&email)
-        .fetch_optional(&mut *tx)
+    if crate::domain::accounts::email_taken_tx(&mut tx, &email)
         .await
-        .map_err(|_| ApiError::Internal)?;
-    if email_known.is_some() {
+        .map_err(|_| ApiError::Internal)?
+    {
         let recent = crate::mail::m12_recent(&mut *tx, &email)
             .await
             .map_err(|_| ApiError::Internal)?;
@@ -1380,19 +1362,16 @@ pub async fn register(
         .await
         .map_err(|_| ApiError::Internal)?;
     let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let account = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO account
-            (actor_id, email, pw_hash, is_admin, declaration, declaration_version, terms_version, declared_at)
-         VALUES (?, ?, ?, 0, ?, ?, ?, ?) RETURNING id",
+    let account = crate::domain::accounts::register_account_tx(
+        &mut tx,
+        club.id,
+        &email,
+        &hash,
+        &declaration,
+        &declaration_version,
+        &terms_version,
+        &now,
     )
-    .bind(club.id)
-    .bind(&email)
-    .bind(&hash)
-    .bind(&declaration)
-    .bind(&declaration_version)
-    .bind(&terms_version)
-    .bind(&now)
-    .fetch_one(&mut *tx)
     .await
     .map_err(|_| ApiError::Internal)?;
     let (token, _) = crate::db::tokens::create_token(

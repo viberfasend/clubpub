@@ -26,11 +26,10 @@
 
 use crate::db::blocks::domain_blocked;
 use crate::db::queue::store_received;
+use crate::domain::remote_actor::{find_by_id, now_rfc3339, touch};
 use crate::error::{Error, Result};
 use crate::federation::actors::{club_access, ClubAccess};
-use crate::federation::remote_actor::{
-    find_remote_actor, now_rfc3339, touch_remote_actor, RemoteActor,
-};
+use crate::federation::remote_actor::RemoteActor;
 use crate::federation::signatures::{
     precheck_signature, signature_header_value, url_host, verify_signature, SignatureError,
 };
@@ -197,9 +196,7 @@ async fn receive_pipeline(
             }
             _ => None,
         };
-        if object_id.as_deref() == Some(actor_str)
-            && find_remote_actor(&data.db, actor_str).await?.is_none()
-        {
+        if object_id.as_deref() == Some(actor_str) && find_by_id(data, actor_str).await?.is_none() {
             return Ok(StatusCode::ACCEPTED.into_response());
         }
     }
@@ -224,7 +221,7 @@ async fn receive_pipeline(
         data, &headers, &method, &uri, &params, &actor_url, client_ip,
     )
     .await?;
-    touch_remote_actor(&data.db, &remote.row.id).await?;
+    touch(data, &remote.row.id).await?;
     // §5.6 host health: a validly signed request shows the host is alive.
     crate::db::hosts::record_success(&data.db, &actor_host, &now_rfc3339()).await?;
     // §5.12: per-domain limit only after the signature is verified.

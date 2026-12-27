@@ -11,11 +11,11 @@ use crate::db::models::{Actor, InboxItem, Note, RemoteActor};
 use crate::db::notes::{find_note_by_uuid, list_due_federation_notes};
 use crate::domain::error::{DomainError, DomainResult};
 use crate::domain::events::{add_seconds, coalesce_secs, new_uuid, next_update_slot, next_updated};
+use crate::domain::remote_actor::{find_by_id, handle};
 use crate::domain::text::validate_note_content;
 use crate::federation::activities::{address_reply_author, enqueue_activity_with_extra_tx};
 use crate::federation::objects::note_object;
 use crate::federation::remote_actor::RemoteActor as CachedActor;
-use crate::federation::remote_actor::{find_remote_actor, remote_handle};
 use crate::federation::FedData;
 use activitypub_federation::fetch::object_id::ObjectId;
 use chrono::Utc;
@@ -102,10 +102,7 @@ fn same_http_host(a: &str, b: &str) -> bool {
 ///
 /// Spec: §5.5.2 (replying to an item)
 async fn load_author(data: &FedData, id: &str) -> DomainResult<RemoteActor> {
-    if let Some(row) = find_remote_actor(&data.db, id)
-        .await
-        .map_err(DomainError::internal)?
-    {
+    if let Some(row) = find_by_id(data, id).await? {
         return Ok(row);
     }
     let object_id = ObjectId::<CachedActor>::parse(id).map_err(|_| DomainError::ReplyNotAllowed)?;
@@ -113,9 +110,8 @@ async fn load_author(data: &FedData, id: &str) -> DomainResult<RemoteActor> {
         tracing::info!(%err, "author of an inbox item cannot be fetched");
         return Err(DomainError::ReplyNotAllowed);
     }
-    find_remote_actor(&data.db, id)
-        .await
-        .map_err(DomainError::internal)?
+    find_by_id(data, id)
+        .await?
         .ok_or(DomainError::ReplyNotAllowed)
 }
 
@@ -144,7 +140,7 @@ async fn insert_note_tx(
     .bind(content)
     .bind(reply_to.map(|(item, _)| item.object_id.as_str()))
     .bind(reply_to.map(|(_, author)| author.id.as_str()))
-    .bind(reply_to.and_then(|(_, author)| remote_handle(author)))
+    .bind(reply_to.and_then(|(_, author)| handle(author)))
     .fetch_one(&mut *conn)
     .await
     .map_err(DomainError::internal)?;
@@ -361,4 +357,47 @@ pub async fn delete_note(data: &FedData, club: &Actor, uuid: &str) -> DomainResu
         .map_err(DomainError::internal)?;
     enqueue_note_activity_tx(&mut tx, club, &note, delete).await?;
     tx.commit().await.map_err(DomainError::internal)
+}
+
+/// The live (not deleted) notes of a club, newest first (`published` desc,
+/// `uuid` asc).
+///
+/// Spec: §5.10.3 `GET /me/notes`
+pub async fn list_notes_by_actor(data: &FedData, actor_id: i64) -> DomainResult<Vec<Note>> {
+    sqlx::query_as::<_, Note>(
+        "SELECT * FROM note WHERE actor_id = ? AND deleted IS NULL ORDER BY published DESC, uuid ASC",
+    )
+    .bind(actor_id)
+    .fetch_all(&data.db)
+    .await
+    .map_err(DomainError::internal)
+}
+
+/// The live notes of a club for the data export, newest first (§5.13).
+///
+/// Spec: §5.10.3 `GET /me/export`, §5.13
+pub async fn list_live_notes_by_actor(data: &FedData, actor_id: i64) -> DomainResult<Vec<Note>> {
+    sqlx::query_as::<_, Note>(
+        "SELECT * FROM note WHERE actor_id = ? AND deleted IS NULL ORDER BY published DESC",
+    )
+    .bind(actor_id)
+    .fetch_all(&data.db)
+    .await
+    .map_err(DomainError::internal)
+}
+
+/// Whether a note of the club is live (known, not deleted) – for
+/// `inReplyTo` of an inbox item (§5.10.5).
+///
+/// Spec: §5.10.5 Inbox item (`inReplyTo`)
+pub async fn note_is_live(data: &FedData, uuid: &str, actor_id: i64) -> DomainResult<bool> {
+    let live: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM note WHERE uuid = ? AND actor_id = ? AND deleted IS NULL",
+    )
+    .bind(uuid)
+    .bind(actor_id)
+    .fetch_optional(&data.db)
+    .await
+    .map_err(DomainError::internal)?;
+    Ok(live.is_some())
 }
