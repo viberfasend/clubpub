@@ -3495,6 +3495,76 @@ async fn ac23_clubs_are_isolated_and_roles_enforced() {
     assert_eq!(common::body_json(r).await["error"], "club_suspended");
 }
 
+/// `GET /api/v1/admin/mail` lists `pending_mail` paged, newest first, for
+/// the admin only (§5.10.3, §5.10.5; issue #30).
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.1, §5.11.7, §5.8 AC-23
+#[tokio::test]
+async fn admin_mail_lists_pending_mails_paged_newest_first() {
+    let app = common::app().await;
+    let club = app.insert_club("tv-a", "TV A", "active").await;
+    app.insert_account(Some(club), "a@example.org", "s3cure!Enough#2027", false)
+        .await;
+    app.insert_account(None, "admin@example.org", "s3cure!Enough#2027", true)
+        .await;
+
+    // Two pending mails (no [smtp] in tests, §5.11.1).
+    for (kind, to, subject) in [
+        ("m01", "a@example.org", "Welcome"),
+        ("m12", "b@example.org", "Verify"),
+    ] {
+        sqlx::query(
+            "INSERT INTO pending_mail (kind, to_address, subject, body) VALUES (?, ?, ?, ?)",
+        )
+        .bind(kind)
+        .bind(to)
+        .bind(subject)
+        .bind("body text")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    }
+
+    // Anonymous → 401, club session → 403 (AC-23 guard on every admin route).
+    let r = app.get("/api/v1/admin/mail").await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(common::body_json(r).await["error"], "unauthenticated");
+    let login_club = app.login("a@example.org", "s3cure!Enough#2027").await;
+    let cookie_club = common::TestApp::session_cookie(&login_club).unwrap();
+    let r = app.authed_get("/api/v1/admin/mail", &cookie_club).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    // Admin: paged list, newest first (§5.10.3).
+    let login_admin = app.login("admin@example.org", "s3cure!Enough#2027").await;
+    let cookie_admin = common::TestApp::session_cookie(&login_admin).unwrap();
+    let r = app
+        .authed_get("/api/v1/admin/mail?per_page=1&page=2", &cookie_admin)
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let page = common::body_json(r).await;
+    assert_eq!(page["page"], 2);
+    assert_eq!(page["per_page"], 1);
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+
+    let r = app.authed_get("/api/v1/admin/mail", &cookie_admin).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let page = common::body_json(r).await;
+    assert_eq!(page["items"][0]["to_address"], "b@example.org");
+    assert_eq!(page["items"][0]["subject"], "Verify");
+    assert_eq!(page["items"][0]["body"], "body text");
+    assert!(page["items"][0]["id"].is_i64());
+    assert!(page["items"][0]["created_at"].is_string());
+    assert_eq!(page["items"][1]["to_address"], "a@example.org");
+
+    // Invalid paging → 400 invalid_parameter (§5.10.1).
+    let r = app
+        .authed_get("/api/v1/admin/mail?page=0", &cookie_admin)
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(common::body_json(r).await["error"], "invalid_parameter");
+}
+
 /// AC-24: create, edit, cancel, delete via the API produce the activities
 /// of §5.11.3 (`delivery_job` rows for the followers) and the state/error
 /// codes of §5.10.6.

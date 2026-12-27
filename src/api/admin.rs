@@ -1,8 +1,8 @@
 //! Admin endpoints under `/api/v1/admin/*` (§5.10.3, issue #30): stats,
 //! clubs, approve/reject of registrations (§5.11.1, #26), domain blocks,
-//! hosts and the audit log. The endpoints whose
-//! features do not exist yet – reports/resolve (#29) and `GET /admin/mail` (#30)
-//! – are not routed (§5.10.3).
+//! hosts, the audit log and the pending mails (`GET /admin/mail`). The
+//! endpoints whose features do not exist yet – reports/resolve (#29) –
+//! are not routed (§5.10.3).
 //!
 //! The [`AdminSession`] guard implements AC-23: without a session →
 //! `401 unauthenticated`, a club session → `403 forbidden` on every admin
@@ -23,7 +23,7 @@ use crate::db::accounts::find_account_by_id;
 use crate::db::audit;
 use crate::db::blocks::{self, DomainBlockRow};
 use crate::db::hosts::HostHealth;
-use crate::db::models::{Account, Actor};
+use crate::db::models::{Account, Actor, PendingMail};
 use crate::domain::error::DomainError;
 use crate::domain::moderation::{self, ModerationActor};
 use crate::federation::FedData;
@@ -854,6 +854,64 @@ pub async fn audit_log(
             action: row.action,
             target: row.target,
             detail: row.detail,
+        })
+        .collect();
+    Ok(Json(Page {
+        items,
+        page,
+        per_page,
+        total: total as u64,
+    }))
+}
+
+/// `PendingMail` view (§5.10.5): the `pending_mail` row without `kind`.
+///
+/// Spec: §5.10.5, §5.3
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct PendingMailView {
+    pub id: i64,
+    pub to_address: String,
+    pub subject: String,
+    pub body: String,
+    pub created_at: String,
+}
+
+/// `GET /api/v1/admin/mail` – `pending_mail` (no SMTP or failed sends,
+/// §5.11.7), newest first, paged (§5.10.3, issue #30).
+///
+/// Spec: §5.10.3, §5.10.5, §5.11.1, §5.11.7
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/mail",
+    params(("page" = Option<u32>, Query), ("per_page" = Option<u32>, Query)),
+    responses((status = 200, body = Page<PendingMailView>), (status = 401, description = "unauthenticated", body = serde_json::Value), (status = 403, description = "club session", body = serde_json::Value))
+)]
+pub async fn mail(
+    _admin: AdminSession,
+    data: FedData,
+    Query(uri_query): Query<Vec<(String, String)>>,
+) -> ApiResult<Json<Page<PendingMailView>>> {
+    let (page, per_page) = parse_paging(query_string(&uri_query).as_deref())?;
+    let total = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pending_mail")
+        .fetch_one(&data.db)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    let rows: Vec<PendingMail> = sqlx::query_as(
+        "SELECT * FROM pending_mail ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+    )
+    .bind(per_page as i64)
+    .bind(((page - 1) * per_page) as i64)
+    .fetch_all(&data.db)
+    .await
+    .map_err(|_| ApiError::Internal)?;
+    let items = rows
+        .into_iter()
+        .map(|row| PendingMailView {
+            id: row.id,
+            to_address: row.to_address,
+            subject: row.subject,
+            body: row.body,
+            created_at: row.created_at,
         })
         .collect();
     Ok(Json(Page {

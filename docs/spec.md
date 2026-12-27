@@ -105,6 +105,7 @@ deployment's configuration, not built-in behaviour.
 | 2026-12-22 | §5.11.7 | M-01 wording fits both triggers (registration and email change): „Falls Sie das nicht angefordert haben" instead of „Wenn Sie sich nicht registriert haben"; no full stop directly after `{link}` (mail clients may include it in the link) (#89). |
 | 2026-12-22 | §5.7.5 | Merging the release PR releases (ADR 0025): no hand-pushed tag. CI on `main` builds, the publishing job waits for an owner's approval in the environment `release` (branch `main` only) and creates the tag `vX.Y.Z` with the GitHub Release; creating `v*` tags is no longer restricted to admins. |
 | 2026-12-22 | §4, §4.1, §5.3, §5.4.4, §5.5.2, §5.6, §5.8 AC-40, §5.9.5, §5.10.3, §5.10.5, §5.10.6, §5.11.3, §5.13.2 | Replying to inbox items built (F-06, was Phase 2): `POST /api/v1/me/inbox/{id}/reply` publishes a public `Note` with `inReplyTo` and a `Mention` of the author, delivered to the club followers **and** the author. Private items cannot be answered (`409 reply_not_allowed`), because every ClubPub note is public. Replies are listed in `GET /me/notes` and the outbox, but not in the public announcement list or RSS. |
+| 2026-12-27 | §5.10.3, §5.10.5 | `GET /api/v1/admin/mail` built (#30): paged `PendingMail` list of `pending_mail`, newest first (`created_at` descending, then `id` descending). |
 
 ### 0.3 Open questions
 
@@ -1636,13 +1637,14 @@ one category; an event inherits it unless it sets its own. Output to Mobilizon u
 | `GET`, `POST /api/v1/admin/domain-blocks`; `DELETE /api/v1/admin/domain-blocks/{domain}` | Domain blocks |
 | `GET /api/v1/admin/hosts` | `host_health` entries |
 | `GET /api/v1/admin/audit-log` | Read-only, newest first |
-| `GET /api/v1/admin/mail` | `pending_mail` (no SMTP or failed sends, §5.11.7); not built yet (#30) |
+| `GET /api/v1/admin/mail` | `pending_mail` (no SMTP or failed sends, §5.11.7) |
 
-Routes whose feature does not exist yet (reports, resolve, mail) are
+Routes whose feature does not exist yet (reports, resolve) are
 not routed until it does. List endpoints use the shared paging of
 §5.10.1 (`page`/`per_page`, default 20, max 100): clubs are sorted newest
 first (`created_at` descending, then `id` descending), hosts by `domain`
-ascending, audit entries newest first (`id` descending). `status` on the
+ascending, audit entries newest first (`id` descending), pending mails
+newest first (`created_at` descending, then `id` descending). `status` on the
 club list is one of `pending`, `active`, `suspended`, `rejected`, `deleted`;
 absent means all clubs; any other value → `400 invalid_parameter`.
 
@@ -1918,8 +1920,7 @@ pending limit (`429`), and only last the email (registered → M-12, nothing
 stored; otherwise create). The same `201` in both cases.
 
 Without `[smtp]`, every mail is stored in `pending_mail` and shown to the admin
-(`GET /api/v1/admin/mail`, not built yet: until then only in the database), who
-passes the link on. Password reset without SMTP: `clubpub admin
+(`GET /api/v1/admin/mail`, §5.10.3), who passes the link on. Password reset without SMTP: `clubpub admin
 reset-password`. `registration_open = false` disables
 `register` (`403`).
 

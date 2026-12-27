@@ -101,7 +101,8 @@
         "POST /api/v1/admin/domain-blocks": "Block a server",
         "DELETE /api/v1/admin/domain-blocks/{domain}": "Unblock a server",
         "GET /api/v1/admin/hosts": "Delivery health of remote servers",
-        "GET /api/v1/admin/audit-log": "Log of moderation and admin actions"
+        "GET /api/v1/admin/audit-log": "Log of moderation and admin actions",
+        "GET /api/v1/admin/mail": "Mails waiting to be sent (no SMTP or failed sends)"
       }
     },
     {

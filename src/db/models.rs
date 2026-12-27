@@ -270,8 +270,8 @@ pub struct MailJob {
 }
 
 /// A mail without SMTP or after failed sends (§5.11.1, §5.11.7), kept for
-/// the admin and purged after 7 days (§5.13.2). The endpoint
-/// `GET /api/v1/admin/mail` (§5.10.3) is not built yet.
+/// the admin (`GET /api/v1/admin/mail`, §5.10.3) and purged after 7 days
+/// (§5.13.2).
 ///
 /// Spec: §5.3 `pending_mail`
 #[derive(Debug, Clone, FromRow)]
