@@ -117,7 +117,7 @@ that trip agents up:
 - **Mail in v0.1.0:** `[smtp]` with port 587 never connects (see the
   pitfall below). Fixed in v0.2.0: update.
 - **Mails without SMTP** are only in the database table `pending_mail`;
-  `GET /api/v1/admin/mail` is specified but not built (#30). See
+  admins list them via `GET /api/v1/admin/mail` (#107). See
   `docs/install.md` §6a.
 - Backups contain the actors' private keys: copy them off the server only
   encrypted, together with `config.toml`.

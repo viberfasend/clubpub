@@ -14,10 +14,8 @@ third failure the mail is moved to the `pending_mail` table.
 
 **Without `[smtp]` configured**, no emails are sent. Instead, every mail is
 stored directly as a `pending_mail` row. Nobody receives them: the admin
-has to read the table and pass reset or verification links on by hand. The
-planned admin view (`GET /api/v1/admin/mail`) is not built yet
-([#30](https://github.com/viberfasend/clubpub/issues/30)); the query for the
-database is in [install.md §6a](install.md#6a-email-setup-optional-recommended-for-production).
+lists them via `GET /api/v1/admin/mail` (§5.10.5, #30) or reads the table
+directly — see [install.md §6a](install.md#6a-email-setup-optional-recommended-for-production).
 Rows are deleted after 7 days. This is the
 default for a quick start, but production instances should configure SMTP so
 users can recover their accounts self-service.
