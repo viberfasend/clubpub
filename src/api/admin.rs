@@ -22,7 +22,7 @@ use crate::api::{parse_json, parse_paging, ApiError, ApiResult, Page};
 use crate::db::accounts::find_account_by_id;
 use crate::db::audit;
 use crate::db::blocks::{self, DomainBlockRow};
-use crate::db::models::{Account, Actor, PendingMail};
+use crate::db::models::{Account, Actor};
 use crate::domain::error::DomainError;
 use crate::domain::moderation::{self, ModerationActor};
 use crate::federation::FedData;
@@ -838,18 +838,16 @@ pub async fn mail(
     Query(uri_query): Query<Vec<(String, String)>>,
 ) -> ApiResult<Json<Page<PendingMailView>>> {
     let (page, per_page) = parse_paging(query_string(&uri_query).as_deref())?;
-    let total = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pending_mail")
-        .fetch_one(&data.db)
+    let total = crate::domain::admin::count_pending_mails(&data)
         .await
-        .map_err(|_| ApiError::Internal)?;
-    let rows: Vec<PendingMail> = sqlx::query_as(
-        "SELECT * FROM pending_mail ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+        .map_err(map_domain)?;
+    let rows = crate::domain::admin::list_pending_mails(
+        &data,
+        per_page as i64,
+        ((page - 1) * per_page) as i64,
     )
-    .bind(per_page as i64)
-    .bind(((page - 1) * per_page) as i64)
-    .fetch_all(&data.db)
     .await
-    .map_err(|_| ApiError::Internal)?;
+    .map_err(map_domain)?;
     let items = rows
         .into_iter()
         .map(|row| PendingMailView {
