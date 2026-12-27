@@ -16,8 +16,8 @@ sections below.
   ([#18](https://github.com/viberfasend/clubpub/issues/18)); trademark search Q-02,
   operator and legal review Q-06, categories Q-07.
 - **MVP rest:** reports and incoming `Flag` with their admin endpoints
-  ([#29](https://github.com/viberfasend/clubpub/issues/29), AC-29, M-11);
-  `GET /api/v1/admin/mail` ([#30](https://github.com/viberfasend/clubpub/issues/30)).
+  ([#29](https://github.com/viberfasend/clubpub/issues/29), AC-29, M-11).
+  `GET /api/v1/admin/mail` ([#30](https://github.com/viberfasend/clubpub/issues/30)) is done.
 - **Known deviations** from the spec
   ([#45](https://github.com/viberfasend/clubpub/issues/45)): `null` in event
   `PATCH`; the private key stays after a club deletion was delivered.
@@ -195,7 +195,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] Public endpoints `/api/v1/instance`, `/categories`, `/clubs…`, `/events…`, `/notes…` with §5.9.1 selection and `q` search – `src/api/public.rs` – §5.10.3, §5.10.5
 - [x] Club endpoints `/api/v1/me/*` (club, events incl. cancel, notes, password, export) – `src/api/me.rs` – §5.10.3 → **AC-23**, **AC-24** (enabled)
 - [x] Admin endpoints except reports/resolve and mail ([#30](https://github.com/viberfasend/clubpub/issues/30)) – §5.10.3
-- [ ] `GET /api/v1/admin/mail`: show `pending_mail` to the admin ([#30](https://github.com/viberfasend/clubpub/issues/30)) – §5.10.3, §5.11.1
+- [x] `GET /api/v1/admin/mail`: show `pending_mail` to the admin ([#30](https://github.com/viberfasend/clubpub/issues/30)) – §5.10.3, §5.11.1
 - [x] List the public club, event and note routes in the OpenAPI document; the document comes from the router's registry and the AC-17 test checks routed = documented ([#85](https://github.com/viberfasend/clubpub/issues/85)) – §5.10.1 → **AC-17**
 - [x] Payloads and error codes per §5.10.5, §5.10.6; JSON Merge Patch on `PATCH /me/club`; search `q` – §5.10
 - [x] Data export `GET /api/v1/me/export` (at most once per hour) – §5.13

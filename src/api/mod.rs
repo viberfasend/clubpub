@@ -47,7 +47,7 @@ pub const MAX_API_BODY: usize = 64 * 1024;
 #[derive(OpenApi)]
 #[openapi(
     info(title = "ClubPub", version = env!("CARGO_PKG_VERSION"), description = "ActivityPub platform for clubs (spec §5.10)"),
-    components(schemas(public::InstancePublic, public::FeedsPublic, legal::LegalPublic, public::CategoryPublic, public::ClubPublic, public::EventPublic, public::NotePublic, public::ClubRef, public::Address, public::Location, public::EventLocation, me::ClubOwn, me::EventOwn, me::NoteOwn, me::NoteInput, me::InboxItemJson, me::InboxAuthor, me::InReplyTo, me::InboxItemPatch, me::PasswordChange, me::EmailChange, auth::Me, auth::MeClub, auth::LoginInput, auth::PasswordForgotInput, auth::PasswordResetInput, auth::VerifyEmailInput, admin::AdminStats, admin::AdminClub, admin::DomainBlockView, admin::HostHealthView, admin::AuditEntry, feeds::FeedSourceJson, feeds::FeedItemJson, feeds::FieldIssueJson, feeds::LastErrorJson, Page::<serde_json::Value>))
+    components(schemas(public::InstancePublic, public::FeedsPublic, legal::LegalPublic, public::CategoryPublic, public::ClubPublic, public::EventPublic, public::NotePublic, public::ClubRef, public::Address, public::Location, public::EventLocation, me::ClubOwn, me::EventOwn, me::NoteOwn, me::NoteInput, me::InboxItemJson, me::InboxAuthor, me::InReplyTo, me::InboxItemPatch, me::PasswordChange, me::EmailChange, auth::Me, auth::MeClub, auth::LoginInput, auth::PasswordForgotInput, auth::PasswordResetInput, auth::VerifyEmailInput, admin::AdminStats, admin::AdminClub, admin::DomainBlockView, admin::HostHealthView, admin::AuditEntry, admin::PendingMailView, feeds::FeedSourceJson, feeds::FeedItemJson, feeds::FieldIssueJson, feeds::LastErrorJson, Page::<serde_json::Value>))
 )]
 pub struct ApiDoc;
 
@@ -91,6 +91,7 @@ fn api_registry() -> OpenApiRouter {
         .routes(routes![admin::delete_domain_block])
         .routes(routes![admin::hosts])
         .routes(routes![admin::audit_log])
+        .routes(routes![admin::mail])
         .routes(routes![me::me_club])
         .routes(routes![me::patch_club])
         .routes(routes![me::me_events])
