@@ -4,6 +4,7 @@
 //! ADR 0009: the backend is headless; these functions are the domain functions
 //! the web UI's API will use.
 
+pub mod accounts;
 pub mod category;
 pub mod club;
 pub mod dates;

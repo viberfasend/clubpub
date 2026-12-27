@@ -21,6 +21,20 @@ use chrono::Utc;
 /// Spec: §5.11.1 (fields: club name max 100), §5.10.5 `ClubPatch`
 pub const MAX_CLUB_NAME: usize = 100;
 
+/// Whether a slug is taken by any actor, across every status (§5.3: pending
+/// and active are obvious; a rejected slug is reserved until 30 days after
+/// rejection, a deleted one never reused), within the caller's transaction.
+///
+/// Spec: §5.3, §5.11.1 step 1
+pub async fn slug_taken_tx(conn: &mut sqlx::SqliteConnection, slug: &str) -> DomainResult<bool> {
+    let found: Option<i64> = sqlx::query_scalar("SELECT id FROM actor WHERE slug = ?")
+        .bind(slug)
+        .fetch_optional(conn)
+        .await
+        .map_err(DomainError::internal)?;
+    Ok(found.is_some())
+}
+
 /// `PATCH /api/v1/me/club` payload, all fields optional (JSON Merge Patch,
 /// §5.10.5). `Some("")` clears a text field to NULL. `slug` is immutable and
 /// not part of the patch (`400 unknown_field` at the API layer).
