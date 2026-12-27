@@ -10,6 +10,18 @@ do not add entries under Unreleased in feature PRs.
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/viberfasend/clubpub/compare/v0.4.0...v0.5.0) - 2026-12-27
+
+### Added
+
+- *(api)* Reply to inbox items ([#103](https://github.com/viberfasend/clubpub/pull/103))
+- *(api)* List pending mails via GET /api/v1/admin/mail ([#107](https://github.com/viberfasend/clubpub/pull/107))
+
+### Changed
+
+- *(domain)* Move remote_actor cache behind domain layer ([#108](https://github.com/viberfasend/clubpub/pull/108))
+- *(domain)* Move remaining pending_mail and private-key queries behind domain layer ([#109](https://github.com/viberfasend/clubpub/pull/109))
+
 ## [0.4.0](https://github.com/viberfasend/clubpub/compare/v0.3.0...v0.4.0) - 2026-12-22
 
 ### Added
