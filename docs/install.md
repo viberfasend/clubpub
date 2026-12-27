@@ -135,9 +135,8 @@ docker compose exec backend /clubpub club create tv-musterdorf \
 Without `[smtp]` in `config.toml`, mails (password reset, email
 verification, moderation notices) are stored in the database table
 `pending_mail` and nobody receives them – users cannot recover their accounts
-self-service. An admin view (`GET /api/v1/admin/mail`) is planned but not built
-yet ([#30](https://github.com/viberfasend/clubpub/issues/30)). Until then, create
-a reset link with
+self-service. Admins can list pending mails via `GET /api/v1/admin/mail`
+(§5.10.5, #30, merged in #107), create a reset link with
 `docker compose exec backend /clubpub admin reset-password <email>`, or read the table on the server (needs the `sqlite3` package):
 
 ```sh
