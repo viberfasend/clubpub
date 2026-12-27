@@ -1,0 +1,3 @@
+{
+  "pull_request": "event_type == 'pull_request' && repository.full_name == 'viberfasend/clubpub'"
+}
