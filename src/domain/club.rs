@@ -364,6 +364,19 @@ pub async fn update_club_profile(
     Ok(updated)
 }
 
+/// The active clubs ordered by `slug` (§5.9.2: only active clubs are
+/// visible in public lists).
+///
+/// Spec: §5.9.2, §5.10.3
+pub async fn list_active(data: &FedData) -> DomainResult<Vec<Actor>> {
+    sqlx::query_as::<_, Actor>(
+        "SELECT * FROM actor WHERE kind = 'group' AND status = 'active' ORDER BY slug ASC",
+    )
+    .fetch_all(&data.db)
+    .await
+    .map_err(DomainError::internal)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

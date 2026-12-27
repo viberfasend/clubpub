@@ -358,3 +358,46 @@ pub async fn delete_note(data: &FedData, club: &Actor, uuid: &str) -> DomainResu
     enqueue_note_activity_tx(&mut tx, club, &note, delete).await?;
     tx.commit().await.map_err(DomainError::internal)
 }
+
+/// The live (not deleted) notes of a club, newest first (`published` desc,
+/// `uuid` asc).
+///
+/// Spec: §5.10.3 `GET /me/notes`
+pub async fn list_notes_by_actor(data: &FedData, actor_id: i64) -> DomainResult<Vec<Note>> {
+    sqlx::query_as::<_, Note>(
+        "SELECT * FROM note WHERE actor_id = ? AND deleted IS NULL ORDER BY published DESC, uuid ASC",
+    )
+    .bind(actor_id)
+    .fetch_all(&data.db)
+    .await
+    .map_err(DomainError::internal)
+}
+
+/// The live notes of a club for the data export, newest first (§5.13).
+///
+/// Spec: §5.10.3 `GET /me/export`, §5.13
+pub async fn list_live_notes_by_actor(data: &FedData, actor_id: i64) -> DomainResult<Vec<Note>> {
+    sqlx::query_as::<_, Note>(
+        "SELECT * FROM note WHERE actor_id = ? AND deleted IS NULL ORDER BY published DESC",
+    )
+    .bind(actor_id)
+    .fetch_all(&data.db)
+    .await
+    .map_err(DomainError::internal)
+}
+
+/// Whether a note of the club is live (known, not deleted) – for
+/// `inReplyTo` of an inbox item (§5.10.5).
+///
+/// Spec: §5.10.5 Inbox item (`inReplyTo`)
+pub async fn note_is_live(data: &FedData, uuid: &str, actor_id: i64) -> DomainResult<bool> {
+    let live: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM note WHERE uuid = ? AND actor_id = ? AND deleted IS NULL",
+    )
+    .bind(uuid)
+    .bind(actor_id)
+    .fetch_optional(&data.db)
+    .await
+    .map_err(DomainError::internal)?;
+    Ok(live.is_some())
+}

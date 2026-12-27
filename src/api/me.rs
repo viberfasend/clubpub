@@ -581,14 +581,9 @@ pub async fn me_events(
     let now = crate::feeds::rfc3339_now()
         .format("%Y-%m-%dT%H:%M:%SZ")
         .to_string();
-    let events: Vec<Event> = sqlx::query_as(
-        "SELECT * FROM event WHERE actor_id = ?
-         ORDER BY start_time DESC, uuid ASC",
-    )
-    .bind(club.id)
-    .fetch_all(&data.db)
-    .await
-    .map_err(|_| ApiError::Internal)?;
+    let events: Vec<Event> = crate::domain::events::list_events_by_actor(&data, club.id)
+        .await
+        .map_err(|_| ApiError::Internal)?;
     let events: Vec<Event> = events
         .into_iter()
         .filter(|e| {
@@ -763,13 +758,9 @@ pub async fn me_notes(
         Some(raw.as_str())
     };
     let (page, per_page) = parse_paging(raw)?;
-    let notes: Vec<Note> = sqlx::query_as(
-        "SELECT * FROM note WHERE actor_id = ? AND deleted IS NULL ORDER BY published DESC, uuid ASC",
-    )
-    .bind(club.id)
-    .fetch_all(&data.db)
-    .await
-    .map_err(|_| ApiError::Internal)?;
+    let notes: Vec<Note> = crate::domain::notes::list_notes_by_actor(&data, club.id)
+        .await
+        .map_err(|_| ApiError::Internal)?;
     let total = notes.len() as u64;
     let start = ((page - 1) * per_page) as usize;
     let items = notes
@@ -955,14 +946,10 @@ async fn resolve_in_reply_to(
     let base_url = data.config.base_url();
     match crate::db::reactions::OwnObject::parse(&base_url, uri) {
         Some(crate::db::reactions::OwnObject::Event(uuid)) => {
-            let name: Option<String> = sqlx::query_scalar(
-                "SELECT name FROM event WHERE uuid = ? AND actor_id = ? AND deleted IS NULL",
-            )
-            .bind(&uuid)
-            .bind(club_id)
-            .fetch_optional(&data.db)
-            .await
-            .map_err(|_| ApiError::Internal)?;
+            let name: Option<String> =
+                crate::domain::events::event_name_if_live(data, &uuid, club_id)
+                    .await
+                    .map_err(|_| ApiError::Internal)?;
             Ok(name.map(|name| InReplyTo {
                 r#type: "event".to_owned(),
                 uuid,
@@ -970,15 +957,10 @@ async fn resolve_in_reply_to(
             }))
         }
         Some(crate::db::reactions::OwnObject::Note(uuid)) => {
-            let live = sqlx::query_scalar::<_, i64>(
-                "SELECT 1 FROM note WHERE uuid = ? AND actor_id = ? AND deleted IS NULL",
-            )
-            .bind(&uuid)
-            .bind(club_id)
-            .fetch_optional(&data.db)
-            .await
-            .map_err(|_| ApiError::Internal)?;
-            Ok(live.map(|_| InReplyTo {
+            let live = crate::domain::notes::note_is_live(data, &uuid, club_id)
+                .await
+                .map_err(|_| ApiError::Internal)?;
+            Ok(live.then(|| InReplyTo {
                 r#type: "note".to_owned(),
                 uuid,
                 name: None,
@@ -1449,20 +1431,12 @@ pub async fn export(session: Session, data: FedData) -> ApiResult<Json<serde_jso
     let club = own_club(&data, &session).await?;
     let account = &session.account;
     let club_json = club_own(&data, &club).await?;
-    let events: Vec<Event> = sqlx::query_as(
-        "SELECT * FROM event WHERE actor_id = ? AND deleted IS NULL ORDER BY start_time DESC",
-    )
-    .bind(club.id)
-    .fetch_all(&data.db)
-    .await
-    .map_err(|_| ApiError::Internal)?;
-    let notes: Vec<Note> = sqlx::query_as(
-        "SELECT * FROM note WHERE actor_id = ? AND deleted IS NULL ORDER BY published DESC",
-    )
-    .bind(club.id)
-    .fetch_all(&data.db)
-    .await
-    .map_err(|_| ApiError::Internal)?;
+    let events: Vec<Event> = crate::domain::events::list_live_events_by_actor(&data, club.id)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    let notes: Vec<Note> = crate::domain::notes::list_live_notes_by_actor(&data, club.id)
+        .await
+        .map_err(|_| ApiError::Internal)?;
     let mut events_json = Vec::new();
     for e in &events {
         events_json.push(
