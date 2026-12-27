@@ -34,6 +34,49 @@ do not add entries under Unreleased in feature PRs.
 - *(feeds)* Add durable poll worker and club lifecycle (§5.15.4, §5.15.5) ([#81](https://github.com/viberfasend/clubpub/pull/81))
 - *(feeds)* Add feed mails, retention and export (§5.11.7, §5.13.2) ([#82](https://github.com/viberfasend/clubpub/pull/82))
 
+### Fixed
+
+- An event edit made while its due update was being sent could lose that
+  `Update`; two edits within the same second could get the same `updated`
+  value ([#77](https://github.com/viberfasend/clubpub/pull/77)).
+
+### API
+
+No breaking changes. New under `/api/v1`:
+
+- `PATCH /me/notes/{uuid}` edits an announcement and sends `Update{Note}` to
+  the followers.
+- `/me/feed-sources` and `/me/feed-items` with their sub-routes: sources,
+  preview, activation, manual poll, review and publishing. They answer `404`
+  while `[feeds] enabled = false`.
+- `GET /instance` reports `feeds: {enabled, max_sources_per_club}`;
+  `GET /me/export` contains `feed_sources` and `feed_items`.
+
+### Database migrations
+
+They run at the first start, after the automatic pre-migration backup.
+Migrations are forward-only: going back means the old version plus that backup.
+
+- `20261224000000_revision13_note_update`: two columns on `note` for edits.
+- `20261225000000_revision14_feed_import`: tables `feed_source`, `feed_item`
+  and `feed_poll_job`.
+- `20261226000000_revision15_feed_mails`: rebuilds `mail_job` and
+  `pending_mail` to allow the mails M-13 to M-15; existing rows are kept.
+
+### Configuration
+
+No change is required; existing `config.toml` files keep working.
+
+- `[feeds]` (optional): inbound RSS/Atom import, off by default. Turn it on
+  with `enabled = true`; `poll_interval_seconds`, `max_sources_per_club`,
+  `max_preview_items`, `max_response_bytes` and `max_items_per_poll` set the
+  limits. `[feeds.ai] enabled = true` aborts startup, because AI
+  classification is not available. Guide: `docs/install.md` §6b.
+- `[web] feed_source` and `feed_review` (optional): pages of the web UI that
+  the feed mails link to; defaults `/club/feeds/{id}` and `/club/feed-items`.
+  With feeds enabled, set them to the routes of your web UI. The first path
+  segment of each is reserved, so new clubs cannot use it as their slug.
+
 ## [0.2.0](https://github.com/viberfasend/clubpub/compare/v0.1.0...v0.2.0) - 2026-12-19
 
 ### Added
