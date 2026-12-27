@@ -359,29 +359,16 @@ pub async fn maybe_clear_private_key(data: &FedData, job: &crate::db::models::De
     let Some(activity_id) = &job.activity_id else {
         return;
     };
-    // Are there still pending jobs of this activity?
-    let pending: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM delivery_job WHERE activity_id = ? AND status = 'pending'",
-    )
-    .bind(activity_id)
-    .fetch_one(&data.db)
-    .await
-    .unwrap_or(0);
+    let pending = crate::domain::delivery::pending_jobs_for_activity(data, activity_id)
+        .await
+        .unwrap_or(0);
     if pending > 0 {
         return;
     }
-    // All jobs of this activity are finished. If the actor is deleted,
-    // remove the private key (§5.6).
-    if let Ok(Some(actor)) = find_actor_by_id(&data.db, job.actor_id).await {
-        if actor.status == "deleted" && actor.private_key_pem.is_some() {
-            if let Err(err) = sqlx::query("UPDATE actor SET private_key_pem = NULL WHERE id = ?")
-                .bind(actor.id)
-                .execute(&data.db)
-                .await
-            {
-                tracing::warn!(%err, actor_id = actor.id, "could not clear private key");
-            }
-        }
+    if let Err(err) =
+        crate::domain::delivery::clear_private_key_if_deleted(data, job.actor_id).await
+    {
+        tracing::warn!(%err, actor_id = job.actor_id, "could not clear private key");
     }
 }
 
