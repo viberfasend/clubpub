@@ -29,6 +29,10 @@ pub enum Error {
     Unavailable,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
+    /// A domain-layer error (issue #32: federation handlers call domain
+    /// functions and use `?`).
+    #[error("{0}")]
+    Domain(#[from] crate::domain::error::DomainError),
     #[error(transparent)]
     Federation(#[from] activitypub_federation::error::Error),
     #[error(transparent)]
@@ -45,7 +49,7 @@ impl Error {
             Error::Accepted => StatusCode::ACCEPTED,
             Error::Forbidden => StatusCode::FORBIDDEN,
             Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-            Error::Database(_) | Error::Federation(_) | Error::Internal(_) => {
+            Error::Database(_) | Error::Domain(_) | Error::Federation(_) | Error::Internal(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         }

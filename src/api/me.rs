@@ -995,14 +995,13 @@ pub async fn inbox_item_json(
     data: &FedData,
     item: &crate::db::models::InboxItem,
 ) -> ApiResult<InboxItemJson> {
-    let remote =
-        crate::federation::remote_actor::find_remote_actor(&data.db, &item.remote_actor_id)
-            .await
-            .map_err(|_| ApiError::Internal)?;
+    let remote = crate::domain::remote_actor::find_by_id(data, &item.remote_actor_id)
+        .await
+        .map_err(|_| ApiError::Internal)?;
     let author = match remote {
         Some(row) => {
             let name = row.name.clone();
-            let handle = crate::federation::remote_actor::remote_handle(&row);
+            let handle = crate::domain::remote_actor::handle(&row);
             InboxAuthor {
                 id: row.id.clone(),
                 name,

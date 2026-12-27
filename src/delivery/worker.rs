@@ -28,8 +28,8 @@ use crate::db::queue::{
     claim_job, cleanup_inbox, cleanup_jobs, delete_followers_by_inbox, list_due_jobs,
     mark_job_done, mark_job_failed, mark_job_retry,
 };
+use crate::domain::remote_actor::now_rfc3339;
 use crate::error::{Error, Result};
-use crate::federation::remote_actor::now_rfc3339;
 use crate::federation::signatures::sign_outgoing;
 use crate::federation::FedData;
 use crate::state::AppState;

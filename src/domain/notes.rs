@@ -11,11 +11,11 @@ use crate::db::models::{Actor, InboxItem, Note, RemoteActor};
 use crate::db::notes::{find_note_by_uuid, list_due_federation_notes};
 use crate::domain::error::{DomainError, DomainResult};
 use crate::domain::events::{add_seconds, coalesce_secs, new_uuid, next_update_slot, next_updated};
+use crate::domain::remote_actor::{find_by_id, handle};
 use crate::domain::text::validate_note_content;
 use crate::federation::activities::{address_reply_author, enqueue_activity_with_extra_tx};
 use crate::federation::objects::note_object;
 use crate::federation::remote_actor::RemoteActor as CachedActor;
-use crate::federation::remote_actor::{find_remote_actor, remote_handle};
 use crate::federation::FedData;
 use activitypub_federation::fetch::object_id::ObjectId;
 use chrono::Utc;
@@ -102,10 +102,7 @@ fn same_http_host(a: &str, b: &str) -> bool {
 ///
 /// Spec: §5.5.2 (replying to an item)
 async fn load_author(data: &FedData, id: &str) -> DomainResult<RemoteActor> {
-    if let Some(row) = find_remote_actor(&data.db, id)
-        .await
-        .map_err(DomainError::internal)?
-    {
+    if let Some(row) = find_by_id(data, id).await? {
         return Ok(row);
     }
     let object_id = ObjectId::<CachedActor>::parse(id).map_err(|_| DomainError::ReplyNotAllowed)?;
@@ -113,9 +110,8 @@ async fn load_author(data: &FedData, id: &str) -> DomainResult<RemoteActor> {
         tracing::info!(%err, "author of an inbox item cannot be fetched");
         return Err(DomainError::ReplyNotAllowed);
     }
-    find_remote_actor(&data.db, id)
-        .await
-        .map_err(DomainError::internal)?
+    find_by_id(data, id)
+        .await?
         .ok_or(DomainError::ReplyNotAllowed)
 }
 
@@ -144,7 +140,7 @@ async fn insert_note_tx(
     .bind(content)
     .bind(reply_to.map(|(item, _)| item.object_id.as_str()))
     .bind(reply_to.map(|(_, author)| author.id.as_str()))
-    .bind(reply_to.and_then(|(_, author)| remote_handle(author)))
+    .bind(reply_to.and_then(|(_, author)| handle(author)))
     .fetch_one(&mut *conn)
     .await
     .map_err(DomainError::internal)?;

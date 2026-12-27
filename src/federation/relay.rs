@@ -7,10 +7,10 @@ use crate::db::actors::{count_followers, find_actor_by_slug};
 use crate::db::events::{
     count_upcoming_public_events, find_event_by_uuid, list_upcoming_public_events_page,
 };
+use crate::domain::remote_actor::now_rfc3339;
 use crate::error::{Error, Result};
 use crate::federation::activities::announce_activity;
 use crate::federation::actors::{accepts_activity_json, forbidden_response};
-use crate::federation::remote_actor::now_rfc3339;
 use crate::federation::{json_response, FedData, ACTIVITY_JSON};
 use activitypub_federation::protocol::context::WithContext;
 use axum::extract::{Path, Query};

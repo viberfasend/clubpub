@@ -11,4 +11,5 @@ pub mod error;
 pub mod events;
 pub mod moderation;
 pub mod notes;
+pub mod remote_actor;
 pub mod text;

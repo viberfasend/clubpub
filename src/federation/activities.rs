@@ -26,10 +26,8 @@ use crate::db::queue::{
     delete_follower, delete_follower_by_activity, enqueue_delivery_job, list_due_inbox_items,
     mark_inbox_done, mark_inbox_retry, upsert_follower,
 };
+use crate::domain::remote_actor::{find_by_id, now_rfc3339, update_if_known, RemoteActorJson};
 use crate::error::{Error, Result};
-use crate::federation::remote_actor::{
-    find_remote_actor, now_rfc3339, update_remote_actor, RemoteActorJson,
-};
 use crate::federation::FedData;
 use crate::state::AppState;
 use activitypub_federation::config::FederationConfig;
@@ -204,7 +202,7 @@ async fn handle_follow(
     if local.status != "active" {
         return Ok(()); // only active clubs/relay accept follows
     }
-    let Some(remote) = find_remote_actor(&data.db, actor).await? else {
+    let Some(remote) = find_by_id(data, actor).await? else {
         return Err(Error::NotFound); // actor must be cached from the receive path
     };
     upsert_follower(
@@ -327,7 +325,7 @@ async fn handle_create(
     }
     // The sender must be cached by the receive path (§5.5.4 step 5); like
     // `handle_follow`, a missing row is an inconsistency worth a retry.
-    if find_remote_actor(&data.db, actor).await?.is_none() {
+    if find_by_id(data, actor).await?.is_none() {
         return Err(Error::NotFound);
     }
 
@@ -614,7 +612,7 @@ async fn handle_update(activity: &serde_json::Value, actor: &str, data: &FedData
     };
     if let Ok(json) = serde_json::from_value::<RemoteActorJson>(object.clone()) {
         if json.id.as_str() == actor {
-            update_remote_actor(&data.db, &json).await?;
+            update_if_known(data, &json).await?;
         }
         return Ok(()); // an actor update, known or not (§5.5.1)
     }
@@ -656,7 +654,7 @@ async fn update_remote_note(object: &serde_json::Value, actor: &str, data: &FedD
 async fn handle_delete(activity: &serde_json::Value, actor: &str, data: &FedData) -> Result<()> {
     match object_id(activity) {
         Some(object) if object == actor => {
-            crate::federation::remote_actor::delete_remote_actor(&data.db, actor).await?;
+            crate::domain::remote_actor::delete(data, actor).await?;
         }
         Some(object) => {
             crate::db::inbox_items::delete_by_object(&data.db, actor, &object).await?;
