@@ -219,15 +219,10 @@ async fn handle_follow(
     // id, so the check is a lookup on the stored `activity_id` column – no
     // LIKE on the payload.
     let accept_id = accept_id(&local.ap_id, activity_id);
-    let already_sent = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM delivery_job WHERE actor_id = ? AND inbox_url = ? AND activity_id = ?",
-    )
-    .bind(local.id)
-    .bind(&remote.inbox)
-    .bind(&accept_id)
-    .fetch_one(&data.db)
-    .await?;
-    if already_sent == 0 {
+    let already_sent =
+        crate::domain::delivery::delivery_job_exists(data, local.id, &remote.inbox, &accept_id)
+            .await?;
+    if !already_sent {
         let accept = accept_follow(&local, activity);
         let payload = serde_json::to_string(&accept)
             .map_err(|err| Error::Internal(anyhow::anyhow!("serialize Accept: {err}")))?;
@@ -343,7 +338,7 @@ async fn handle_create(
 
     let clubs = crate::db::actors::list_active_clubs(&data.db).await?;
     for club in clubs {
-        let is_reply = reply_matches(&data.db, &base_url, &reply_to, club.id).await?;
+        let is_reply = reply_matches(data, &base_url, &reply_to, club.id).await?;
         let is_mentioned = mentions.iter().any(|href| href == &club.ap_id);
         let is_addressed = addressed.iter().any(|uri| uri == &club.ap_id);
         if !is_reply && !is_mentioned && !is_addressed {
@@ -445,38 +440,25 @@ fn is_public(uri: &str) -> bool {
 /// routing runs against active clubs only, of an active club (§5.5.2,
 /// decided with issue #28).
 async fn reply_matches(
-    db: &sqlx::SqlitePool,
+    data: &FedData,
     base_url: &str,
     candidates: &[String],
     club_id: i64,
-) -> Result<bool, sqlx::Error> {
+) -> Result<bool> {
     for uri in candidates {
-        match crate::db::reactions::OwnObject::parse(base_url, uri) {
+        let live = match crate::db::reactions::OwnObject::parse(base_url, uri) {
             Some(crate::db::reactions::OwnObject::Event(uuid)) => {
-                let live = sqlx::query_scalar::<_, i64>(
-                    "SELECT 1 FROM event WHERE uuid = ? AND actor_id = ? AND deleted IS NULL",
-                )
-                .bind(&uuid)
-                .bind(club_id)
-                .fetch_optional(db)
-                .await?;
-                if live.is_some() {
-                    return Ok(true);
-                }
+                crate::domain::events::event_name_if_live(data, &uuid, club_id)
+                    .await?
+                    .is_some()
             }
             Some(crate::db::reactions::OwnObject::Note(uuid)) => {
-                let live = sqlx::query_scalar::<_, i64>(
-                    "SELECT 1 FROM note WHERE uuid = ? AND actor_id = ? AND deleted IS NULL",
-                )
-                .bind(&uuid)
-                .bind(club_id)
-                .fetch_optional(db)
-                .await?;
-                if live.is_some() {
-                    return Ok(true);
-                }
+                crate::domain::notes::note_is_live(data, &uuid, club_id).await?
             }
-            None => {}
+            None => false,
+        };
+        if live {
+            return Ok(true);
         }
     }
     Ok(false)

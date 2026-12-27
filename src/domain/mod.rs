@@ -9,6 +9,7 @@ pub mod admin;
 pub mod category;
 pub mod club;
 pub mod dates;
+pub mod delivery;
 pub mod error;
 pub mod events;
 pub mod moderation;
