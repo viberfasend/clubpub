@@ -79,7 +79,7 @@ Before the API slices (P6, P7), so new code is neutral from the start.
 - [x] Remove HTML, templates and embedded static files from the backend
       (`templates/`, `static/`, `web::assets`, `web::templates`, `askama`,
       `rust-embed`); they move to the web UI repository – ADR 0009, §2.2
-- [~] Introduce a `domain` layer between API/federation and `db` ([#32](https://github.com/viberfasend/clubpub/issues/32)): club, event, note, moderation and text rules live in `src/domain/`; some handlers still call `db` directly – ADR 0009
+- [x] Introduce a `domain` layer between API/federation and `db` ([#32](https://github.com/viberfasend/clubpub/issues/32)): all direct `sqlx::query*` calls in `src/api/`, `src/federation/` and `src/delivery/` moved into `src/domain/` (PRs #108, #109); `tests/domain_isolation.rs` guards it; remaining `db::` helper calls from handlers are Phase 3 (Postgres) – ADR 0009
 - [x] Migration 3: receive pipeline tables (`remote_actor`, `received_activity`,
       `inbox_queue`, `domain_block`), `follower.inbox`/`shared_inbox`,
       `delivery_job.activity_id`/`host` – §5.3
